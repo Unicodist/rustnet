@@ -831,7 +831,7 @@ mod tests {
         let mut list = LinkedList::new();
         let mut model = std::collections::VecDeque::new();
         let mut seed = 0x2545_F491_4F6C_DD1Du64;
-        for i in 0..5_000 {
+        for i in 0..if cfg!(miri) { 300 } else { 5_000 } {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;

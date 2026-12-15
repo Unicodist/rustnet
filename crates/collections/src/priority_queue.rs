@@ -445,7 +445,7 @@ mod tests {
         let mut q = PriorityQueue::new();
         let mut model: Vec<u64> = Vec::new();
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
-        for i in 0..20_000u64 {
+        for i in 0..if cfg!(miri) { 300u64 } else { 20_000 } {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;

@@ -29,6 +29,11 @@ name = "collections_linq"
 harness = false
 required-features = ["linq"]
 
+[[bench]]
+name = "collections_advanced"
+harness = false
+required-features = ["collections"]
+
 [[example]]
 name = "hello_world"
 required-features = ["linq"]
