@@ -56,8 +56,11 @@
 //!   `validate_on_build` checks every type registration's dependencies up
 //!   front, reporting all problems in one `AggregateException`.
 //! - **Cycles** are reported as `InvalidOperationException` with the
-//!   chain, both at resolution time (including cycles that pass through a
-//!   scope created inside a factory) and by `validate_on_build`. The one
+//!   chain, both at resolution time and by `validate_on_build`. A
+//!   registration that is re-entered on the same thread while it is still
+//!   being built (directly, through a scope created inside a factory, or
+//!   through a captured provider) is always a cycle; reusing an instance that
+//!   already exists never is. The one
 //!   case that cannot be reported is a singleton cycle split across two
 //!   threads that each start from a different end of it at the same moment
 //!   (each waits for the other's instance), as in any lazily initialised

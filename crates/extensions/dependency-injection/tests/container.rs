@@ -517,3 +517,24 @@ fn cached_scoped_instance_in_another_scope_is_not_a_cycle() -> Result<()> {
     sp.get_required_service::<Outer>()?;
     Ok(())
 }
+
+struct ScopedHopper;
+struct TransientHopper;
+
+#[test]
+fn self_resolution_through_new_scopes_is_a_cycle_for_every_lifetime() {
+    let sp = build(|s| {
+        s.add_scoped_factory::<ScopedHopper, _>(|sp| {
+            let scope = ServiceProviderExt::create_scope(sp)?;
+            scope.service_provider().get_required_service::<ScopedHopper>()?;
+            Ok(Arc::new(ScopedHopper))
+        })
+        .add_transient_factory::<TransientHopper, _>(|sp| {
+            let scope = ServiceProviderExt::create_scope(sp)?;
+            scope.service_provider().get_required_service::<TransientHopper>()
+        });
+    });
+    let scope = sp.create_scope();
+    assert!(scope.get_required_service::<ScopedHopper>().err().unwrap().message().contains("circular dependency"));
+    assert!(scope.get_required_service::<TransientHopper>().err().unwrap().message().contains("circular dependency"));
+}

@@ -206,18 +206,20 @@ impl<'a> Context<'a> {
             }
         }
         // Two cycle checks: the context chain gives the full path for the
-        // message, and the per-thread guard catches a cycle that passes through
-        // a scope created inside a factory (a fresh chain) and would otherwise
-        // re-enter this instance's init lock.
-        let slot_key = state.map(|st| BuildGuard::key(st, reg.slot));
-        if self.is_building(reg_index) || slot_key.is_some_and(BuildGuard::is_active) {
+        // message, and the per-thread guard catches a registration re-entered
+        // through a fresh chain (a scope created inside a factory, or a
+        // captured provider), which would otherwise recurse forever or
+        // re-enter the instance's init lock. Cached instances returned above
+        // never reach this point, so reusing an existing instance is never a cycle.
+        let guard_key = BuildGuard::key(root, reg_index);
+        if self.is_building(reg_index) || BuildGuard::is_active(guard_key) {
             return Err(Exception::invalid_operation(format!(
                 "A circular dependency was detected for the service of type '{}'.\n{}",
                 reg.id,
                 self.chain(reg_index)
             )));
         }
-        let _guard = slot_key.map(BuildGuard::enter);
+        let _guard = BuildGuard::enter(guard_key);
         match (reg.lifetime, state) {
             (ServiceLifetime::Singleton, Some(state)) => {
                 let child = Context {
@@ -243,18 +245,18 @@ impl<'a> Context<'a> {
 }
 
 thread_local! {
-    /// The instance slots this thread is currently building, as (scope state, slot).
+    /// The registrations this thread is currently building, as (container, registration).
     static BUILDING: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Marks an instance slot as being built on this thread until dropped (also on panic).
+/// Marks a registration as being built on this thread until dropped (also on panic).
 struct BuildGuard {
     key: (usize, usize),
 }
 
 impl BuildGuard {
-    fn key(state: &ScopeState, slot: usize) -> (usize, usize) {
-        (std::ptr::from_ref(state) as usize, slot)
+    fn key(root: &Root, reg: usize) -> (usize, usize) {
+        (std::ptr::from_ref(root) as usize, reg)
     }
 
     fn is_active(key: (usize, usize)) -> bool {
