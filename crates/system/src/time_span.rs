@@ -1,0 +1,341 @@
+//! `System.TimeSpan`: a time interval measured in 100-nanosecond ticks.
+
+use crate::{Exception, Result};
+use std::fmt;
+use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
+use std::str::FromStr;
+use std::time::Duration;
+
+/// A time interval, stored as a signed count of 100-nanosecond ticks.
+///
+/// ```
+/// use rustnet_system::TimeSpan;
+/// let t = TimeSpan::from_hms(1, 30, 0) + TimeSpan::from_minutes(15.0);
+/// assert_eq!(t.total_minutes(), 105.0);
+/// assert_eq!(t.to_string(), "01:45:00");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct TimeSpan {
+    ticks: i64,
+}
+
+impl TimeSpan {
+    pub const TICKS_PER_MICROSECOND: i64 = 10;
+    pub const TICKS_PER_MILLISECOND: i64 = 10_000;
+    pub const TICKS_PER_SECOND: i64 = 10_000_000;
+    pub const TICKS_PER_MINUTE: i64 = 600_000_000;
+    pub const TICKS_PER_HOUR: i64 = 36_000_000_000;
+    pub const TICKS_PER_DAY: i64 = 864_000_000_000;
+
+    /// `TimeSpan.Zero`
+    pub const ZERO: TimeSpan = TimeSpan { ticks: 0 };
+    /// `TimeSpan.MaxValue`
+    pub const MAX_VALUE: TimeSpan = TimeSpan { ticks: i64::MAX };
+    /// `TimeSpan.MinValue`
+    pub const MIN_VALUE: TimeSpan = TimeSpan { ticks: i64::MIN };
+
+    /// `new TimeSpan(ticks)`
+    pub const fn from_ticks(ticks: i64) -> Self {
+        Self { ticks }
+    }
+
+    /// `new TimeSpan(hours, minutes, seconds)`
+    pub const fn from_hms(hours: i64, minutes: i64, seconds: i64) -> Self {
+        Self::from_ticks(
+            hours * Self::TICKS_PER_HOUR + minutes * Self::TICKS_PER_MINUTE + seconds * Self::TICKS_PER_SECOND,
+        )
+    }
+
+    /// `new TimeSpan(days, hours, minutes, seconds)`
+    pub const fn from_dhms(days: i64, hours: i64, minutes: i64, seconds: i64) -> Self {
+        Self::from_ticks(days * Self::TICKS_PER_DAY + Self::from_hms(hours, minutes, seconds).ticks)
+    }
+
+    /// `new TimeSpan(days, hours, minutes, seconds, milliseconds)`
+    pub const fn from_dhms_ms(days: i64, hours: i64, minutes: i64, seconds: i64, milliseconds: i64) -> Self {
+        Self::from_ticks(
+            Self::from_dhms(days, hours, minutes, seconds).ticks + milliseconds * Self::TICKS_PER_MILLISECOND,
+        )
+    }
+
+    fn from_units(value: f64, ticks_per_unit: i64) -> Self {
+        Self::from_ticks((value * ticks_per_unit as f64).round() as i64)
+    }
+
+    /// `TimeSpan.FromDays(value)`
+    pub fn from_days(value: f64) -> Self {
+        Self::from_units(value, Self::TICKS_PER_DAY)
+    }
+    /// `TimeSpan.FromHours(value)`
+    pub fn from_hours(value: f64) -> Self {
+        Self::from_units(value, Self::TICKS_PER_HOUR)
+    }
+    /// `TimeSpan.FromMinutes(value)`
+    pub fn from_minutes(value: f64) -> Self {
+        Self::from_units(value, Self::TICKS_PER_MINUTE)
+    }
+    /// `TimeSpan.FromSeconds(value)`
+    pub fn from_seconds(value: f64) -> Self {
+        Self::from_units(value, Self::TICKS_PER_SECOND)
+    }
+    /// `TimeSpan.FromMilliseconds(value)`
+    pub fn from_milliseconds(value: f64) -> Self {
+        Self::from_units(value, Self::TICKS_PER_MILLISECOND)
+    }
+
+    /// `Ticks`
+    pub const fn ticks(&self) -> i64 {
+        self.ticks
+    }
+    /// `Days` component
+    pub const fn days(&self) -> i64 {
+        self.ticks / Self::TICKS_PER_DAY
+    }
+    /// `Hours` component (0..=23, signed like the span)
+    pub const fn hours(&self) -> i64 {
+        (self.ticks / Self::TICKS_PER_HOUR) % 24
+    }
+    /// `Minutes` component
+    pub const fn minutes(&self) -> i64 {
+        (self.ticks / Self::TICKS_PER_MINUTE) % 60
+    }
+    /// `Seconds` component
+    pub const fn seconds(&self) -> i64 {
+        (self.ticks / Self::TICKS_PER_SECOND) % 60
+    }
+    /// `Milliseconds` component
+    pub const fn milliseconds(&self) -> i64 {
+        (self.ticks / Self::TICKS_PER_MILLISECOND) % 1000
+    }
+    /// `TotalDays`
+    pub fn total_days(&self) -> f64 {
+        self.ticks as f64 / Self::TICKS_PER_DAY as f64
+    }
+    /// `TotalHours`
+    pub fn total_hours(&self) -> f64 {
+        self.ticks as f64 / Self::TICKS_PER_HOUR as f64
+    }
+    /// `TotalMinutes`
+    pub fn total_minutes(&self) -> f64 {
+        self.ticks as f64 / Self::TICKS_PER_MINUTE as f64
+    }
+    /// `TotalSeconds`
+    pub fn total_seconds(&self) -> f64 {
+        self.ticks as f64 / Self::TICKS_PER_SECOND as f64
+    }
+    /// `TotalMilliseconds`
+    pub fn total_milliseconds(&self) -> f64 {
+        self.ticks as f64 / Self::TICKS_PER_MILLISECOND as f64
+    }
+
+    /// `Duration()`: the absolute value. Fails with `OverflowException` for `MinValue`.
+    pub fn duration(&self) -> Result<TimeSpan> {
+        self.ticks.checked_abs().map(Self::from_ticks).ok_or_else(Exception::overflow)
+    }
+
+    /// `Add(ts)` with overflow checking.
+    pub fn checked_add(&self, other: TimeSpan) -> Result<TimeSpan> {
+        self.ticks.checked_add(other.ticks).map(Self::from_ticks).ok_or_else(Exception::overflow)
+    }
+
+    /// `Subtract(ts)` with overflow checking.
+    pub fn checked_sub(&self, other: TimeSpan) -> Result<TimeSpan> {
+        self.ticks.checked_sub(other.ticks).map(Self::from_ticks).ok_or_else(Exception::overflow)
+    }
+
+    /// `Multiply(factor)`
+    pub fn multiply(&self, factor: f64) -> TimeSpan {
+        Self::from_ticks((self.ticks as f64 * factor).round() as i64)
+    }
+
+    /// `Divide(divisor)`
+    pub fn divide(&self, divisor: f64) -> Result<TimeSpan> {
+        if divisor == 0.0 {
+            return Err(Exception::with_default_message(crate::ExceptionKind::DivideByZeroException));
+        }
+        Ok(Self::from_ticks((self.ticks as f64 / divisor).round() as i64))
+    }
+
+    /// `TimeSpan.Parse(s)`: accepts `[-][d.]hh:mm[:ss[.fffffff]]` or a whole number of days.
+    pub fn parse(s: &str) -> Result<TimeSpan> {
+        Self::try_parse(s)
+            .ok_or_else(|| Exception::format(format!("String '{s}' was not recognized as a valid TimeSpan.")))
+    }
+
+    /// `TimeSpan.TryParse(s, out result)`
+    pub fn try_parse(s: &str) -> Option<TimeSpan> {
+        let s = s.trim();
+        let (negative, s) = match s.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, s),
+        };
+        let num = |p: &str| -> Option<i64> {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            p.parse().ok()
+        };
+        let ticks = if !s.contains(':') {
+            num(s)?.checked_mul(Self::TICKS_PER_DAY)?
+        } else {
+            let (days, time) = match s.split_once(':') {
+                Some((head, _)) if head.contains('.') => {
+                    let (d, rest) = s.split_once('.')?;
+                    (num(d)?, rest)
+                }
+                _ => (0, s),
+            };
+            let parts: Vec<&str> = time.split(':').collect();
+            if parts.len() < 2 || parts.len() > 3 {
+                return None;
+            }
+            let hours = num(parts[0])?;
+            let minutes = num(parts[1])?;
+            let (seconds, fraction) = match parts.get(2) {
+                None => (0, 0),
+                Some(p) => match p.split_once('.') {
+                    None => (num(p)?, 0),
+                    Some((sec, frac)) => {
+                        if frac.is_empty() || frac.len() > 7 {
+                            return None;
+                        }
+                        let f = num(frac)? * 10i64.pow(7 - frac.len() as u32);
+                        (num(sec)?, f)
+                    }
+                },
+            };
+            if hours > 23 || minutes > 59 || seconds > 59 {
+                return None;
+            }
+            days.checked_mul(Self::TICKS_PER_DAY)?
+                .checked_add(Self::from_hms(hours, minutes, seconds).ticks + fraction)?
+        };
+        Some(Self::from_ticks(if negative { -ticks } else { ticks }))
+    }
+}
+
+impl fmt::Display for TimeSpan {
+    /// The constant ("c") format: `[-][d.]hh:mm:ss[.fffffff]`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let negative = self.ticks < 0;
+        let abs = self.ticks.unsigned_abs();
+        let tpd = Self::TICKS_PER_DAY as u64;
+        let days = abs / tpd;
+        let rem = abs % tpd;
+        let hours = rem / Self::TICKS_PER_HOUR as u64;
+        let minutes = rem / Self::TICKS_PER_MINUTE as u64 % 60;
+        let seconds = rem / Self::TICKS_PER_SECOND as u64 % 60;
+        let fraction = rem % Self::TICKS_PER_SECOND as u64;
+        if negative {
+            f.write_str("-")?;
+        }
+        if days > 0 {
+            write!(f, "{days}.")?;
+        }
+        write!(f, "{hours:02}:{minutes:02}:{seconds:02}")?;
+        if fraction > 0 {
+            write!(f, ".{fraction:07}")?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for TimeSpan {
+    type Err = Exception;
+    fn from_str(s: &str) -> Result<Self> {
+        Self::parse(s)
+    }
+}
+
+impl Add for TimeSpan {
+    type Output = TimeSpan;
+    /// Panics on overflow, like a checked .NET `+` that throws `OverflowException`.
+    fn add(self, rhs: TimeSpan) -> TimeSpan {
+        self.checked_add(rhs).expect("TimeSpan overflowed because the duration is too long.")
+    }
+}
+impl Sub for TimeSpan {
+    type Output = TimeSpan;
+    fn sub(self, rhs: TimeSpan) -> TimeSpan {
+        self.checked_sub(rhs).expect("TimeSpan overflowed because the duration is too long.")
+    }
+}
+impl AddAssign for TimeSpan {
+    fn add_assign(&mut self, rhs: TimeSpan) {
+        *self = *self + rhs;
+    }
+}
+impl SubAssign for TimeSpan {
+    fn sub_assign(&mut self, rhs: TimeSpan) {
+        *self = *self - rhs;
+    }
+}
+impl Neg for TimeSpan {
+    type Output = TimeSpan;
+    fn neg(self) -> TimeSpan {
+        Self::from_ticks(
+            self.ticks.checked_neg().expect("Negating the minimum value of a twos complement number is invalid."),
+        )
+    }
+}
+
+impl From<Duration> for TimeSpan {
+    fn from(d: Duration) -> Self {
+        Self::from_ticks((d.as_nanos() / 100).min(i64::MAX as u128) as i64)
+    }
+}
+
+impl TryFrom<TimeSpan> for Duration {
+    type Error = Exception;
+    fn try_from(t: TimeSpan) -> Result<Duration> {
+        if t.ticks < 0 {
+            return Err(Exception::argument_out_of_range(
+                "value",
+                "A negative TimeSpan cannot be converted to a Duration.",
+            ));
+        }
+        Ok(Duration::from_nanos(t.ticks as u64 * 100))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn components() {
+        let t = TimeSpan::from_dhms_ms(2, 3, 4, 5, 678);
+        assert_eq!((t.days(), t.hours(), t.minutes(), t.seconds(), t.milliseconds()), (2, 3, 4, 5, 678));
+        assert_eq!(t.to_string(), "2.03:04:05.6780000");
+    }
+
+    #[test]
+    fn negative_and_ops() {
+        let t = TimeSpan::from_hms(1, 0, 0) - TimeSpan::from_hms(2, 30, 0);
+        assert_eq!(t.to_string(), "-01:30:00");
+        assert_eq!(t.duration().unwrap(), TimeSpan::from_minutes(90.0));
+        assert_eq!(-t, TimeSpan::from_minutes(90.0));
+        assert!(TimeSpan::MIN_VALUE.duration().is_err());
+        assert!(TimeSpan::MAX_VALUE.checked_add(TimeSpan::from_ticks(1)).is_err());
+    }
+
+    #[test]
+    fn parse_roundtrip() {
+        for s in ["00:00:00", "01:45:00", "2.03:04:05.6780000", "-01:30:00", "00:00:00.0000001"] {
+            assert_eq!(TimeSpan::parse(s).unwrap().to_string(), s);
+        }
+        assert_eq!(TimeSpan::parse("3").unwrap(), TimeSpan::from_days(3.0));
+        assert_eq!(TimeSpan::parse("10:20").unwrap(), TimeSpan::from_hms(10, 20, 0));
+        assert!(TimeSpan::parse("25:00:00").is_err());
+        assert!(TimeSpan::parse("abc").is_err());
+        assert!(TimeSpan::try_parse("1:2:3:4").is_none());
+    }
+
+    #[test]
+    fn duration_conversion() {
+        let t: TimeSpan = Duration::from_millis(1500).into();
+        assert_eq!(t.total_seconds(), 1.5);
+        let d: Duration = t.try_into().unwrap();
+        assert_eq!(d, Duration::from_millis(1500));
+    }
+}
