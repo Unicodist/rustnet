@@ -489,3 +489,31 @@ fn strict_validation_is_linear_on_wide_singleton_graphs() {
     assert!(msg.contains("Cannot consume scoped service 'container::B25' from singleton 'container::B24'."));
     assert_eq!(msg.matches("Cannot consume").count(), 2);
 }
+
+struct Outer;
+struct Probe;
+
+#[test]
+fn cached_scoped_instance_in_another_scope_is_not_a_cycle() -> Result<()> {
+    // `Probe` (scoped) resolves `Probe` from a different, outer scope where it
+    // already exists: that returns the cached instance, it is not a cycle.
+    let outer_scope: Arc<Mutex<Option<ServiceScope>>> = Arc::new(Mutex::new(None));
+    let captured = outer_scope.clone();
+    let sp = build(move |s| {
+        let captured = captured.clone();
+        s.add_scoped_factory::<Probe, _>(move |_| {
+            if let Some(scope) = captured.lock().unwrap().as_ref() {
+                scope.get_required_service::<Probe>()?;
+            }
+            Ok(Arc::new(Probe))
+        })
+        .add_singleton_factory::<Outer, _>(|_| Ok(Arc::new(Outer)));
+    });
+    let first = sp.create_scope();
+    first.get_required_service::<Probe>()?; // built while no outer scope is captured
+    *outer_scope.lock().unwrap() = Some(first);
+    let second = sp.create_scope();
+    assert!(second.get_required_service::<Probe>().is_ok());
+    sp.get_required_service::<Outer>()?;
+    Ok(())
+}

@@ -177,41 +177,10 @@ impl<'a> Context<'a> {
             Producer::Instance(instance) => return Ok(Cow::Borrowed(instance)),
             Producer::Factory(f) => f,
         };
-        // Fast path: an already-built singleton needs no bookkeeping.
-        if reg.lifetime == ServiceLifetime::Singleton {
-            if let Some(v) = root.singleton_state.slots[reg.slot].value.get() {
-                return Ok(Cow::Borrowed(v));
-            }
-        }
-        // Two checks: the context chain gives the full path for the message, and
-        // the per-thread guard also catches cycles that pass through a scope
-        // created inside a factory (a fresh chain), which would otherwise
-        // re-enter the instance's init lock.
-        if self.is_building(reg_index) || BuildGuard::is_active(root, reg_index) {
-            return Err(Exception::invalid_operation(format!(
-                "A circular dependency was detected for the service of type '{}'.\n{}",
-                reg.id,
-                self.chain(reg_index)
-            )));
-        }
-        let _guard = BuildGuard::enter(root, reg_index);
-        match reg.lifetime {
-            ServiceLifetime::Transient => {
-                let child = Context { parent: Some(self), building: Some(reg_index), ..*self };
-                factory(&child, reg.id.key.as_ref()).map(Cow::Owned)
-            }
-            ServiceLifetime::Singleton => {
-                let child = Context {
-                    root,
-                    scope: &root.singleton_state,
-                    is_root_scope: true,
-                    parent: Some(self),
-                    building: Some(reg_index),
-                    singleton_owner: Some(reg_index),
-                };
-                get_or_create(&root.singleton_state, reg.slot, || factory(&child, reg.id.key.as_ref()))
-                    .map(Cow::Borrowed)
-            }
+        // Where the instance lives (singleton and scoped registrations).
+        let state: Option<&'a ScopeState> = match reg.lifetime {
+            ServiceLifetime::Transient => None,
+            ServiceLifetime::Singleton => Some(&root.singleton_state),
             ServiceLifetime::Scoped => {
                 if root.options.validate_scopes {
                     if let Some(owner) = self.singleton_owner {
@@ -227,36 +196,72 @@ impl<'a> Context<'a> {
                         )));
                     }
                 }
-                let state: &'a ScopeState = if self.is_root_scope { &root.root_scoped_state } else { self.scope };
+                Some(if self.is_root_scope { &root.root_scoped_state } else { self.scope })
+            }
+        };
+        // Fast path: an instance that already exists needs no bookkeeping.
+        if let Some(state) = state {
+            if let Some(v) = state.slots[reg.slot].value.get() {
+                return Ok(Cow::Borrowed(v));
+            }
+        }
+        // Two cycle checks: the context chain gives the full path for the
+        // message, and the per-thread guard catches a cycle that passes through
+        // a scope created inside a factory (a fresh chain) and would otherwise
+        // re-enter this instance's init lock.
+        let slot_key = state.map(|st| BuildGuard::key(st, reg.slot));
+        if self.is_building(reg_index) || slot_key.is_some_and(BuildGuard::is_active) {
+            return Err(Exception::invalid_operation(format!(
+                "A circular dependency was detected for the service of type '{}'.\n{}",
+                reg.id,
+                self.chain(reg_index)
+            )));
+        }
+        let _guard = slot_key.map(BuildGuard::enter);
+        match (reg.lifetime, state) {
+            (ServiceLifetime::Singleton, Some(state)) => {
+                let child = Context {
+                    root,
+                    scope: state,
+                    is_root_scope: true,
+                    parent: Some(self),
+                    building: Some(reg_index),
+                    singleton_owner: Some(reg_index),
+                };
+                get_or_create(state, reg.slot, || factory(&child, reg.id.key.as_ref())).map(Cow::Borrowed)
+            }
+            (ServiceLifetime::Scoped, Some(state)) => {
                 let child = Context { scope: state, parent: Some(self), building: Some(reg_index), ..*self };
                 get_or_create(state, reg.slot, || factory(&child, reg.id.key.as_ref())).map(Cow::Borrowed)
+            }
+            _ => {
+                let child = Context { parent: Some(self), building: Some(reg_index), ..*self };
+                factory(&child, reg.id.key.as_ref()).map(Cow::Owned)
             }
         }
     }
 }
 
 thread_local! {
-    /// The registrations this thread is currently building, as (container, registration).
+    /// The instance slots this thread is currently building, as (scope state, slot).
     static BUILDING: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Marks a registration as being built on this thread until dropped (also on panic).
+/// Marks an instance slot as being built on this thread until dropped (also on panic).
 struct BuildGuard {
     key: (usize, usize),
 }
 
 impl BuildGuard {
-    fn key(root: &Root, reg: usize) -> (usize, usize) {
-        (std::ptr::from_ref(root) as usize, reg)
+    fn key(state: &ScopeState, slot: usize) -> (usize, usize) {
+        (std::ptr::from_ref(state) as usize, slot)
     }
 
-    fn is_active(root: &Root, reg: usize) -> bool {
-        let key = Self::key(root, reg);
+    fn is_active(key: (usize, usize)) -> bool {
         BUILDING.with(|b| b.borrow().contains(&key))
     }
 
-    fn enter(root: &Root, reg: usize) -> Self {
-        let key = Self::key(root, reg);
+    fn enter(key: (usize, usize)) -> Self {
         BUILDING.with(|b| b.borrow_mut().push(key));
         Self { key }
     }
