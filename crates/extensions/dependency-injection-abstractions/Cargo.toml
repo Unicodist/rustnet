@@ -1,0 +1,17 @@
+[package]
+name = "rustnet-extensions-dependency-injection-abstractions"
+description = "Microsoft.Extensions.DependencyInjection.Abstractions for Rust: ServiceCollection, ServiceDescriptor, IServiceProvider."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-dependency-injection-macros = { workspace = true, optional = true }
+
+[features]
+default = ["derive"]
+## `#[derive(Injectable)]`
+derive = ["dep:rustnet-extensions-dependency-injection-macros"]
