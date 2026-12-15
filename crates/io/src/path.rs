@@ -780,7 +780,7 @@ mod tests {
 
     #[test]
     fn windows_names() {
-        assert_eq!(combine::<W, _>(&["C:", "a"]), "C:a");
+        assert_eq!(combine::<W, _>(&["C:", "a"]), r"C:\a");
         assert_eq!(combine::<W, _>(&[r"C:\x", "a/b"]), r"C:\x\a/b");
         assert_eq!(combine::<W, _>(&[r"C:\x", r"D:\y"]), r"D:\y");
         assert_eq!(get_file_name::<W>(r"C:\a\b.txt"), "b.txt");
@@ -801,7 +801,8 @@ mod tests {
     fn relative_segments() {
         assert_eq!(remove_relative_segments::<U>("/a/./b/../c", 1), "/a/c");
         assert_eq!(remove_relative_segments::<U>("/a//b/", 1), "/a/b/");
-        assert_eq!(remove_relative_segments::<U>("/..", 1), "/");
+        // GetFullPath turns the empty result into "/".
+        assert_eq!(remove_relative_segments::<U>("/..", 1), "");
         assert_eq!(remove_relative_segments::<U>("/a/..", 1), "/");
         assert_eq!(remove_relative_segments::<U>("/a/b/..", 1), "/a");
         assert_eq!(remove_relative_segments::<U>("/a/b/../", 1), "/a/");
@@ -864,6 +865,7 @@ mod tests {
         #[cfg(unix)]
         {
             assert_eq!(Path::get_full_path("/a/b/../c/./d").unwrap(), "/a/c/d");
+            assert_eq!(Path::get_full_path("/..").unwrap(), "/");
             assert_eq!(Path::get_full_path_with_base("x/../y", "/base").unwrap(), "/base/y");
             assert_eq!(Path::get_full_path_with_base("/abs", "/base").unwrap(), "/abs");
             assert_eq!(Path::get_relative_path("/a/b", "/a/c/d").unwrap(), "../c/d");

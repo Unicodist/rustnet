@@ -8,6 +8,18 @@
 //! | `Stream`, `SeekOrigin`, `Stream.Null` | [`Stream`], [`SeekOrigin`], [`NullStream`] |
 //! | `FileStream`, `FileStreamOptions`, `FileMode`, `FileAccess`, `FileShare`, `FileOptions` | [`FileStream`], [`FileStreamOptions`], [`FileMode`], [`FileAccess`], [`FileShare`], [`FileOptions`] |
 //! | `MemoryStream`, `BufferedStream` | [`MemoryStream`], [`BufferedStream`] |
+//! | `File`, `Directory` | [`File`], [`Directory`] |
+//! | `FileSystemInfo`, `FileInfo`, `DirectoryInfo` | [`FileSystemInfo`], [`FileInfo`], [`DirectoryInfo`] |
+//! | `FileAttributes`, `UnixFileMode` | [`FileAttributes`], [`UnixFileMode`] |
+//! | `SearchOption`, `EnumerationOptions`, `MatchType`, `MatchCasing` | [`SearchOption`], [`EnumerationOptions`], [`MatchType`], [`MatchCasing`] |
+//! | `TextReader`, `StreamReader`, `StringReader` | [`TextReader`], [`StreamReader`], [`StringReader`] |
+//! | `TextWriter`, `StreamWriter`, `StringWriter` | [`TextWriter`], [`StreamWriter`], [`StringWriter`] |
+//! | `BinaryReader`, `BinaryWriter` | [`BinaryReader`], [`BinaryWriter`] |
+//!
+//! Paths are `&str`, as .NET paths are strings. File and directory times
+//! are UTC (`GetLastWriteTimeUtc`); the local-time variants arrive with
+//! `TimeZoneInfo`. Asynchronous variants (`ReadAllTextAsync`, ...) arrive
+//! with the async phase.
 //!
 //! Streams implement `std::io::Read`, `Write` and `Seek`, so the .NET
 //! members that Rust already has under the same name (`Read`, `Write`,
@@ -15,13 +27,32 @@
 //! `std::io` code. Members that throw in .NET return
 //! [`rustnet_system::Result`].
 
+mod binary;
 mod buffered;
+mod directory;
+mod enumeration;
 mod error;
+mod file;
 mod file_stream;
+mod file_system;
+mod file_system_info;
 mod flags;
 mod memory_stream;
 mod path;
 mod stream;
+mod text_reader;
+mod text_writer;
+
+pub use binary::{BinaryReader, BinaryWritable, BinaryWriter};
+pub use directory::{Directory, PathEnumerator};
+pub use enumeration::{EnumerationOptions, MatchCasing, MatchType, SearchOption};
+pub use file::{File, ReadLines};
+pub use file_system::FileAttributes;
+pub use file_system_info::{
+    DirectoryInfo, DirectoryInfoEnumerator, FileInfo, FileInfoEnumerator, FileSystemInfo, FileSystemInfoEnumerator,
+};
+pub use text_reader::{Lines, StreamReader, StringReader, TextReader};
+pub use text_writer::{NEW_LINE, StreamWriter, StringWriter, TextWriter};
 
 pub use file_stream::{
     DEFAULT_BUFFER_SIZE, FileAccess, FileMode, FileOptions, FileShare, FileStream, FileStreamOptions, UnixFileMode,

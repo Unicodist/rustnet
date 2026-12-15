@@ -129,6 +129,7 @@ enum Class {
     AlreadyExists,
     TooLong,
     SharingViolation,
+    #[cfg_attr(not(windows), allow(dead_code))]
     InvalidDrive,
     Other,
 }

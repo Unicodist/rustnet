@@ -1,0 +1,504 @@
+//! `System.IO.BinaryReader` and `System.IO.BinaryWriter`: primitive values
+//! in .NET's little-endian binary format.
+
+use crate::error;
+use rustnet_system::{Encoding, Exception, IDisposable, Result};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+
+/// `System.IO.BinaryReader`: reads primitives written by
+/// [`BinaryWriter`] (or .NET's), little endian, with length-prefixed
+/// strings.
+///
+/// ```
+/// use rustnet_io::{BinaryReader, BinaryWriter, MemoryStream, Stream};
+///
+/// let mut writer = BinaryWriter::new(MemoryStream::new());
+/// writer.write(42i32)?;
+/// writer.write("héllo")?;
+/// writer.write(2.5f64)?;
+/// let mut stream = writer.into_inner()?;
+/// stream.set_position(0)?;
+///
+/// let mut reader = BinaryReader::new(stream);
+/// assert_eq!(reader.read_int32()?, 42);
+/// assert_eq!(reader.read_string()?, "héllo");
+/// assert_eq!(reader.read_double()?, 2.5);
+/// # Ok::<(), rustnet_system::Exception>(())
+/// ```
+pub struct BinaryReader<R: Read> {
+    inner: R,
+    encoding: Encoding,
+    disposed: bool,
+}
+
+macro_rules! read_primitive {
+    ($($(#[$doc:meta])* $name:ident -> $ty:ty;)*) => {
+        $(
+            $(#[$doc])*
+            pub fn $name(&mut self) -> Result<$ty> {
+                let mut bytes = [0u8; std::mem::size_of::<$ty>()];
+                self.fill(&mut bytes)?;
+                Ok(<$ty>::from_le_bytes(bytes))
+            }
+        )*
+    };
+}
+
+impl<R: Read> BinaryReader<R> {
+    /// `new BinaryReader(stream)`: UTF-8 for characters and strings.
+    pub fn new(stream: R) -> BinaryReader<R> {
+        Self::with_encoding(stream, Encoding::UTF8)
+    }
+
+    /// `new BinaryReader(stream, encoding)`
+    pub fn with_encoding(stream: R, encoding: Encoding) -> BinaryReader<R> {
+        BinaryReader { inner: stream, encoding, disposed: false }
+    }
+
+    /// `BaseStream`
+    pub fn base_stream(&self) -> &R {
+        &self.inner
+    }
+
+    /// `BaseStream`, mutably.
+    pub fn base_stream_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+
+    /// The underlying stream.
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+
+    fn ensure_open(&self) -> Result<()> {
+        if self.disposed { Err(error::file_closed()) } else { Ok(()) }
+    }
+
+    /// Fills `buf` or throws `EndOfStreamException`.
+    fn fill(&mut self, buf: &mut [u8]) -> Result<()> {
+        self.ensure_open()?;
+        match self.inner.read_exact(buf) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(Exception::end_of_stream()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// `ReadBoolean()`
+    pub fn read_boolean(&mut self) -> Result<bool> {
+        Ok(self.read_byte()? != 0)
+    }
+
+    read_primitive! {
+        /// `ReadByte()`
+        read_byte -> u8;
+        /// `ReadSByte()`
+        read_sbyte -> i8;
+        /// `ReadInt16()`
+        read_int16 -> i16;
+        /// `ReadUInt16()`
+        read_uint16 -> u16;
+        /// `ReadInt32()`
+        read_int32 -> i32;
+        /// `ReadUInt32()`
+        read_uint32 -> u32;
+        /// `ReadInt64()`
+        read_int64 -> i64;
+        /// `ReadUInt64()`
+        read_uint64 -> u64;
+        /// `ReadInt128()`
+        read_int128 -> i128;
+        /// `ReadUInt128()`
+        read_uint128 -> u128;
+        /// `ReadSingle()`
+        read_single -> f32;
+        /// `ReadDouble()`
+        read_double -> f64;
+    }
+
+    /// `ReadBytes(count)`: up to `count` bytes; fewer only at the end of
+    /// the stream.
+    pub fn read_bytes(&mut self, count: usize) -> Result<Vec<u8>> {
+        self.ensure_open()?;
+        let mut out = Vec::new();
+        (&mut self.inner).take(count as u64).read_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    /// `Read(byte[] buffer, int index, int count)`: reads up to
+    /// `buffer.len()` bytes and returns how many were read.
+    pub fn read_into(&mut self, buffer: &mut [u8]) -> Result<usize> {
+        self.ensure_open()?;
+        loop {
+            match self.inner.read(buffer) {
+                Ok(n) => return Ok(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// `ReadChar()`: one character in the reader's encoding.
+    pub fn read_char(&mut self) -> Result<char> {
+        self.read_one_char()?.ok_or_else(Exception::end_of_stream)
+    }
+
+    /// `ReadChars(count)`: up to `count` characters; fewer only at the end.
+    pub fn read_chars(&mut self, count: usize) -> Result<String> {
+        let mut out = String::with_capacity(count);
+        for _ in 0..count {
+            match self.read_one_char()? {
+                Some(c) => out.push(c),
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    fn read_one_char(&mut self) -> Result<Option<char>> {
+        self.ensure_open()?;
+        let mut decoder = self.encoding.get_decoder();
+        let mut text = String::new();
+        let mut byte = [0u8; 1];
+        // Feed bytes until the decoder produces a character.
+        for _ in 0..4 {
+            if self.inner.read(&mut byte)? == 0 {
+                if decoder.has_state() {
+                    return Err(Exception::end_of_stream());
+                }
+                return Ok(None);
+            }
+            decoder.get_chars(&byte, &mut text, false);
+            if let Some(c) = text.chars().next() {
+                return Ok(Some(c));
+            }
+        }
+        decoder.get_chars(&[], &mut text, true);
+        Ok(text.chars().next())
+    }
+
+    /// `ReadString()`: a string prefixed with its byte length as a 7-bit
+    /// encoded integer.
+    pub fn read_string(&mut self) -> Result<String> {
+        let len = self.read_7bit_encoded_int()?;
+        let len = usize::try_from(len)
+            .map_err(|_| Exception::io(format!("BinaryReader encountered an invalid string length of {len} characters.")))?;
+        let mut bytes = vec![0u8; len];
+        self.fill(&mut bytes)?;
+        Ok(self.encoding.get_string_from_vec(bytes))
+    }
+
+    /// `Read7BitEncodedInt()`
+    pub fn read_7bit_encoded_int(&mut self) -> Result<i32> {
+        let mut result: u32 = 0;
+        for shift in (0..35).step_by(7) {
+            let b = self.read_byte()?;
+            if shift == 28 && b > 0b1111 {
+                return Err(bad_7bit());
+            }
+            result |= u32::from(b & 0x7F) << shift;
+            if b & 0x80 == 0 {
+                return Ok(result as i32);
+            }
+        }
+        Err(bad_7bit())
+    }
+
+    /// `Read7BitEncodedInt64()`
+    pub fn read_7bit_encoded_int64(&mut self) -> Result<i64> {
+        let mut result: u64 = 0;
+        for shift in (0..70).step_by(7) {
+            let b = self.read_byte()?;
+            if shift == 63 && b > 0b1 {
+                return Err(bad_7bit());
+            }
+            result |= u64::from(b & 0x7F) << shift;
+            if b & 0x80 == 0 {
+                return Ok(result as i64);
+            }
+        }
+        Err(bad_7bit())
+    }
+}
+
+impl<R: Read + Seek> BinaryReader<R> {
+    /// `PeekChar()`: the next character without consuming it, or `None` at
+    /// the end. Needs a seekable stream, as in .NET.
+    pub fn peek_char(&mut self) -> Result<Option<char>> {
+        let start = self.inner.stream_position()?;
+        let c = self.read_one_char();
+        self.inner.seek(SeekFrom::Start(start))?;
+        c
+    }
+}
+
+impl<R: Read> IDisposable for BinaryReader<R> {
+    fn dispose(&mut self) {
+        self.disposed = true;
+    }
+}
+
+fn bad_7bit() -> Exception {
+    Exception::format("Too many bytes in what should have been a 7-bit encoded integer.")
+}
+
+/// A value [`BinaryWriter::write`] can write: the `Write` overloads of .NET's
+/// `BinaryWriter`.
+pub trait BinaryWritable {
+    /// Writes `self` in .NET's binary format.
+    fn write_binary(&self, out: &mut dyn Write, encoding: Encoding) -> io::Result<()>;
+}
+
+macro_rules! writable_primitive {
+    ($($ty:ty),*) => {
+        $(
+            impl BinaryWritable for $ty {
+                fn write_binary(&self, out: &mut dyn Write, _encoding: Encoding) -> io::Result<()> {
+                    out.write_all(&self.to_le_bytes())
+                }
+            }
+        )*
+    };
+}
+
+writable_primitive!(u8, i8, u16, i16, u32, i32, u64, i64, u128, i128, f32, f64);
+
+impl BinaryWritable for bool {
+    /// `Write(bool)`: one byte, 0 or 1.
+    fn write_binary(&self, out: &mut dyn Write, _encoding: Encoding) -> io::Result<()> {
+        out.write_all(&[u8::from(*self)])
+    }
+}
+
+impl BinaryWritable for char {
+    /// `Write(char)`: the character in the writer's encoding.
+    fn write_binary(&self, out: &mut dyn Write, encoding: Encoding) -> io::Result<()> {
+        out.write_all(&encoding.get_bytes(self.encode_utf8(&mut [0u8; 4])))
+    }
+}
+
+impl BinaryWritable for str {
+    /// `Write(string)`: the encoded byte length as a 7-bit encoded integer,
+    /// then the bytes.
+    fn write_binary(&self, out: &mut dyn Write, encoding: Encoding) -> io::Result<()> {
+        let bytes;
+        let data = if encoding.code_page() == Encoding::UTF8.code_page() {
+            self.as_bytes()
+        } else {
+            bytes = encoding.get_bytes(self);
+            &bytes
+        };
+        let len = i32::try_from(data.len())
+            .map_err(|_| io::Error::from(Exception::argument_out_of_range("value", "The string is too long.")))?;
+        write_7bit(out, u64::from(len as u32))?;
+        out.write_all(data)
+    }
+}
+
+impl BinaryWritable for String {
+    fn write_binary(&self, out: &mut dyn Write, encoding: Encoding) -> io::Result<()> {
+        self.as_str().write_binary(out, encoding)
+    }
+}
+
+impl BinaryWritable for [u8] {
+    /// `Write(byte[])`: the raw bytes, without a length.
+    fn write_binary(&self, out: &mut dyn Write, _encoding: Encoding) -> io::Result<()> {
+        out.write_all(self)
+    }
+}
+
+impl<const N: usize> BinaryWritable for [u8; N] {
+    fn write_binary(&self, out: &mut dyn Write, _encoding: Encoding) -> io::Result<()> {
+        out.write_all(self)
+    }
+}
+
+impl BinaryWritable for Vec<u8> {
+    fn write_binary(&self, out: &mut dyn Write, _encoding: Encoding) -> io::Result<()> {
+        out.write_all(self)
+    }
+}
+
+impl BinaryWritable for [char] {
+    /// `Write(char[])`: the characters in the writer's encoding, without a length.
+    fn write_binary(&self, out: &mut dyn Write, encoding: Encoding) -> io::Result<()> {
+        let s: String = self.iter().collect();
+        out.write_all(&encoding.get_bytes(&s))
+    }
+}
+
+impl<T: BinaryWritable + ?Sized> BinaryWritable for &T {
+    fn write_binary(&self, out: &mut dyn Write, encoding: Encoding) -> io::Result<()> {
+        (**self).write_binary(out, encoding)
+    }
+}
+
+fn write_7bit(out: &mut dyn Write, mut value: u64) -> io::Result<()> {
+    let mut buf = [0u8; 10];
+    let mut n = 0;
+    while value >= 0x80 {
+        buf[n] = (value as u8) | 0x80;
+        value >>= 7;
+        n += 1;
+    }
+    buf[n] = value as u8;
+    out.write_all(&buf[..=n])
+}
+
+/// `System.IO.BinaryWriter`: writes primitives in .NET's little-endian
+/// binary format. See [`BinaryReader`] for an example.
+pub struct BinaryWriter<W: Write> {
+    inner: Option<W>,
+    encoding: Encoding,
+}
+
+impl<W: Write> BinaryWriter<W> {
+    /// `new BinaryWriter(stream)`: UTF-8 for characters and strings.
+    pub fn new(stream: W) -> BinaryWriter<W> {
+        Self::with_encoding(stream, Encoding::UTF8)
+    }
+
+    /// `new BinaryWriter(stream, encoding)`
+    pub fn with_encoding(stream: W, encoding: Encoding) -> BinaryWriter<W> {
+        BinaryWriter { inner: Some(stream), encoding }
+    }
+
+    fn out(&mut self) -> Result<&mut W> {
+        self.inner.as_mut().ok_or_else(error::file_closed)
+    }
+
+    /// `Write(value)`: every .NET overload in one generic method. Numbers
+    /// and `bool` are written little endian, `&str`/`String` with a length
+    /// prefix, `&[u8]` raw, `char` in the writer's encoding.
+    pub fn write<T: BinaryWritable>(&mut self, value: T) -> Result<()> {
+        let encoding = self.encoding;
+        value.write_binary(self.out()?, encoding)?;
+        Ok(())
+    }
+
+    /// `Write7BitEncodedInt(value)`
+    pub fn write_7bit_encoded_int(&mut self, value: i32) -> Result<()> {
+        write_7bit(self.out()?, u64::from(value as u32))?;
+        Ok(())
+    }
+
+    /// `Write7BitEncodedInt64(value)`
+    pub fn write_7bit_encoded_int64(&mut self, value: i64) -> Result<()> {
+        write_7bit(self.out()?, value as u64)?;
+        Ok(())
+    }
+
+    /// `Flush()`
+    pub fn flush(&mut self) -> Result<()> {
+        self.out()?.flush()?;
+        Ok(())
+    }
+
+    /// `BaseStream`
+    pub fn base_stream(&self) -> Result<&W> {
+        self.inner.as_ref().ok_or_else(error::file_closed)
+    }
+
+    /// Flushes and returns the underlying stream.
+    pub fn into_inner(mut self) -> Result<W> {
+        self.flush()?;
+        Ok(self.inner.take().expect("checked by flush"))
+    }
+}
+
+impl<W: Write + Seek> BinaryWriter<W> {
+    /// `Seek(offset, origin)`
+    pub fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+        Ok(self.out()?.seek(pos)?)
+    }
+}
+
+impl<W: Write> IDisposable for BinaryWriter<W> {
+    /// `Dispose()`: flushes (ignoring errors) and closes the stream.
+    fn dispose(&mut self) {
+        if let Some(mut inner) = self.inner.take() {
+            let _ = inner.flush();
+        }
+    }
+}
+
+impl<W: Write> Drop for BinaryWriter<W> {
+    fn drop(&mut self) {
+        self.dispose();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MemoryStream;
+
+    fn written(f: impl FnOnce(&mut BinaryWriter<MemoryStream>)) -> Vec<u8> {
+        let mut w = BinaryWriter::new(MemoryStream::new());
+        f(&mut w);
+        w.into_inner().unwrap().to_array()
+    }
+
+    #[test]
+    fn matches_dotnet_wire_format() {
+        assert_eq!(written(|w| w.write(&0x0102_0304i32).unwrap()), [4, 3, 2, 1]);
+        assert_eq!(written(|w| w.write(&true).unwrap()), [1]);
+        assert_eq!(written(|w| w.write("ab").unwrap()), [2, b'a', b'b']);
+        assert_eq!(written(|w| w.write(&[9u8, 8][..]).unwrap()), [9, 8]);
+        assert_eq!(written(|w| w.write(&'é').unwrap()), [0xC3, 0xA9]);
+        assert_eq!(written(|w| w.write_7bit_encoded_int(300).unwrap()), [0xAC, 0x02]);
+        assert_eq!(written(|w| w.write_7bit_encoded_int(-1).unwrap()), [0xFF, 0xFF, 0xFF, 0xFF, 0x0F]);
+        let long = "x".repeat(200);
+        let bytes = written(|w| w.write(long.as_str()).unwrap());
+        assert_eq!(&bytes[..2], [0xC8, 0x01]);
+    }
+
+    #[test]
+    fn round_trips_everything() {
+        let bytes = written(|w| {
+            w.write(&-5i8).unwrap();
+            w.write(&u16::MAX).unwrap();
+            w.write(&i64::MIN).unwrap();
+            w.write(&u128::MAX).unwrap();
+            w.write(&1.25f32).unwrap();
+            w.write("").unwrap();
+            w.write(&String::from("😀")).unwrap();
+            w.write(&'z').unwrap();
+            w.write_7bit_encoded_int(i32::MIN).unwrap();
+            w.write_7bit_encoded_int64(i64::MAX).unwrap();
+        });
+        let mut r = BinaryReader::new(MemoryStream::from(bytes));
+        assert_eq!(r.read_sbyte().unwrap(), -5);
+        assert_eq!(r.read_uint16().unwrap(), u16::MAX);
+        assert_eq!(r.read_int64().unwrap(), i64::MIN);
+        assert_eq!(r.read_uint128().unwrap(), u128::MAX);
+        assert_eq!(r.read_single().unwrap(), 1.25);
+        assert_eq!(r.read_string().unwrap(), "");
+        assert_eq!(r.read_string().unwrap(), "😀");
+        assert_eq!(r.peek_char().unwrap(), Some('z'));
+        assert_eq!(r.read_char().unwrap(), 'z');
+        assert_eq!(r.read_7bit_encoded_int().unwrap(), i32::MIN);
+        assert_eq!(r.read_7bit_encoded_int64().unwrap(), i64::MAX);
+        assert_eq!(r.read_byte().unwrap_err().kind(), &rustnet_system::ExceptionKind::EndOfStreamException);
+        assert_eq!(r.read_bytes(10).unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn rejects_overlong_7bit() {
+        let mut r = BinaryReader::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0x1F][..]);
+        assert_eq!(r.read_7bit_encoded_int().unwrap_err().kind(), &rustnet_system::ExceptionKind::FormatException);
+    }
+
+    #[test]
+    fn chars_in_other_encodings() {
+        let mut w = BinaryWriter::with_encoding(MemoryStream::new(), Encoding::UNICODE);
+        w.write(&'é').unwrap();
+        w.write("hi").unwrap();
+        let bytes = w.into_inner().unwrap().to_array();
+        assert_eq!(bytes, [0xE9, 0, 4, b'h', 0, b'i', 0]);
+        let mut r = BinaryReader::with_encoding(&bytes[..], Encoding::UNICODE);
+        assert_eq!(r.read_char().unwrap(), 'é');
+        assert_eq!(r.read_string().unwrap(), "hi");
+    }
+}
