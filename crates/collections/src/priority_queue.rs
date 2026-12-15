@@ -172,16 +172,19 @@ impl<E, P, C: IComparer<P>> PriorityQueue<E, P, C> {
         Ok(old)
     }
 
-    /// `EnqueueRange(items)`: rebuilds the heap in O(n) when that beats
-    /// sifting each item in, as .NET does when the queue was empty.
+    /// `EnqueueRange(items)`: builds the heap in O(n) when the queue was
+    /// empty (as .NET does), otherwise sifts each item in. If the iterator
+    /// panics, the items enqueued so far stay in a valid heap.
     pub fn enqueue_range(&mut self, items: impl IntoIterator<Item = (E, P)>) {
-        let before = self.nodes.len();
-        self.nodes.extend(items);
-        if before == 0 {
+        if self.nodes.is_empty() {
+            let mut items: Vec<(E, P)> = items.into_iter().collect();
+            self.nodes.append(&mut items);
             self.heapify();
         } else {
-            for i in before..self.nodes.len() {
-                self.sift_up(i);
+            let items = items.into_iter();
+            self.nodes.reserve(items.size_hint().0);
+            for (element, priority) in items {
+                self.enqueue(element, priority);
             }
         }
     }
@@ -438,6 +441,25 @@ mod tests {
         assert!(q.ensure_capacity(100) >= 100);
         q.trim_excess();
         assert_eq!(q.capacity(), 0);
+    }
+
+    #[test]
+    fn a_panicking_iterator_leaves_a_valid_heap() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let mut q = PriorityQueue::new();
+        q.enqueue("a", 5);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            q.enqueue_range((0..3).map(|i| if i == 2 { panic!("iterator failed") } else { ("x", 0) }))
+        }));
+        assert!(result.is_err());
+        assert_eq!(q.count(), 3);
+        assert_eq!(q.try_peek(), Some((&"x", &0)));
+        let mut empty: PriorityQueue<&str, i32> = PriorityQueue::new();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            empty.enqueue_range((0..3).map(|i| if i == 2 { panic!("iterator failed") } else { ("x", i) }))
+        }));
+        assert!(result.is_err());
+        assert_eq!(empty.count(), 0);
     }
 
     #[test]

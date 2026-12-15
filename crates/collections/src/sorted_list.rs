@@ -358,20 +358,59 @@ impl<K, V, C: IComparer<K>> SortedList<K, V, C> {
         }
     }
 
-    fn merge_unsorted(&mut self, pending: Vec<(K, V)>) {
-        let mut all: Vec<(K, V)> =
-            std::mem::take(&mut self.keys).into_iter().zip(std::mem::take(&mut self.values)).chain(pending).collect();
+    /// Merges unsorted `pending` pairs into the list in O((n + m) log m).
+    ///
+    /// Every comparer call happens before the list is touched, so a comparer
+    /// that panics leaves the list exactly as it was.
+    fn merge_unsorted(&mut self, mut pending: Vec<(K, V)>) {
         // A stable sort keeps insertion order among equal keys, so keeping
         // the last of each run makes the newest value win.
-        all.sort_by(|a, b| self.comparer.compare(&a.0, &b.0));
-        let mut iter = all.into_iter().peekable();
-        while let Some((k, v)) = iter.next() {
-            if iter.peek().is_some_and(|(next, _)| self.comparer.compare(&k, next).is_eq()) {
-                continue;
+        pending.sort_by(|a, b| self.comparer.compare(&a.0, &b.0));
+        let mut keep = vec![true; pending.len()];
+        for i in 1..pending.len() {
+            if self.comparer.compare(&pending[i - 1].0, &pending[i].0).is_eq() {
+                keep[i - 1] = false;
             }
-            self.keys.push(k);
-            self.values.push(v);
         }
+        // Plan the merge: for each surviving pending pair, where it lands
+        // among the existing keys and whether it replaces one.
+        let mut plan: Vec<(usize, bool)> = Vec::with_capacity(pending.len());
+        let mut lo = 0;
+        for (k, _) in pending.iter().zip(&keep).filter(|(_, keep)| **keep).map(|(pair, _)| pair) {
+            let found = self.keys[lo..].binary_search_by(|existing| self.comparer.compare(existing, k));
+            let (at, replace) = match found {
+                Ok(i) => (lo + i, true),
+                Err(i) => (lo + i, false),
+            };
+            plan.push((at, replace));
+            lo = at;
+        }
+        // No comparer calls from here on.
+        let added = plan.iter().filter(|(_, replace)| !replace).count();
+        let mut keys = Vec::with_capacity(self.keys.len() + added);
+        let mut values = Vec::with_capacity(self.keys.len() + added);
+        let mut old = std::mem::take(&mut self.keys).into_iter().zip(std::mem::take(&mut self.values));
+        let mut taken = 0;
+        let new_pairs = pending.into_iter().zip(keep).filter(|(_, keep)| *keep).map(|(pair, _)| pair);
+        for ((k, v), (at, replace)) in new_pairs.zip(plan) {
+            for (ok, ov) in old.by_ref().take(at - taken) {
+                keys.push(ok);
+                values.push(ov);
+            }
+            taken = at;
+            if replace {
+                old.next();
+                taken += 1;
+            }
+            keys.push(k);
+            values.push(v);
+        }
+        for (ok, ov) in old {
+            keys.push(ok);
+            values.push(ov);
+        }
+        self.keys = keys;
+        self.values = values;
     }
 }
 
@@ -611,6 +650,37 @@ mod tests {
         s.extend((0..300).rev().map(|i| (i, i * 2)));
         assert_eq!(s.count(), 300);
         assert!(s.iter().all(|(k, v)| *v == k * 2));
+    }
+
+    #[test]
+    fn a_panicking_comparer_keeps_existing_entries() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        static FAIL: AtomicBool = AtomicBool::new(false);
+        let cmp = |a: &i32, b: &i32| {
+            assert!(!FAIL.load(AtomicOrdering::Relaxed), "comparer failed");
+            a.cmp(b)
+        };
+        let mut l = SortedList::with_comparer(cmp);
+        l.extend((0..100).map(|i| (i, i)));
+        FAIL.store(true, AtomicOrdering::Relaxed);
+        let result = catch_unwind(AssertUnwindSafe(|| l.extend((0..50).rev().map(|i| (i, -i)))));
+        assert!(result.is_err());
+        FAIL.store(false, AtomicOrdering::Relaxed);
+        assert_eq!(l.count(), 100);
+        assert!(l.iter().all(|(k, v)| k == v));
+    }
+
+    #[test]
+    fn merge_replaces_and_interleaves() {
+        let mut l: SortedList<i32, i32> = (0..20).step_by(2).map(|i| (i, i)).collect();
+        // Out of order, with duplicates and keys past both ends.
+        l.extend([(5, 50), (-1, -10), (4, 40), (25, 250), (5, 55), (0, 1), (19, 190), (3, 30)]);
+        assert_eq!(l.keys(), [-1, 0, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 19, 25]);
+        assert_eq!(l[&5], 55);
+        assert_eq!(l[&4], 40);
+        assert_eq!(l[&0], 1);
+        assert_eq!(l[&6], 6);
     }
 
     #[test]

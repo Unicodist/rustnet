@@ -326,15 +326,20 @@ impl<K: Eq + Hash, V, S: BuildHasher> Dictionary<K, V, S> {
 
 /// Identifies a subscribed event handler, so it can be removed again (the
 /// `-=` half of a .NET event).
+///
+/// Tokens are unique across the whole process, so passing a token to the
+/// wrong event or the wrong collection removes nothing and returns `false`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EventToken(u64);
+
+/// A `u64` incremented once per subscription cannot wrap in practice.
+static NEXT_EVENT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The handlers of one event. Handlers are only ever called through
 /// `&mut self`, so the list is `Sync` even though the handlers (`FnMut`) need
 /// only be `Send`.
 struct Handlers<H: ?Sized> {
     list: Vec<(EventToken, Box<H>)>,
-    next_token: u64,
 }
 
 // SAFETY: no `&self` method reads or calls a handler; they are reachable only
@@ -344,14 +349,13 @@ unsafe impl<H: ?Sized + Send> Sync for Handlers<H> {}
 
 impl<H: ?Sized> Default for Handlers<H> {
     fn default() -> Self {
-        Self { list: Vec::new(), next_token: 0 }
+        Self { list: Vec::new() }
     }
 }
 
 impl<H: ?Sized> Handlers<H> {
     fn add(&mut self, handler: Box<H>) -> EventToken {
-        let token = EventToken(self.next_token);
-        self.next_token += 1;
+        let token = EventToken(NEXT_EVENT_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         self.list.push((token, handler));
         token
     }
@@ -984,6 +988,12 @@ mod tests {
         c.clear();
         assert_eq!(take(&log), ["Count", "Item[]", "Reset new=[]@None old=[]@None count=0"]);
 
+        // Tokens of another event or another collection remove nothing.
+        assert!(!c.remove_property_changed(cc));
+        assert!(!c.remove_collection_changed(pc));
+        let mut other: ObservableCollection<&str> = ObservableCollection::new();
+        let (_, other_cc, _) = observe(&mut other);
+        assert!(!c.remove_collection_changed(other_cc));
         assert!(c.remove_collection_changed(cc));
         assert!(!c.remove_collection_changed(cc));
         assert!(c.remove_property_changed(pc));
