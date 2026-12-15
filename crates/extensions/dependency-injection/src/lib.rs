@@ -55,11 +55,13 @@
 //!   scoped services resolved from the root or captured by singletons;
 //!   `validate_on_build` checks every type registration's dependencies up
 //!   front, reporting all problems in one `AggregateException`.
-//! - **Cycles** are reported as `InvalidOperationException` with the full
-//!   chain, both at resolution time and by `validate_on_build`. A cycle hit
-//!   concurrently from two threads by factory registrations (which
-//!   validation cannot see) can deadlock instead, as in any lazily
-//!   initialised container; validate type registrations on build.
+//! - **Cycles** are reported as `InvalidOperationException` with the
+//!   chain, both at resolution time (including cycles that pass through a
+//!   scope created inside a factory) and by `validate_on_build`. The one
+//!   case that cannot be reported is a singleton cycle split across two
+//!   threads that each start from a different end of it at the same moment
+//!   (each waits for the other's instance), as in any lazily initialised
+//!   container; `validate_on_build` finds such cycles in type registrations.
 //! - **Built-ins**: `dyn IServiceScopeFactory` is always resolvable.
 
 mod provider;

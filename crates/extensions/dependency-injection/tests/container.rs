@@ -406,3 +406,86 @@ fn provider_is_usable_as_dyn() -> Result<()> {
     assert!(boxed.service_provider().get_required_service::<English>().is_ok());
     Ok(())
 }
+
+struct ScopeHopper;
+#[derive(Injectable)]
+struct NeedsHopper {
+    _hopper: Arc<ScopeHopper>,
+}
+
+#[test]
+fn cycle_through_a_scope_created_in_a_factory_is_reported() {
+    let sp = build(|s| {
+        s.add_singleton_factory::<ScopeHopper, _>(|sp| {
+            let scope = ServiceProviderExt::create_scope(sp)?;
+            scope.service_provider().get_required_service::<NeedsHopper>()?;
+            Ok(Arc::new(ScopeHopper))
+        })
+        .add_scoped::<NeedsHopper, NeedsHopper>();
+    });
+    let err = sp.get_required_service::<ScopeHopper>().err().unwrap();
+    assert!(err.message().contains("circular dependency"), "{}", err.message());
+    // Nothing is left marked as building after the failure.
+    let err2 = sp.get_required_service::<ScopeHopper>().err().unwrap();
+    assert!(err2.message().contains("circular dependency"));
+}
+
+#[test]
+fn two_containers_do_not_interfere() -> Result<()> {
+    let inner = Arc::new(build(|s| {
+        s.add_singleton::<English, English>();
+    }));
+    let inner2 = inner.clone();
+    let outer = build(move |s| {
+        s.add_singleton_factory::<English, _>(move |_| inner2.get_required_service::<English>());
+    });
+    assert!(Arc::ptr_eq(&outer.get_required_service::<English>()?, &inner.get_required_service::<English>()?));
+    Ok(())
+}
+
+// 25 layers of two singletons, each depending on both singletons of the next
+// layer: 2^25 paths. Strict validation must stay linear.
+macro_rules! layers {
+    ($( ($a:ident, $b:ident, $na:ident, $nb:ident) ),* ; $last_a:ident, $last_b:ident) => {
+        $(
+            #[derive(Injectable)]
+            #[allow(dead_code)]
+            struct $a { x: Arc<$na>, y: Arc<$nb> }
+            #[derive(Injectable)]
+            #[allow(dead_code)]
+            struct $b { x: Arc<$na>, y: Arc<$nb> }
+        )*
+        #[derive(Injectable)]
+        struct $last_a;
+        #[derive(Injectable)]
+        struct $last_b;
+        fn register_layers(s: &mut ServiceCollection) {
+            $( s.add_singleton::<$a, $a>().add_singleton::<$b, $b>(); )*
+            s.add_singleton::<$last_a, $last_a>().add_scoped::<$last_b, $last_b>();
+        }
+    };
+}
+
+layers!(
+    (A0, B0, A1, B1), (A1, B1, A2, B2), (A2, B2, A3, B3), (A3, B3, A4, B4), (A4, B4, A5, B5),
+    (A5, B5, A6, B6), (A6, B6, A7, B7), (A7, B7, A8, B8), (A8, B8, A9, B9), (A9, B9, A10, B10),
+    (A10, B10, A11, B11), (A11, B11, A12, B12), (A12, B12, A13, B13), (A13, B13, A14, B14),
+    (A14, B14, A15, B15), (A15, B15, A16, B16), (A16, B16, A17, B17), (A17, B17, A18, B18),
+    (A18, B18, A19, B19), (A19, B19, A20, B20), (A20, B20, A21, B21), (A21, B21, A22, B22),
+    (A22, B22, A23, B23), (A23, B23, A24, B24), (A24, B24, A25, B25)
+    ; A25, B25
+);
+
+#[test]
+fn strict_validation_is_linear_on_wide_singleton_graphs() {
+    let mut s = ServiceCollection::new();
+    register_layers(&mut s);
+    let started = std::time::Instant::now();
+    let err = s.build_service_provider_with_options(ServiceProviderOptions::STRICT).err().unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    // Only the last layer's singletons capture the scoped B25.
+    let msg = err.message();
+    assert!(msg.contains("Cannot consume scoped service 'container::B25' from singleton 'container::A24'."));
+    assert!(msg.contains("Cannot consume scoped service 'container::B25' from singleton 'container::B24'."));
+    assert_eq!(msg.matches("Cannot consume").count(), 2);
+}

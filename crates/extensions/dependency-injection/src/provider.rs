@@ -183,13 +183,18 @@ impl<'a> Context<'a> {
                 return Ok(Cow::Borrowed(v));
             }
         }
-        if self.is_building(reg_index) {
+        // Two checks: the context chain gives the full path for the message, and
+        // the per-thread guard also catches cycles that pass through a scope
+        // created inside a factory (a fresh chain), which would otherwise
+        // re-enter the instance's init lock.
+        if self.is_building(reg_index) || BuildGuard::is_active(root, reg_index) {
             return Err(Exception::invalid_operation(format!(
                 "A circular dependency was detected for the service of type '{}'.\n{}",
                 reg.id,
                 self.chain(reg_index)
             )));
         }
+        let _guard = BuildGuard::enter(root, reg_index);
         match reg.lifetime {
             ServiceLifetime::Transient => {
                 let child = Context { parent: Some(self), building: Some(reg_index), ..*self };
@@ -227,6 +232,44 @@ impl<'a> Context<'a> {
                 get_or_create(state, reg.slot, || factory(&child, reg.id.key.as_ref())).map(Cow::Borrowed)
             }
         }
+    }
+}
+
+thread_local! {
+    /// The registrations this thread is currently building, as (container, registration).
+    static BUILDING: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Marks a registration as being built on this thread until dropped (also on panic).
+struct BuildGuard {
+    key: (usize, usize),
+}
+
+impl BuildGuard {
+    fn key(root: &Root, reg: usize) -> (usize, usize) {
+        (std::ptr::from_ref(root) as usize, reg)
+    }
+
+    fn is_active(root: &Root, reg: usize) -> bool {
+        let key = Self::key(root, reg);
+        BUILDING.with(|b| b.borrow().contains(&key))
+    }
+
+    fn enter(root: &Root, reg: usize) -> Self {
+        let key = Self::key(root, reg);
+        BUILDING.with(|b| b.borrow_mut().push(key));
+        Self { key }
+    }
+}
+
+impl Drop for BuildGuard {
+    fn drop(&mut self) {
+        BUILDING.with(|b| {
+            let mut b = b.borrow_mut();
+            if let Some(i) = b.iter().rposition(|k| *k == self.key) {
+                b.remove(i);
+            }
+        });
     }
 }
 
