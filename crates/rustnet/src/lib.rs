@@ -19,7 +19,7 @@ pub mod system {
 
     /// `System.Text`
     pub mod text {
-        pub use rustnet_system::StringBuilder;
+        pub use rustnet_system::{Decoder, Encoding, StringBuilder};
     }
 
     /// `System.Collections`

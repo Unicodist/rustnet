@@ -28,6 +28,8 @@ pub enum ExceptionKind {
     NotSupportedException,
     /// `System.NotImplementedException`
     NotImplementedException,
+    /// `System.PlatformNotSupportedException`
+    PlatformNotSupportedException,
     /// `System.FormatException`
     FormatException,
     /// `System.Collections.Generic.KeyNotFoundException`
@@ -48,6 +50,16 @@ pub enum ExceptionKind {
     IOException,
     /// `System.IO.FileNotFoundException`
     FileNotFoundException,
+    /// `System.IO.DirectoryNotFoundException`
+    DirectoryNotFoundException,
+    /// `System.IO.DriveNotFoundException`
+    DriveNotFoundException,
+    /// `System.IO.PathTooLongException`
+    PathTooLongException,
+    /// `System.IO.EndOfStreamException`
+    EndOfStreamException,
+    /// `System.UnauthorizedAccessException`
+    UnauthorizedAccessException,
     /// A user-defined exception type, identified by its full name
     /// (for example `"MyApp.OrderRejectedException"`).
     Custom(String),
@@ -65,6 +77,7 @@ impl ExceptionKind {
             Self::InvalidOperationException => "System.InvalidOperationException",
             Self::NotSupportedException => "System.NotSupportedException",
             Self::NotImplementedException => "System.NotImplementedException",
+            Self::PlatformNotSupportedException => "System.PlatformNotSupportedException",
             Self::FormatException => "System.FormatException",
             Self::KeyNotFoundException => "System.Collections.Generic.KeyNotFoundException",
             Self::IndexOutOfRangeException => "System.IndexOutOfRangeException",
@@ -75,6 +88,11 @@ impl ExceptionKind {
             Self::OperationCanceledException => "System.OperationCanceledException",
             Self::IOException => "System.IO.IOException",
             Self::FileNotFoundException => "System.IO.FileNotFoundException",
+            Self::DirectoryNotFoundException => "System.IO.DirectoryNotFoundException",
+            Self::DriveNotFoundException => "System.IO.DriveNotFoundException",
+            Self::PathTooLongException => "System.IO.PathTooLongException",
+            Self::EndOfStreamException => "System.IO.EndOfStreamException",
+            Self::UnauthorizedAccessException => "System.UnauthorizedAccessException",
             Self::Custom(name) => name,
         }
     }
@@ -94,6 +112,7 @@ impl ExceptionKind {
             Self::InvalidOperationException => "Operation is not valid due to the current state of the object.",
             Self::NotSupportedException => "Specified method is not supported.",
             Self::NotImplementedException => "The method or operation is not implemented.",
+            Self::PlatformNotSupportedException => "Operation is not supported on this platform.",
             Self::FormatException => "One of the identified items was in an invalid format.",
             Self::KeyNotFoundException => "The given key was not present in the dictionary.",
             Self::IndexOutOfRangeException => "Index was outside the bounds of the array.",
@@ -104,6 +123,13 @@ impl ExceptionKind {
             Self::OperationCanceledException => "The operation was canceled.",
             Self::IOException => "I/O error occurred.",
             Self::FileNotFoundException => "Unable to find the specified file.",
+            Self::DirectoryNotFoundException => "Attempted to access a path that is not on the disk.",
+            Self::DriveNotFoundException => "Attempted to access a drive that is not available.",
+            Self::PathTooLongException => {
+                "The specified file name or path is too long, or a component of the specified path is too long."
+            }
+            Self::EndOfStreamException => "Unable to read beyond the end of the stream.",
+            Self::UnauthorizedAccessException => "Attempted to perform an unauthorized operation.",
             Self::SystemException => "System error.",
             Self::Exception | Self::Custom(_) => "Exception of type 'System.Exception' was thrown.",
         }
@@ -117,8 +143,16 @@ impl ExceptionKind {
         }
         match (self, base) {
             (Self::ArgumentNullException | Self::ArgumentOutOfRangeException, Self::ArgumentException) => true,
-            (Self::FileNotFoundException, Self::IOException) => true,
+            (
+                Self::FileNotFoundException
+                | Self::DirectoryNotFoundException
+                | Self::DriveNotFoundException
+                | Self::PathTooLongException
+                | Self::EndOfStreamException,
+                Self::IOException,
+            ) => true,
             (Self::ObjectDisposedException, Self::InvalidOperationException) => true,
+            (Self::PlatformNotSupportedException, Self::NotSupportedException) => true,
             (Self::Custom(_), _) | (_, Self::Custom(_)) => false,
             (Self::Exception, _) => false,
             (_, Self::SystemException) => true,
@@ -251,6 +285,36 @@ impl Exception {
         )
     }
 
+    /// `new IOException(message)`
+    pub fn io(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::IOException, message)
+    }
+
+    /// `new FileNotFoundException(message)`
+    pub fn file_not_found(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::FileNotFoundException, message)
+    }
+
+    /// `new DirectoryNotFoundException(message)`
+    pub fn directory_not_found(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::DirectoryNotFoundException, message)
+    }
+
+    /// `new UnauthorizedAccessException(message)`
+    pub fn unauthorized_access(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::UnauthorizedAccessException, message)
+    }
+
+    /// `new PathTooLongException(message)`
+    pub fn path_too_long(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::PathTooLongException, message)
+    }
+
+    /// `new EndOfStreamException()`
+    pub fn end_of_stream() -> Self {
+        Self::with_default_message(ExceptionKind::EndOfStreamException)
+    }
+
     /// Sets the `ParamName` property.
     pub fn with_param_name(mut self, param_name: impl Into<String>) -> Self {
         self.param_name = Some(param_name.into());
@@ -333,13 +397,46 @@ impl Error for Exception {
 }
 
 impl From<std::io::Error> for Exception {
+    /// Converts an I/O error into the matching .NET exception.
+    ///
+    /// An `io::Error` that wraps an [`Exception`] (see the `From<Exception>
+    /// for std::io::Error` impl) converts back to that exact exception, so an
+    /// exception survives a round trip through `std::io::Read`/`Write`.
     fn from(err: std::io::Error) -> Self {
+        use std::io::ErrorKind as K;
+        if err.get_ref().is_some_and(|inner| inner.is::<Exception>()) {
+            let inner = err.into_inner().expect("checked above");
+            return *inner.downcast::<Exception>().expect("checked above");
+        }
         let kind = match err.kind() {
-            std::io::ErrorKind::NotFound => ExceptionKind::FileNotFoundException,
-            std::io::ErrorKind::TimedOut => ExceptionKind::TimeoutException,
+            K::NotFound => ExceptionKind::FileNotFoundException,
+            K::TimedOut => ExceptionKind::TimeoutException,
+            K::PermissionDenied => ExceptionKind::UnauthorizedAccessException,
+            K::UnexpectedEof => ExceptionKind::EndOfStreamException,
             _ => ExceptionKind::IOException,
         };
         Self::of_kind(kind, err.to_string())
+    }
+}
+
+impl From<Exception> for std::io::Error {
+    /// Wraps the exception so it can travel through `std::io` traits. The
+    /// `io::ErrorKind` is chosen from the exception kind, and converting back
+    /// with `Exception::from` returns the original exception.
+    fn from(ex: Exception) -> Self {
+        use std::io::ErrorKind as K;
+        let kind = match ex.kind() {
+            ExceptionKind::FileNotFoundException | ExceptionKind::DirectoryNotFoundException => K::NotFound,
+            ExceptionKind::UnauthorizedAccessException => K::PermissionDenied,
+            ExceptionKind::EndOfStreamException => K::UnexpectedEof,
+            ExceptionKind::TimeoutException => K::TimedOut,
+            ExceptionKind::NotSupportedException | ExceptionKind::PlatformNotSupportedException => K::Unsupported,
+            ExceptionKind::ArgumentException
+            | ExceptionKind::ArgumentNullException
+            | ExceptionKind::ArgumentOutOfRangeException => K::InvalidInput,
+            _ => K::Other,
+        };
+        std::io::Error::new(kind, ex)
     }
 }
 
@@ -423,6 +520,31 @@ mod tests {
         assert!(c.is(&ExceptionKind::Exception));
         assert!(!c.is(&ExceptionKind::SystemException));
         assert_eq!(c.kind().name(), "OrderException");
+    }
+
+    #[test]
+    fn io_hierarchy_and_round_trip() {
+        for kind in [
+            ExceptionKind::DirectoryNotFoundException,
+            ExceptionKind::PathTooLongException,
+            ExceptionKind::EndOfStreamException,
+            ExceptionKind::DriveNotFoundException,
+        ] {
+            assert!(kind.is(&ExceptionKind::IOException), "{kind}");
+            assert!(kind.is(&ExceptionKind::SystemException), "{kind}");
+        }
+        assert!(!ExceptionKind::UnauthorizedAccessException.is(&ExceptionKind::IOException));
+        assert!(ExceptionKind::PlatformNotSupportedException.is(&ExceptionKind::NotSupportedException));
+        assert!(ExceptionKind::UnauthorizedAccessException.is(&ExceptionKind::SystemException));
+
+        let original = Exception::not_supported("Stream does not support writing.");
+        let io: std::io::Error = original.clone().into();
+        assert_eq!(io.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(Exception::from(io), original);
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(Exception::from(denied).kind(), &ExceptionKind::UnauthorizedAccessException);
+        assert_eq!(Exception::end_of_stream().message(), "Unable to read beyond the end of the stream.");
     }
 
     #[test]

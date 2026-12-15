@@ -10,6 +10,7 @@
 //! | `System.TimeSpan`            | [`TimeSpan`]                              |
 //! | `System.DateTime`            | [`DateTime`], [`DateTimeKind`], [`DayOfWeek`] |
 //! | `System.Text.StringBuilder`  | [`StringBuilder`]                         |
+//! | `System.Text.Encoding`       | [`Encoding`], [`Decoder`]                 |
 //! | `System.String` statics      | [`string`] module                         |
 //! | `System.String` methods      | [`StringExtensions`]                      |
 //! | `System.IDisposable`, `using`| [`IDisposable`], [`Using`], [`using()`]   |
@@ -20,6 +21,7 @@
 
 mod date_time;
 mod disposable;
+mod encoding;
 mod exception;
 mod guid;
 mod text;
@@ -27,6 +29,7 @@ mod time_span;
 
 pub use date_time::{DateTime, DateTimeKind, DayOfWeek};
 pub use disposable::{DisposedFlag, IDisposable, Using, using};
+pub use encoding::{Decoder, Encoding};
 pub use exception::{Exception, ExceptionKind};
 pub use guid::Guid;
 pub use text::{StringBuilder, StringExtensions, string};

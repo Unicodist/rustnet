@@ -16,6 +16,18 @@ pub trait IDisposable {
     fn dispose(&mut self);
 }
 
+impl<T: IDisposable + ?Sized> IDisposable for Box<T> {
+    fn dispose(&mut self) {
+        (**self).dispose();
+    }
+}
+
+impl<T: IDisposable + ?Sized> IDisposable for &mut T {
+    fn dispose(&mut self) {
+        (**self).dispose();
+    }
+}
+
 /// A scope guard that disposes its value on drop: the `using` statement.
 ///
 /// ```
