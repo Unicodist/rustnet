@@ -7,10 +7,17 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["collections", "linq"]
+## `System.Collections.Generic`
+collections = ["dep:rustnet-collections"]
+## `System.Linq` (implies `collections`)
+linq = ["collections", "dep:rustnet-linq"]
+
 [dependencies]
 rustnet-system.workspace = true
-rustnet-collections.workspace = true
-rustnet-linq.workspace = true
+rustnet-collections = { workspace = true, optional = true }
+rustnet-linq = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -18,3 +25,12 @@ criterion = { version = "0.5", default-features = false, features = ["cargo_benc
 [[bench]]
 name = "collections_linq"
 harness = false
+required-features = ["linq"]
+
+[[example]]
+name = "hello_world"
+required-features = ["linq"]
+
+[[test]]
+name = "namespaces"
+required-features = ["linq"]

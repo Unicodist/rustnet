@@ -1,11 +1,8 @@
 //! `System.Guid`
 
 use crate::{Exception, Result};
-use std::collections::hash_map::RandomState;
 use std::fmt;
-use std::hash::{BuildHasher, Hasher};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A 128-bit globally unique identifier, laid out like .NET's
 /// `(int a, short b, short c, byte d..k)`.
@@ -25,31 +22,60 @@ pub struct Guid {
     d: [u8; 8],
 }
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn random_u64() -> u64 {
-    // RandomState is seeded from the OS's random source; mixing in a counter
-    // and the clock keeps successive values distinct within one process.
-    let mut h = RandomState::new().build_hasher();
-    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-    if let Ok(t) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        h.write_u128(t.as_nanos());
-    }
-    h.finish()
-}
-
 impl Guid {
     /// `Guid.Empty`
     pub const EMPTY: Guid = Guid { a: 0, b: 0, c: 0, d: [0; 8] };
 
-    /// `Guid.NewGuid()`: a random (version 4, RFC 4122 variant) GUID.
+    /// `Guid.NewGuid()`: a random (version 4, RFC 4122 variant) GUID with
+    /// 122 bits from the operating system's cryptographically secure random
+    /// number generator, like .NET.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the OS random source is unavailable, which .NET also treats
+    /// as fatal. Use [`Guid::try_new_guid`] to handle that case.
     pub fn new_guid() -> Guid {
+        Self::try_new_guid().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// `Guid.NewGuid()` that reports an unavailable OS random source as an error.
+    pub fn try_new_guid() -> Result<Guid> {
         let mut bytes = [0u8; 16];
-        bytes[..8].copy_from_slice(&random_u64().to_le_bytes());
-        bytes[8..].copy_from_slice(&random_u64().to_le_bytes());
+        getrandom::fill(&mut bytes).map_err(|e| {
+            Exception::of_kind(
+                crate::ExceptionKind::SystemException,
+                format!("The operating system's random number generator is unavailable: {e}"),
+            )
+        })?;
         bytes[6] = (bytes[6] & 0x0f) | 0x40;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        Ok(Self::from_be_bytes(bytes))
+    }
+
+    /// `Guid.CreateVersion7()` (.NET 9): a time-ordered GUID whose first 48
+    /// bits are the Unix time in milliseconds, so newer GUIDs sort later.
+    /// Ideal for database keys.
+    pub fn create_version7() -> Guid {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        Self::create_version7_at(millis)
+    }
+
+    /// `Guid.CreateVersion7(timestamp)` for a Unix time in milliseconds.
+    pub fn create_version7_at(unix_millis: u64) -> Guid {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes[6..]).unwrap_or_else(|e| panic!("OS random number generator unavailable: {e}"));
+        bytes[..6].copy_from_slice(&unix_millis.to_be_bytes()[2..]);
+        bytes[6] = (bytes[6] & 0x0f) | 0x70;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
         Self::from_be_bytes(bytes)
+    }
+
+    /// `Version`: the RFC 9562 version number (4 for `new_guid`, 7 for `create_version7`).
+    pub fn version(&self) -> u8 {
+        (self.c >> 12) as u8
     }
 
     /// `new Guid(a, b, c, d, e, f, g, h, i, j, k)`
@@ -196,5 +222,16 @@ mod tests {
         let s = Guid::new_guid().to_string();
         assert_eq!(&s[14..15], "4");
         assert!(matches!(&s[19..20], "8" | "9" | "a" | "b"));
+        assert_eq!(Guid::new_guid().version(), 4);
+    }
+
+    #[test]
+    fn version7_is_time_ordered() {
+        let a = Guid::create_version7_at(1_700_000_000_000);
+        let b = Guid::create_version7_at(1_700_000_000_001);
+        assert!(a < b);
+        assert_eq!(a.version(), 7);
+        assert!(a.to_string().starts_with("018bcfe5-6800-7"));
+        assert_eq!(Guid::create_version7().version(), 7);
     }
 }

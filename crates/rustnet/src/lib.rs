@@ -30,7 +30,10 @@
 //! | `System.Collections.Generic`  | [`system::collections::generic`]        |
 //! | `System.Linq`                 | [`system::linq`]                        |
 //!
-//! See `ROADMAP.md` in the repository for what is coming next.
+//! Like .NET's NuGet packages, each namespace is a separate crate. This
+//! umbrella crate re-exports them behind Cargo features (`collections` and
+//! `linq` are on by default), so an app compiles only what it uses. See
+//! `ROADMAP.md` in the repository for what is coming next.
 
 /// The `System` namespace.
 pub mod system {
@@ -45,6 +48,7 @@ pub mod system {
     }
 
     /// `System.Collections`
+    #[cfg(feature = "collections")]
     pub mod collections {
         /// `System.Collections.Generic`
         pub mod generic {
@@ -55,21 +59,26 @@ pub mod system {
     }
 
     /// `System.Linq`
+    #[cfg(feature = "linq")]
     pub mod linq {
-        pub use rustnet_linq::{Enumerable, Grouping, IEnumerable, Lookup, OrderedEnumerable};
+        pub use rustnet_linq::{
+            DefaultIfEmpty, Enumerable, Grouping, IEnumerable, Lookup, OrderedEnumerable, RangeIterator,
+        };
     }
 }
 
 /// The equivalent of the default global usings of a .NET project
 /// (`System`, `System.Collections.Generic`, `System.Linq`, `System.Text`).
 pub mod prelude {
+    #[cfg(feature = "collections")]
     pub use crate::system::collections::generic::*;
+    #[cfg(feature = "linq")]
     pub use crate::system::linq::*;
     pub use crate::system::text::*;
     pub use crate::system::*;
 }
 
 /// Compiles and runs the examples in `README.md` as doctests.
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "linq"))]
 #[doc = include_str!("../../../README.md")]
 struct ReadmeDoctests;

@@ -24,7 +24,7 @@ fn main() -> rustnet::system::Result<()> {
     }
 
     let due = DateTime::new(2026, 1, 31)?.add_months(1)?; // clamps to Feb 28
-    println!("Due {} ({})", due.to_string_format("dddd, MMM d"), Guid::new_guid());
+    println!("Due {} ({})", due.to_string_format("dddd, MMM d")?, Guid::new_guid());
     Ok(())
 }
 ```

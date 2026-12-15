@@ -33,4 +33,7 @@ pub use text::{StringBuilder, StringExtensions, string};
 pub use time_span::TimeSpan;
 
 /// `Result<T, Exception>`: the return type of every member that throws in .NET.
-pub type Result<T> = std::result::Result<T, Exception>;
+///
+/// The error type defaults to [`Exception`] but can be overridden, so a glob
+/// import of this alias never breaks code that writes `Result<T, E>`.
+pub type Result<T, E = Exception> = std::result::Result<T, E>;

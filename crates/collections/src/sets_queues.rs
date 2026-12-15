@@ -1,12 +1,14 @@
 //! `HashSet<T>`, `SortedSet<T>`, `Queue<T>` and `Stack<T>`.
 
 use rustnet_system::{Exception, Result};
+use std::borrow::Borrow;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashSet as StdHashSet, VecDeque};
+use std::collections::{btree_set, hash_set};
 use std::hash::{BuildHasher, Hash};
 
 macro_rules! set_impl {
-    ([$($gen:tt)*], $self_ty:ty, $set:ty, $tmp:ty) => {
+    ([$($gen:tt)*], $self_ty:ty, $set:ty, $tmp:ty, $module:ident, [$($qb:tt)*]) => {
         impl<$($gen)*> $self_ty {
             /// `Count`
             pub fn count(&self) -> usize {
@@ -17,7 +19,11 @@ macro_rules! set_impl {
                 self.set.insert(item)
             }
             /// `Remove(item)`
-            pub fn remove(&mut self, item: &T) -> bool {
+            pub fn remove<Q>(&mut self, item: &Q) -> bool
+            where
+                T: Borrow<Q>,
+                Q: ?Sized + $($qb)*,
+            {
                 self.set.remove(item)
             }
             /// `RemoveWhere(match)`: returns the number removed.
@@ -27,7 +33,11 @@ macro_rules! set_impl {
                 before - self.set.len()
             }
             /// `Contains(item)`
-            pub fn contains(&self, item: &T) -> bool {
+            pub fn contains<Q>(&self, item: &Q) -> bool
+            where
+                T: Borrow<Q>,
+                Q: ?Sized + $($qb)*,
+            {
                 self.set.contains(item)
             }
             /// `Clear()`
@@ -83,8 +93,16 @@ macro_rules! set_impl {
                 self.set == other.set
             }
             /// Enumerates the items.
-            pub fn iter(&self) -> impl Iterator<Item = &T> {
+            pub fn iter(&self) -> $module::Iter<'_, T> {
                 self.set.iter()
+            }
+            /// `TryGetValue(equalValue, out actualValue)`
+            pub fn try_get_value<Q>(&self, equal_value: &Q) -> Option<&T>
+            where
+                T: Borrow<Q>,
+                Q: ?Sized + $($qb)*,
+            {
+                self.set.get(equal_value)
             }
         }
 
@@ -158,7 +176,7 @@ impl<T: Eq + Hash, S: BuildHasher> PartialEq for HashSet<T, S> {
     }
 }
 impl<T: Eq + Hash, S: BuildHasher> Eq for HashSet<T, S> {}
-set_impl!([T: Eq + Hash, S: BuildHasher], HashSet<T, S>, StdHashSet<T, S>, StdHashSet<T>);
+set_impl!([T: Eq + Hash, S: BuildHasher], HashSet<T, S>, StdHashSet<T, S>, StdHashSet<T>, hash_set, [Hash + Eq]);
 
 impl<T: Eq + Hash> HashSet<T> {
     /// `new HashSet<T>()`
@@ -176,10 +194,6 @@ impl<T: Eq + Hash, S: BuildHasher> HashSet<T, S> {
     pub fn with_hasher(hasher: S) -> Self {
         Self { set: StdHashSet::with_hasher(hasher) }
     }
-    /// `TryGetValue(equalValue, out actualValue)`
-    pub fn try_get_value(&self, equal_value: &T) -> Option<&T> {
-        self.set.get(equal_value)
-    }
     /// `EnsureCapacity(capacity)`: returns the new capacity.
     pub fn ensure_capacity(&mut self, capacity: usize) -> usize {
         self.set.reserve(capacity.saturating_sub(self.set.len()));
@@ -196,17 +210,21 @@ impl<T: Eq + Hash, S: BuildHasher> HashSet<T, S> {
 pub struct SortedSet<T> {
     set: BTreeSet<T>,
 }
-set_impl!([T: Ord], SortedSet<T>, BTreeSet<T>, BTreeSet<T>);
+set_impl!([T: Ord], SortedSet<T>, BTreeSet<T>, BTreeSet<T>, btree_set, [Ord]);
 
 impl<T: Ord> SortedSet<T> {
     /// `new SortedSet<T>()`
     pub fn new() -> Self {
         Self { set: BTreeSet::new() }
     }
-    /// `GetViewBetween(lower, upper)`: the items in `[lower, upper]`.
-    pub fn get_view_between<'a>(&'a self, lower: &T, upper: &T) -> impl Iterator<Item = &'a T> + 'a {
-        let r = if lower <= upper { Some(self.set.range(lower..=upper)) } else { None };
-        r.into_iter().flatten()
+    /// `GetViewBetween(lowerValue, upperValue)`: the items in
+    /// `[lower_value, upper_value]`. Fails with `ArgumentException` when
+    /// `lower_value > upper_value`, as in .NET.
+    pub fn get_view_between(&self, lower_value: &T, upper_value: &T) -> Result<btree_set::Range<'_, T>> {
+        if lower_value > upper_value {
+            return Err(Exception::argument("lowerValue", "Must be less than or equal to upperValue."));
+        }
+        Ok(self.set.range(lower_value..=upper_value))
     }
     /// `Min`
     pub fn min(&self) -> Option<&T> {
@@ -405,6 +423,11 @@ mod tests {
         let s: SortedSet<&str> = ["pear", "apple", "fig"].into();
         assert_eq!(s.iter().copied().collect::<Vec<_>>(), ["apple", "fig", "pear"]);
         assert_eq!((s.min(), s.max()), (Some(&"apple"), Some(&"pear")));
+        assert_eq!(s.get_view_between(&"b", &"g").unwrap().copied().collect::<Vec<_>>(), ["fig"]);
+        assert!(s.get_view_between(&"z", &"a").is_err());
+        let owned: HashSet<String> = ["a".to_string()].into();
+        assert!(owned.contains("a"));
+        assert_eq!(owned.try_get_value("a").map(String::as_str), Some("a"));
     }
 
     #[test]

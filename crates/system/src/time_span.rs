@@ -10,7 +10,7 @@ use std::time::Duration;
 ///
 /// ```
 /// use rustnet_system::TimeSpan;
-/// let t = TimeSpan::from_hms(1, 30, 0) + TimeSpan::from_minutes(15.0);
+/// let t = TimeSpan::from_hms(1, 30, 0) + TimeSpan::from_minutes(15.0).unwrap();
 /// assert_eq!(t.total_minutes(), 105.0);
 /// assert_eq!(t.to_string(), "01:45:00");
 /// ```
@@ -58,28 +58,64 @@ impl TimeSpan {
         )
     }
 
-    fn from_units(value: f64, ticks_per_unit: i64) -> Self {
-        Self::from_ticks((value * ticks_per_unit as f64).round() as i64)
+    /// Converts a floating-point tick count, rejecting NaN and out-of-range
+    /// values the way .NET does.
+    fn from_float_ticks(ticks: f64) -> Result<Self> {
+        if ticks.is_nan() {
+            return Err(Exception::argument("value", "TimeSpan does not accept floating point Not-a-Number values."));
+        }
+        let ticks = ticks.round();
+        // i64::MAX is not exactly representable; 2^63 is the first value out of range.
+        if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&ticks) {
+            return Err(Self::overflow());
+        }
+        Ok(Self::from_ticks(ticks as i64))
+    }
+
+    fn overflow() -> Exception {
+        Exception::of_kind(
+            crate::ExceptionKind::OverflowException,
+            "TimeSpan overflowed because the duration is too long.",
+        )
+    }
+
+    fn from_units(value: f64, ticks_per_unit: i64) -> Result<Self> {
+        Self::from_float_ticks(value * ticks_per_unit as f64)
     }
 
     /// `TimeSpan.FromDays(value)`
-    pub fn from_days(value: f64) -> Self {
+    ///
+    /// Fails with `ArgumentException` for NaN and `OverflowException` when
+    /// the result is outside `MIN_VALUE..=MAX_VALUE`.
+    pub fn from_days(value: f64) -> Result<Self> {
         Self::from_units(value, Self::TICKS_PER_DAY)
     }
     /// `TimeSpan.FromHours(value)`
-    pub fn from_hours(value: f64) -> Self {
+    ///
+    /// Fails with `ArgumentException` for NaN and `OverflowException` when
+    /// the result is outside `MIN_VALUE..=MAX_VALUE`.
+    pub fn from_hours(value: f64) -> Result<Self> {
         Self::from_units(value, Self::TICKS_PER_HOUR)
     }
     /// `TimeSpan.FromMinutes(value)`
-    pub fn from_minutes(value: f64) -> Self {
+    ///
+    /// Fails with `ArgumentException` for NaN and `OverflowException` when
+    /// the result is outside `MIN_VALUE..=MAX_VALUE`.
+    pub fn from_minutes(value: f64) -> Result<Self> {
         Self::from_units(value, Self::TICKS_PER_MINUTE)
     }
     /// `TimeSpan.FromSeconds(value)`
-    pub fn from_seconds(value: f64) -> Self {
+    ///
+    /// Fails with `ArgumentException` for NaN and `OverflowException` when
+    /// the result is outside `MIN_VALUE..=MAX_VALUE`.
+    pub fn from_seconds(value: f64) -> Result<Self> {
         Self::from_units(value, Self::TICKS_PER_SECOND)
     }
     /// `TimeSpan.FromMilliseconds(value)`
-    pub fn from_milliseconds(value: f64) -> Self {
+    ///
+    /// Fails with `ArgumentException` for NaN and `OverflowException` when
+    /// the result is outside `MIN_VALUE..=MAX_VALUE`.
+    pub fn from_milliseconds(value: f64) -> Result<Self> {
         Self::from_units(value, Self::TICKS_PER_MILLISECOND)
     }
 
@@ -130,30 +166,55 @@ impl TimeSpan {
 
     /// `Duration()`: the absolute value. Fails with `OverflowException` for `MinValue`.
     pub fn duration(&self) -> Result<TimeSpan> {
-        self.ticks.checked_abs().map(Self::from_ticks).ok_or_else(Exception::overflow)
+        self.ticks.checked_abs().map(Self::from_ticks).ok_or_else(|| {
+            Exception::of_kind(
+                crate::ExceptionKind::OverflowException,
+                "The duration cannot be returned for TimeSpan.MinValue because the absolute value of TimeSpan.MinValue exceeds the value of TimeSpan.MaxValue.",
+            )
+        })
     }
 
-    /// `Add(ts)` with overflow checking.
+    /// `Negate()`: fails with `OverflowException` for `MinValue`.
+    pub fn negate(&self) -> Result<TimeSpan> {
+        self.ticks.checked_neg().map(Self::from_ticks).ok_or_else(|| {
+            Exception::of_kind(
+                crate::ExceptionKind::OverflowException,
+                "Negating the minimum value of a twos complement number is invalid.",
+            )
+        })
+    }
+
+    /// `Add(ts)`: fails with `OverflowException`.
     pub fn checked_add(&self, other: TimeSpan) -> Result<TimeSpan> {
-        self.ticks.checked_add(other.ticks).map(Self::from_ticks).ok_or_else(Exception::overflow)
+        self.ticks.checked_add(other.ticks).map(Self::from_ticks).ok_or_else(Self::overflow)
     }
 
-    /// `Subtract(ts)` with overflow checking.
+    /// `Subtract(ts)`: fails with `OverflowException`.
     pub fn checked_sub(&self, other: TimeSpan) -> Result<TimeSpan> {
-        self.ticks.checked_sub(other.ticks).map(Self::from_ticks).ok_or_else(Exception::overflow)
+        self.ticks.checked_sub(other.ticks).map(Self::from_ticks).ok_or_else(Self::overflow)
     }
 
-    /// `Multiply(factor)`
-    pub fn multiply(&self, factor: f64) -> TimeSpan {
-        Self::from_ticks((self.ticks as f64 * factor).round() as i64)
-    }
-
-    /// `Divide(divisor)`
-    pub fn divide(&self, divisor: f64) -> Result<TimeSpan> {
-        if divisor == 0.0 {
-            return Err(Exception::with_default_message(crate::ExceptionKind::DivideByZeroException));
+    /// `Multiply(factor)`: fails with `ArgumentException` for NaN and
+    /// `OverflowException` when the result is out of range.
+    pub fn multiply(&self, factor: f64) -> Result<TimeSpan> {
+        if factor.is_nan() {
+            return Err(Exception::argument("factor", "TimeSpan does not accept floating point Not-a-Number values."));
         }
-        Ok(Self::from_ticks((self.ticks as f64 / divisor).round() as i64))
+        Self::from_float_ticks(self.ticks as f64 * factor)
+    }
+
+    /// `Divide(divisor)`: like .NET, dividing by zero overflows (the result is
+    /// infinite) and NaN is rejected with `ArgumentException`.
+    pub fn divide(&self, divisor: f64) -> Result<TimeSpan> {
+        if divisor.is_nan() {
+            return Err(Exception::argument("divisor", "TimeSpan does not accept floating point Not-a-Number values."));
+        }
+        Self::from_float_ticks(self.ticks as f64 / divisor)
+    }
+
+    /// `Divide(ts)`: the ratio of two spans.
+    pub fn divide_by(&self, other: TimeSpan) -> f64 {
+        self.ticks as f64 / other.ticks as f64
     }
 
     /// `TimeSpan.Parse(s)`: accepts `[-][d.]hh:mm[:ss[.fffffff]]` or a whole number of days.
@@ -247,17 +308,20 @@ impl FromStr for TimeSpan {
     }
 }
 
+/// Operators panic with the .NET `OverflowException` message on overflow,
+/// because operator traits cannot return a `Result`. Use
+/// [`TimeSpan::checked_add`] / [`TimeSpan::checked_sub`] / [`TimeSpan::negate`]
+/// to handle overflow.
 impl Add for TimeSpan {
     type Output = TimeSpan;
-    /// Panics on overflow, like a checked .NET `+` that throws `OverflowException`.
     fn add(self, rhs: TimeSpan) -> TimeSpan {
-        self.checked_add(rhs).expect("TimeSpan overflowed because the duration is too long.")
+        self.checked_add(rhs).unwrap_or_else(|e| panic!("{e}"))
     }
 }
 impl Sub for TimeSpan {
     type Output = TimeSpan;
     fn sub(self, rhs: TimeSpan) -> TimeSpan {
-        self.checked_sub(rhs).expect("TimeSpan overflowed because the duration is too long.")
+        self.checked_sub(rhs).unwrap_or_else(|e| panic!("{e}"))
     }
 }
 impl AddAssign for TimeSpan {
@@ -280,6 +344,7 @@ impl Neg for TimeSpan {
 }
 
 impl From<Duration> for TimeSpan {
+    /// Truncates to whole ticks and saturates at `MAX_VALUE`.
     fn from(d: Duration) -> Self {
         Self::from_ticks((d.as_nanos() / 100).min(i64::MAX as u128) as i64)
     }
@@ -287,6 +352,7 @@ impl From<Duration> for TimeSpan {
 
 impl TryFrom<TimeSpan> for Duration {
     type Error = Exception;
+    /// Fails with `ArgumentOutOfRangeException` for negative spans.
     fn try_from(t: TimeSpan) -> Result<Duration> {
         if t.ticks < 0 {
             return Err(Exception::argument_out_of_range(
@@ -294,7 +360,9 @@ impl TryFrom<TimeSpan> for Duration {
                 "A negative TimeSpan cannot be converted to a Duration.",
             ));
         }
-        Ok(Duration::from_nanos(t.ticks as u64 * 100))
+        let ticks = t.ticks as u64;
+        let per_second = TimeSpan::TICKS_PER_SECOND as u64;
+        Ok(Duration::new(ticks / per_second, (ticks % per_second * 100) as u32))
     }
 }
 
@@ -313,8 +381,8 @@ mod tests {
     fn negative_and_ops() {
         let t = TimeSpan::from_hms(1, 0, 0) - TimeSpan::from_hms(2, 30, 0);
         assert_eq!(t.to_string(), "-01:30:00");
-        assert_eq!(t.duration().unwrap(), TimeSpan::from_minutes(90.0));
-        assert_eq!(-t, TimeSpan::from_minutes(90.0));
+        assert_eq!(t.duration().unwrap(), TimeSpan::from_minutes(90.0).unwrap());
+        assert_eq!(-t, TimeSpan::from_minutes(90.0).unwrap());
         assert!(TimeSpan::MIN_VALUE.duration().is_err());
         assert!(TimeSpan::MAX_VALUE.checked_add(TimeSpan::from_ticks(1)).is_err());
     }
@@ -324,11 +392,37 @@ mod tests {
         for s in ["00:00:00", "01:45:00", "2.03:04:05.6780000", "-01:30:00", "00:00:00.0000001"] {
             assert_eq!(TimeSpan::parse(s).unwrap().to_string(), s);
         }
-        assert_eq!(TimeSpan::parse("3").unwrap(), TimeSpan::from_days(3.0));
+        assert_eq!(TimeSpan::parse("3").unwrap(), TimeSpan::from_days(3.0).unwrap());
         assert_eq!(TimeSpan::parse("10:20").unwrap(), TimeSpan::from_hms(10, 20, 0));
         assert!(TimeSpan::parse("25:00:00").is_err());
         assert!(TimeSpan::parse("abc").is_err());
         assert!(TimeSpan::try_parse("1:2:3:4").is_none());
+    }
+
+    #[test]
+    fn float_inputs_are_validated() {
+        use crate::ExceptionKind;
+        assert_eq!(TimeSpan::from_days(f64::NAN).unwrap_err().kind(), &ExceptionKind::ArgumentException);
+        assert_eq!(TimeSpan::from_days(1e20).unwrap_err().kind(), &ExceptionKind::OverflowException);
+        assert_eq!(TimeSpan::from_seconds(f64::NEG_INFINITY).unwrap_err().kind(), &ExceptionKind::OverflowException);
+        assert_eq!(TimeSpan::from_milliseconds(1.5).unwrap().ticks(), 15_000);
+        let t = TimeSpan::from_hms(1, 0, 0);
+        assert_eq!(t.multiply(1.5).unwrap(), TimeSpan::from_minutes(90.0).unwrap());
+        assert!(t.multiply(f64::NAN).is_err());
+        assert!(TimeSpan::MAX_VALUE.multiply(2.0).is_err());
+        assert_eq!(t.divide(4.0).unwrap(), TimeSpan::from_minutes(15.0).unwrap());
+        assert_eq!(t.divide(0.0).unwrap_err().kind(), &ExceptionKind::OverflowException);
+        assert_eq!(TimeSpan::ZERO.divide(0.0).unwrap_err().kind(), &ExceptionKind::ArgumentException);
+        assert_eq!(t.divide_by(TimeSpan::from_hms(0, 30, 0)), 2.0);
+        assert!(TimeSpan::MIN_VALUE.negate().is_err());
+    }
+
+    #[test]
+    fn huge_span_converts_to_duration() {
+        let d = Duration::try_from(TimeSpan::MAX_VALUE).unwrap();
+        assert_eq!(d.as_secs(), (i64::MAX / TimeSpan::TICKS_PER_SECOND) as u64);
+        assert_eq!(d.subsec_nanos(), 477_580_700);
+        assert!(Duration::try_from(TimeSpan::from_ticks(-1)).is_err());
     }
 
     #[test]

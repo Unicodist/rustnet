@@ -35,26 +35,88 @@ These apply to every phase.
 7. **Interop both ways.** Every rustnet type converts to and from its std
    counterpart (`From`, `Into`, `IntoIterator`, `FromIterator`, `Deref`).
 
+## Modularity: crates are NuGet packages
+
+rustnet is split the way .NET is split into NuGet packages. Each package is
+its own crate, and an app depends only on what it uses:
+
+| .NET package | rustnet crate |
+|---|---|
+| `System.Runtime` (BCL) | `rustnet-system`, `rustnet-collections`, `rustnet-linq` |
+| `Microsoft.Extensions.DependencyInjection.Abstractions` | `rustnet-extensions-dependency-injection-abstractions` |
+| `Microsoft.Extensions.DependencyInjection` | `rustnet-extensions-dependency-injection` |
+| `Microsoft.Extensions.Logging(.Abstractions/.Console)` | `rustnet-extensions-logging-*` |
+| `Microsoft.Extensions.Configuration(.Json/...)`, `Options` | `rustnet-extensions-configuration-*`, `rustnet-extensions-options` |
+| `Microsoft.Extensions.Hosting` | `rustnet-extensions-hosting` |
+| `Microsoft.EntityFrameworkCore(.Sqlite/...)` | `rustnet-entity-framework-core`, `rustnet-entity-framework-core-sqlite`, ... |
+| `Microsoft.AspNetCore.App` | `rustnet-aspnetcore` |
+
+The `rustnet` umbrella crate re-exports the packages behind Cargo features
+(`default = ["system", "collections", "linq"]`, plus `dependency-injection`,
+`logging`, `hosting`, `efcore`, `aspnetcore`, ...), the way a .NET SDK
+metapackage pulls in a shared framework.
+
+### Everything plugs in through `IServiceCollection`
+
+Phase 2 builds the dependency injection abstractions first, because every
+later package registers itself the .NET way: an extension method on
+`IServiceCollection`. In Rust that is an extension trait each crate
+implements for `ServiceCollection`, so bringing the crate into scope adds
+its `add_*` methods:
+
+```rust,ignore
+let mut builder = WebApplication::create_builder(args);
+builder.services
+    .add_logging(|logging| logging.add_console())
+    .add_options::<SmtpOptions>().bind(builder.configuration.get_section("Smtp"))
+    .add_db_context::<ShopContext>(|options| options.use_sqlite("Data Source=shop.db"))
+    .add_scoped::<dyn IOrderService, OrderService>()
+    .add_hosted_service::<EmailWorker>();
+let app = builder.build()?;
+app.map_get("/orders/{id}", get_order);
+app.run().await
+```
+
+Rules every package follows:
+
+1. **Abstractions crate + implementation crate.** Libraries depend only on
+   the small `*-abstractions` crate (`IServiceProvider`, `ILogger<T>`,
+   `IOptions<T>`), never on a concrete implementation, exactly like .NET.
+2. **Registration is an extension trait on `ServiceCollection`**, named
+   after .NET (`add_logging`, `add_db_context`, `add_http_client`,
+   `add_hosted_service`), returning `&mut ServiceCollection` (or a
+   builder) so calls chain.
+3. **Lifetimes match .NET**: singleton, scoped, transient, with scope
+   validation (no scoped service resolved from the root provider) and
+   `IDisposable` services disposed when their scope ends.
+4. **Constructor injection** comes from a derive macro (`#[derive(Injectable)]`)
+   so a service declares its dependencies as fields, the way a C# class
+   declares constructor parameters. Trait objects (`dyn IOrderService`)
+   stand in for interfaces.
+5. **Options and configuration** bind into plain structs with
+   `serde::Deserialize`, mirroring `services.Configure<T>(section)`.
+
 ## Phases
 
 | # | Phase | .NET surface | Status |
 |---|-------|--------------|--------|
-| 1 | Core types | `System`: `Exception` hierarchy, `Guid`, `TimeSpan`, `DateTime`, `DayOfWeek`, `IDisposable`/`using`, `StringBuilder`, `String` helpers | ✅ done |
+| 1 | Core types | `System`: `Exception` hierarchy, `Guid` (v4 and v7), `TimeSpan`, `DateTime`, `DayOfWeek`, `IDisposable`/`using`, `StringBuilder`, `String` helpers | ✅ done |
 | 1 | Collections | `System.Collections.Generic`: `List`, `Dictionary`, `SortedDictionary`, `HashSet`, `SortedSet`, `Queue`, `Stack`, collection initializers | ✅ done |
 | 1 | LINQ to Objects | `System.Linq`: filtering, projection, element, quantifier, aggregate, set, partitioning, ordering, grouping, join and conversion operators | ✅ done |
-| 2 | More of `System` | `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeZoneInfo`, `Math`, `Convert`, `Random`, `Lazy<T>`, `Nullable` helpers, `Environment`, `Version`, `Uri`, `IComparable`/`IEquatable` bridges, numeric `Parse`/`TryParse`/`ToString(format)`, composite formatting (`string.Format`) | planned |
-| 3 | More collections | `LinkedList`, `PriorityQueue`, `SortedList`, `ImmutableList`/`ImmutableDictionary`, `ReadOnlyCollection`, `ObservableCollection`, `System.Collections.Concurrent` | planned |
-| 4 | Async | `Task`/`Task<T>`, `ValueTask`, `async`/`await` interop, `CancellationToken`/`CancellationTokenSource`, `Task.WhenAll`/`WhenAny`/`Delay`, `IAsyncEnumerable` with async LINQ, `System.Threading.Channels`, `SemaphoreSlim`, `Timer` | planned |
-| 5 | I/O and serialization | `System.IO` (`File`, `Directory`, `Path`, `Stream`, `StreamReader`/`Writer`), `System.Text.Json` (`JsonSerializer`, `JsonDocument`, attributes via derive macros), `System.Text.RegularExpressions` facade | planned |
-| 6 | Dependency injection | `Microsoft.Extensions.DependencyInjection`: `IServiceCollection`, singleton/scoped/transient lifetimes, `IServiceProvider`, scopes, factory registrations, constructor injection via derive macro | planned |
-| 7 | Configuration and options | `Microsoft.Extensions.Configuration` (JSON, environment variables, command line, in-memory; binding to structs) and `IOptions<T>`/`IOptionsMonitor<T>` | planned |
-| 8 | Logging | `Microsoft.Extensions.Logging`: `ILogger<T>`, `ILoggerFactory`, log levels, scopes, structured message templates, console provider, filtering by category | planned |
-| 9 | Generic Host | `Microsoft.Extensions.Hosting`: `Host.CreateApplicationBuilder`, `IHostedService`/`BackgroundService`, graceful shutdown, environments | planned |
-| 10 | HTTP | `HttpClient`, `HttpRequestMessage`/`HttpResponseMessage`, `IHttpClientFactory`, delegating handlers | planned |
-| 11 | ASP.NET Core | `WebApplication.CreateBuilder`, middleware pipeline, routing, minimal APIs (`app.MapGet`), model binding, `IResult`/`Results`, controllers via attribute macros, authentication/authorization, health checks | planned |
-| 12 | Data | EF Core–style `DbContext`/`DbSet<T>` with LINQ-to-SQL query translation, migrations, providers (SQLite, PostgreSQL) | planned |
+| 2 | Dependency injection | `Microsoft.Extensions.DependencyInjection(.Abstractions)`: `ServiceCollection`, `ServiceDescriptor`, singleton/scoped/transient, `IServiceProvider`, `IServiceScopeFactory`, factories, open generics where Rust allows, keyed services, scope validation, disposal, `#[derive(Injectable)]` | next |
+| 3 | Async | `Task`/`Task<T>`, `ValueTask`, `async`/`await` interop, `CancellationToken`/`CancellationTokenSource`, `Task.WhenAll`/`WhenAny`/`Delay`, `IAsyncEnumerable` with async LINQ, `Channels`, `SemaphoreSlim`, `Timer`, `IAsyncDisposable` | planned |
+| 4 | Configuration and options | `Microsoft.Extensions.Configuration` (JSON, environment variables, command line, in-memory; binding to structs) and `IOptions<T>`/`IOptionsSnapshot<T>`/`IOptionsMonitor<T>`, registered via `add_options`/`configure` | planned |
+| 5 | Logging | `Microsoft.Extensions.Logging`: `ILogger<T>`, `ILoggerFactory`, log levels, scopes, structured message templates, console provider, category filters, registered via `add_logging` | planned |
+| 6 | Generic Host | `Microsoft.Extensions.Hosting`: `Host.CreateApplicationBuilder`, `IHostedService`/`BackgroundService`, graceful shutdown, environments | planned |
+| 7 | More of `System` | `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeZoneInfo` (and `Local` offsets for `DateTime`), `Math`, `Convert`, `Random`, `Lazy<T>`, `Environment`, `Version`, `Uri`, numeric `Parse`/`ToString(format)`, composite formatting | planned |
+| 8 | More collections | `LinkedList`, `PriorityQueue`, `SortedList`, immutable collections, `ReadOnlyCollection`, `ObservableCollection`, `System.Collections.Concurrent` | planned |
+| 9 | I/O and serialization | `System.IO` (`File`, `Directory`, `Path`, `Stream`, readers/writers), `System.Text.Json` (`JsonSerializer`, `JsonDocument`, attribute-style derives), `Regex` facade | planned |
+| 10 | HTTP client | `HttpClient`, request/response messages, `IHttpClientFactory` via `add_http_client`, delegating handlers | planned |
+| 11 | EF Core | `DbContext`/`DbSet<T>` registered via `add_db_context`, LINQ query translation to SQL, change tracking, `SaveChanges`, migrations, SQLite and PostgreSQL providers as separate crates | planned |
+| 12 | ASP.NET Core | `WebApplication.CreateBuilder`, middleware, routing, minimal APIs (`map_get`), model binding with DI-injected handler parameters, `Results`, controllers via attribute macros, authentication/authorization, health checks | planned |
 | 13 | Query syntax | A `query!` macro for C# query expressions (`from x in xs where ... orderby ... select ...`) | planned |
 
-Phases 2–5 build out the base class library; 6–9 the `Microsoft.Extensions`
-stack that 10–12 depend on. Within each phase, the public API is reviewed for
+Phase 2 comes first because every later package registers through it.
+Phases 3–6 complete the `Microsoft.Extensions` stack that 10–12 build on;
+phases 7–9 can proceed in parallel with them. Within each phase, the public API is reviewed for
 .NET fidelity, performance, safety, docs and tests before it merges.

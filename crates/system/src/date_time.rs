@@ -73,10 +73,11 @@ const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 ///
 /// ```
 /// use rustnet_system::{DateTime, DayOfWeek, TimeSpan};
-/// let d = DateTime::new(2024, 2, 28).unwrap().add_days(1.0);
+/// let d = DateTime::new(2024, 2, 28)?.add_days(1.0)?;
 /// assert_eq!((d.month(), d.day()), (2, 29));
 /// assert_eq!(d.day_of_week(), DayOfWeek::Thursday);
-/// assert_eq!(d.to_string_format("yyyy-MM-dd dddd"), "2024-02-29 Thursday");
+/// assert_eq!(d.to_string_format("yyyy-MM-dd dddd")?, "2024-02-29 Thursday");
+/// # Ok::<(), rustnet_system::Exception>(())
 /// ```
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DateTime {
@@ -261,30 +262,34 @@ impl DateTime {
         self.add_ticks(-value.ticks())
     }
 
-    fn add_scaled(&self, value: f64, scale: i64) -> DateTime {
-        self.add_ticks((value * scale as f64).round() as i64)
-            .expect("The added or subtracted value results in an un-representable DateTime.")
+    fn add_scaled(&self, value: f64, scale: i64, param: &str) -> Result<DateTime> {
+        let ticks = (value * scale as f64).round();
+        if !ticks.is_finite() || ticks.abs() > MAX_TICKS as f64 {
+            return Err(Exception::argument_out_of_range(param, "Value to add was out of range."));
+        }
+        self.add_ticks(ticks as i64)
     }
 
-    /// `AddDays(value)`. Panics if the result is out of range; use [`add`](Self::add) to handle that case.
-    pub fn add_days(&self, value: f64) -> DateTime {
-        self.add_scaled(value, TimeSpan::TICKS_PER_DAY)
+    /// `AddDays(value)`: fails with `ArgumentOutOfRangeException` for NaN,
+    /// infinities, or a result outside `MIN_VALUE..=MAX_VALUE`.
+    pub fn add_days(&self, value: f64) -> Result<DateTime> {
+        self.add_scaled(value, TimeSpan::TICKS_PER_DAY, "value")
     }
     /// `AddHours(value)`
-    pub fn add_hours(&self, value: f64) -> DateTime {
-        self.add_scaled(value, TimeSpan::TICKS_PER_HOUR)
+    pub fn add_hours(&self, value: f64) -> Result<DateTime> {
+        self.add_scaled(value, TimeSpan::TICKS_PER_HOUR, "value")
     }
     /// `AddMinutes(value)`
-    pub fn add_minutes(&self, value: f64) -> DateTime {
-        self.add_scaled(value, TimeSpan::TICKS_PER_MINUTE)
+    pub fn add_minutes(&self, value: f64) -> Result<DateTime> {
+        self.add_scaled(value, TimeSpan::TICKS_PER_MINUTE, "value")
     }
     /// `AddSeconds(value)`
-    pub fn add_seconds(&self, value: f64) -> DateTime {
-        self.add_scaled(value, TimeSpan::TICKS_PER_SECOND)
+    pub fn add_seconds(&self, value: f64) -> Result<DateTime> {
+        self.add_scaled(value, TimeSpan::TICKS_PER_SECOND, "value")
     }
     /// `AddMilliseconds(value)`
-    pub fn add_milliseconds(&self, value: f64) -> DateTime {
-        self.add_scaled(value, TimeSpan::TICKS_PER_MILLISECOND)
+    pub fn add_milliseconds(&self, value: f64) -> Result<DateTime> {
+        self.add_scaled(value, TimeSpan::TICKS_PER_MILLISECOND, "value")
     }
 
     /// `AddMonths(months)`: clamps the day to the target month's length, like .NET.
@@ -315,32 +320,65 @@ impl DateTime {
         self.add_months(years * 12)
     }
 
-    /// `ToString(format)` with .NET custom format specifiers (`yyyy`, `MM`,
-    /// `dd`, `HH`, `hh`, `mm`, `ss`, `fff`, `tt`, `MMMM`, `dddd`, `K`, quoted
-    /// literals, `\` escapes) and the standard formats `o`, `s`, `u`, `d`, `D`,
-    /// `t`, `T`, `f`, `F`, `g`, `G` using the invariant culture.
-    pub fn to_string_format(&self, format: &str) -> String {
+    /// `ToString(format)` in the invariant culture.
+    ///
+    /// Standard formats: `d`, `D`, `f`, `F`, `g`, `G`, `M`/`m`, `O`/`o`,
+    /// `R`/`r`, `s`, `t`, `T`, `u`, `U`, `Y`/`y`. Any other single character
+    /// is rejected with `FormatException`, as in .NET.
+    ///
+    /// Custom specifiers: `y`…`yyyyy`, `M`…`MMMM`, `d`…`dddd`, `h`, `hh`,
+    /// `H`, `HH`, `m`, `mm`, `s`, `ss`, `f`…`fffffff`, `F`…`FFFFFFF`, `t`,
+    /// `tt`, `g`, `K`, `z`, `zz`, `zzz`, `'literal'`, `"literal"`, `\c` and
+    /// `%c` (a lone custom specifier).
+    ///
+    /// Time zone offsets (`K`, `z`) are known only for `Utc` values (`Z` and
+    /// `+00:00`). A `Local` value has no known offset until `TimeZoneInfo`
+    /// lands (roadmap phase 2), so formatting it with `K` or `z` fails with
+    /// `FormatException` rather than writing a wrong offset. `U` formats the
+    /// value as-is and so requires a `Utc` or `Unspecified` value.
+    pub fn to_string_format(&self, format: &str) -> Result<String> {
         let pattern = match format {
-            "o" | "O" => "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK",
-            "s" => "yyyy'-'MM'-'dd'T'HH':'mm':'ss",
-            "u" => "yyyy'-'MM'-'dd HH':'mm':'ss'Z'",
+            "" | "G" => "MM/dd/yyyy HH:mm:ss",
             "d" => "MM/dd/yyyy",
             "D" => "dddd, dd MMMM yyyy",
-            "t" => "HH:mm",
-            "T" => "HH:mm:ss",
             "f" => "dddd, dd MMMM yyyy HH:mm",
             "F" => "dddd, dd MMMM yyyy HH:mm:ss",
             "g" => "MM/dd/yyyy HH:mm",
-            "G" | "" => "MM/dd/yyyy HH:mm:ss",
+            "M" | "m" => "MMMM dd",
+            "O" | "o" => "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK",
+            "R" | "r" => "ddd, dd MMM yyyy HH':'mm':'ss 'GMT'",
+            "s" => "yyyy'-'MM'-'dd'T'HH':'mm':'ss",
+            "t" => "HH:mm",
+            "T" => "HH:mm:ss",
+            "u" => "yyyy'-'MM'-'dd HH':'mm':'ss'Z'",
+            "U" => {
+                if self.kind == DateTimeKind::Local {
+                    return Err(Exception::format(
+                        "The 'U' format needs the local time zone offset, which is not supported yet.",
+                    ));
+                }
+                "dddd, dd MMMM yyyy HH:mm:ss"
+            }
+            "Y" | "y" => "yyyy MMMM",
+            other if other.chars().count() == 1 => {
+                return Err(Exception::format("Input string was not in a correct format."));
+            }
             other => other,
         };
         self.format_custom(pattern)
     }
 
-    fn format_custom(&self, pattern: &str) -> String {
+    fn format_custom(&self, pattern: &str) -> Result<String> {
+        use std::fmt::Write;
+        let invalid = || Exception::format("Input string was not in a correct format.");
+        let local_offset = || {
+            Exception::format(
+                "Formatting the offset of a Local DateTime needs TimeZoneInfo, which is not supported yet.",
+            )
+        };
         let (year, month, day) = self.ymd();
         let chars: Vec<char> = pattern.chars().collect();
-        let mut out = String::with_capacity(pattern.len() + 8);
+        let mut out = String::with_capacity(pattern.len() + 16);
         let mut i = 0;
         while i < chars.len() {
             let c = chars[i];
@@ -348,76 +386,93 @@ impl DateTime {
             while i + run < chars.len() && chars[i + run] == c {
                 run += 1;
             }
-            match c {
+            // `write!` into a String cannot fail.
+            let _ = match c {
                 'y' => match run {
-                    1 => out.push_str(&(year % 100).to_string()),
-                    2 => out.push_str(&format!("{:02}", year % 100)),
-                    n => out.push_str(&format!("{:0width$}", year, width = n)),
+                    1 => write!(out, "{}", year % 100),
+                    2 => write!(out, "{:02}", year % 100),
+                    n => write!(out, "{year:0n$}"),
                 },
                 'M' => match run {
-                    1 => out.push_str(&month.to_string()),
-                    2 => out.push_str(&format!("{month:02}")),
-                    3 => out.push_str(&MONTH_NAMES[month as usize - 1][..3]),
-                    _ => out.push_str(MONTH_NAMES[month as usize - 1]),
+                    1 => write!(out, "{month}"),
+                    2 => write!(out, "{month:02}"),
+                    3 => write!(out, "{}", &MONTH_NAMES[month as usize - 1][..3]),
+                    _ => write!(out, "{}", MONTH_NAMES[month as usize - 1]),
                 },
                 'd' => match run {
-                    1 => out.push_str(&day.to_string()),
-                    2 => out.push_str(&format!("{day:02}")),
-                    3 => out.push_str(&self.day_of_week().name()[..3]),
-                    _ => out.push_str(self.day_of_week().name()),
+                    1 => write!(out, "{day}"),
+                    2 => write!(out, "{day:02}"),
+                    3 => write!(out, "{}", &self.day_of_week().name()[..3]),
+                    _ => write!(out, "{}", self.day_of_week().name()),
                 },
                 'H' => push_num(&mut out, self.hour(), run),
                 'h' => push_num(&mut out, (self.hour() + 11) % 12 + 1, run),
                 'm' => push_num(&mut out, self.minute(), run),
                 's' => push_num(&mut out, self.second(), run),
                 'f' | 'F' => {
-                    let digits = run.min(7);
-                    let frac = (self.ticks % TimeSpan::TICKS_PER_SECOND) / 10i64.pow(7 - digits as u32);
-                    let s = format!("{frac:0digits$}");
-                    if c == 'F' {
-                        let trimmed = s.trim_end_matches('0');
-                        if trimmed.is_empty() && out.ends_with('.') {
+                    if run > 7 {
+                        return Err(invalid());
+                    }
+                    let frac = (self.ticks % TimeSpan::TICKS_PER_SECOND) / 10i64.pow(7 - run as u32);
+                    if c == 'f' {
+                        write!(out, "{frac:0run$}")
+                    } else if frac == 0 {
+                        // `F` drops trailing zeros, and a preceding '.' when nothing is left.
+                        if out.ends_with('.') {
                             out.pop();
                         }
-                        out.push_str(trimmed);
+                        Ok(())
                     } else {
-                        out.push_str(&s);
+                        let digits = format!("{frac:0run$}");
+                        write!(out, "{}", digits.trim_end_matches('0'))
                     }
                 }
                 't' => {
                     let ampm = if self.hour() < 12 { "AM" } else { "PM" };
-                    out.push_str(if run == 1 { &ampm[..1] } else { ampm });
+                    write!(out, "{}", if run == 1 { &ampm[..1] } else { ampm })
                 }
+                'g' => write!(out, "A.D."),
                 'K' => {
-                    if self.kind == DateTimeKind::Utc {
-                        out.push('Z');
-                    }
                     run = 1;
+                    match self.kind {
+                        DateTimeKind::Utc => write!(out, "Z"),
+                        DateTimeKind::Unspecified => Ok(()),
+                        DateTimeKind::Local => return Err(local_offset()),
+                    }
+                }
+                'z' => {
+                    if self.kind != DateTimeKind::Utc {
+                        return Err(local_offset());
+                    }
+                    write!(out, "{}", ["+0", "+00", "+00:00"][run.min(3) - 1])
                 }
                 '\'' | '"' => {
-                    let mut j = i + 1;
-                    while j < chars.len() && chars[j] != c {
-                        out.push(chars[j]);
-                        j += 1;
-                    }
-                    i = j + 1;
+                    let close = chars[i + 1..].iter().position(|&x| x == c).ok_or_else(invalid)?;
+                    out.extend(&chars[i + 1..i + 1 + close]);
+                    i += close + 2;
                     continue;
                 }
                 '\\' => {
-                    if let Some(&next) = chars.get(i + 1) {
-                        out.push(next);
-                    }
+                    out.push(*chars.get(i + 1).ok_or_else(invalid)?);
                     i += 2;
                     continue;
                 }
-                other => {
-                    out.push(other);
-                    run = 1;
+                '%' => {
+                    // `%d` means the custom specifier `d` on its own; `%%` is invalid.
+                    if chars.get(i + 1).is_none_or(|&n| n == '%') {
+                        return Err(invalid());
+                    }
+                    i += 1;
+                    continue;
                 }
-            }
+                other => {
+                    run = 1;
+                    write!(out, "{other}")
+                }
+            };
             i += run;
         }
-        out
+        Ok(out)
     }
 
     /// `DateTime.Parse(s)` for ISO 8601 round-trip strings:
@@ -478,12 +533,9 @@ fn parse_digits<T: FromStr>(s: &str, len: usize) -> Option<T> {
     if s.len() == len && s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
 }
 
-fn push_num(out: &mut String, value: u32, run: usize) {
-    if run >= 2 {
-        out.push_str(&format!("{value:02}"));
-    } else {
-        out.push_str(&value.to_string());
-    }
+fn push_num(out: &mut String, value: u32, run: usize) -> std::fmt::Result {
+    use std::fmt::Write;
+    if run >= 2 { write!(out, "{value:02}") } else { write!(out, "{value}") }
 }
 
 fn date_to_days(year: i32, month: u32, day: u32) -> Result<i64> {
@@ -550,7 +602,7 @@ impl Ord for DateTime {
 impl fmt::Display for DateTime {
     /// The general ("G") format in the invariant culture: `MM/dd/yyyy HH:mm:ss`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_string_format("G"))
+        f.write_str(&self.format_custom("MM/dd/yyyy HH:mm:ss").map_err(|_| fmt::Error)?)
     }
 }
 
@@ -600,7 +652,7 @@ mod tests {
         assert_eq!(d.day_of_week(), DayOfWeek::Saturday);
         assert_eq!(DateTime::UNIX_EPOCH.year(), 1970);
         assert_eq!(DateTime::UNIX_EPOCH.day_of_week(), DayOfWeek::Thursday);
-        assert_eq!(DateTime::MAX_VALUE.to_string_format("o"), "9999-12-31T23:59:59.9999999");
+        assert_eq!(DateTime::MAX_VALUE.to_string_format("o").unwrap(), "9999-12-31T23:59:59.9999999");
         assert_eq!(DateTime::new(2024, 12, 31).unwrap().day_of_year(), 366);
     }
 
@@ -620,9 +672,13 @@ mod tests {
         let d = DateTime::new(2024, 1, 31).unwrap();
         assert_eq!(d.add_months(1).unwrap(), DateTime::new(2024, 2, 29).unwrap());
         assert_eq!(d.add_months(-2).unwrap(), DateTime::new(2023, 11, 30).unwrap());
-        assert_eq!(d.add_years(1).unwrap().to_string_format("yyyy-MM-dd"), "2025-01-31");
-        let later = d.add_hours(36.0);
-        assert_eq!(later - d, TimeSpan::from_hours(36.0));
+        assert_eq!(d.add_years(1).unwrap().to_string_format("yyyy-MM-dd").unwrap(), "2025-01-31");
+        let later = d.add_hours(36.0).unwrap();
+        assert_eq!(later - d, TimeSpan::from_hours(36.0).unwrap());
+        assert!(d.add_days(f64::NAN).is_err());
+        assert!(d.add_days(f64::INFINITY).is_err());
+        assert!(d.add_days(1e9).is_err());
+        assert_eq!(d.add_seconds(-1.0).unwrap().to_string_format("s").unwrap(), "2024-01-30T23:59:59");
         assert_eq!(later.date(), DateTime::new(2024, 2, 1).unwrap());
         assert_eq!(later.time_of_day(), TimeSpan::from_hms(12, 0, 0));
         assert!(DateTime::MAX_VALUE.add_ticks(1).is_err());
@@ -631,16 +687,34 @@ mod tests {
     #[test]
     fn formatting() {
         let d = DateTime::new_hms_ms(2026, 3, 7, 14, 5, 9, 42).unwrap().specify_kind(DateTimeKind::Utc);
-        assert_eq!(d.to_string_format("o"), "2026-03-07T14:05:09.0420000Z");
-        assert_eq!(d.to_string_format("s"), "2026-03-07T14:05:09");
-        assert_eq!(d.to_string_format("u"), "2026-03-07 14:05:09Z");
-        assert_eq!(d.to_string_format("D"), "Saturday, 07 March 2026");
-        assert_eq!(d.to_string_format("ddd, MMM d, yy h:mm tt"), "Sat, Mar 7, 26 2:05 PM");
-        assert_eq!(d.to_string_format("HH:mm:ss.fff"), "14:05:09.042");
-        assert_eq!(d.to_string_format("ss.FFFFFFF"), "09.042");
-        assert_eq!(d.date().to_string_format("HH:mm:ss.FFF"), "00:00:00");
-        assert_eq!(d.to_string_format("'Year' yyyy \\a\\t HH"), "Year 2026 at 14");
+        assert_eq!(d.to_string_format("o").unwrap(), "2026-03-07T14:05:09.0420000Z");
+        assert_eq!(d.to_string_format("s").unwrap(), "2026-03-07T14:05:09");
+        assert_eq!(d.to_string_format("u").unwrap(), "2026-03-07 14:05:09Z");
+        assert_eq!(d.to_string_format("D").unwrap(), "Saturday, 07 March 2026");
+        assert_eq!(d.to_string_format("ddd, MMM d, yy h:mm tt").unwrap(), "Sat, Mar 7, 26 2:05 PM");
+        assert_eq!(d.to_string_format("HH:mm:ss.fff").unwrap(), "14:05:09.042");
+        assert_eq!(d.to_string_format("ss.FFFFFFF").unwrap(), "09.042");
+        assert_eq!(d.date().to_string_format("HH:mm:ss.FFF").unwrap(), "00:00:00");
+        assert_eq!(d.to_string_format("'Year' yyyy \\a\\t HH").unwrap(), "Year 2026 at 14");
         assert_eq!(d.to_string(), "03/07/2026 14:05:09");
+        assert_eq!(d.to_string_format("M").unwrap(), "March 07");
+        assert_eq!(d.to_string_format("Y").unwrap(), "2026 March");
+        assert_eq!(d.to_string_format("R").unwrap(), "Sat, 07 Mar 2026 14:05:09 GMT");
+        assert_eq!(d.to_string_format("%d").unwrap(), "7");
+        assert_eq!(d.to_string_format("%h").unwrap(), "2");
+        assert_eq!(d.to_string_format("zzz g").unwrap(), "+00:00 A.D.");
+        assert_eq!(d.to_string_format("ss.fffffff").unwrap(), "09.0420000");
+        for bad in ["Q", "x", "%", "'unclosed", "trailing\\", "ffffffff"] {
+            assert!(d.to_string_format(bad).is_err(), "{bad}");
+        }
+        let local = d.specify_kind(DateTimeKind::Local);
+        assert!(local.to_string_format("o").is_err());
+        assert!(local.to_string_format("zz").is_err());
+        assert_eq!(local.to_string_format("s").unwrap(), "2026-03-07T14:05:09");
+        assert_eq!(
+            d.specify_kind(DateTimeKind::Unspecified).to_string_format("o").unwrap(),
+            "2026-03-07T14:05:09.0420000"
+        );
     }
 
     #[test]
@@ -648,7 +722,7 @@ mod tests {
         let d = DateTime::parse("2026-03-07T14:05:09.042Z").unwrap();
         assert_eq!(d.kind(), DateTimeKind::Utc);
         assert_eq!(d.millisecond(), 42);
-        assert_eq!(DateTime::parse(&d.to_string_format("o")).unwrap(), d);
+        assert_eq!(DateTime::parse(&d.to_string_format("o").unwrap()).unwrap(), d);
         assert_eq!(DateTime::parse("2026-03-07").unwrap(), DateTime::new(2026, 3, 7).unwrap());
         assert_eq!(DateTime::parse("2026-03-07 10:30").unwrap().minute(), 30);
         assert!(DateTime::parse("2026-02-30").is_err());
@@ -658,7 +732,7 @@ mod tests {
     #[test]
     fn unix_time_and_now() {
         let d = DateTime::from_unix_time_seconds(1_700_000_000).unwrap();
-        assert_eq!(d.to_string_format("u"), "2023-11-14 22:13:20Z");
+        assert_eq!(d.to_string_format("u").unwrap(), "2023-11-14 22:13:20Z");
         assert_eq!(d.to_unix_time_seconds(), 1_700_000_000);
         let now = DateTime::utc_now();
         assert!(now.year() >= 2024);

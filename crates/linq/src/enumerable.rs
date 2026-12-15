@@ -3,6 +3,7 @@
 use crate::OrderedEnumerable;
 use rustnet_collections::{Dictionary, HashSet, List};
 use rustnet_system::{Exception, Result};
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::collections::HashSet as StdHashSet;
@@ -97,11 +98,19 @@ pub struct Lookup<K, T> {
 
 impl<K: Eq + Hash, T> Lookup<K, T> {
     /// The indexer `lookup[key]`: an empty slice for a missing key, like .NET.
-    pub fn get(&self, key: &K) -> &[T] {
+    pub fn get<Q>(&self, key: &Q) -> &[T]
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Hash + Eq,
+    {
         self.index.get(key).map(|&i| self.groups[i].elements.as_slice()).unwrap_or(&[])
     }
     /// `Contains(key)`
-    pub fn contains(&self, key: &K) -> bool {
+    pub fn contains<Q>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Hash + Eq,
+    {
         self.index.contains_key(key)
     }
     /// `Count`: the number of keys.
@@ -114,27 +123,124 @@ impl<K: Eq + Hash, T> Lookup<K, T> {
     }
 }
 
+/// The sequence produced by [`Enumerable::range`].
+#[derive(Debug, Clone)]
+pub struct RangeIterator {
+    next: i64,
+    end: i64,
+}
+
+impl Iterator for RangeIterator {
+    type Item = i32;
+
+    #[inline]
+    fn next(&mut self) -> Option<i32> {
+        if self.next < self.end {
+            let v = self.next as i32;
+            self.next += 1;
+            Some(v)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = (self.end - self.next) as usize;
+        (n, Some(n))
+    }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<i32> {
+        self.next = self.next.saturating_add(i64::try_from(n).unwrap_or(i64::MAX)).min(self.end);
+        self.next()
+    }
+}
+
+impl DoubleEndedIterator for RangeIterator {
+    #[inline]
+    fn next_back(&mut self) -> Option<i32> {
+        if self.next < self.end {
+            self.end -= 1;
+            Some(self.end as i32)
+        } else {
+            None
+        }
+    }
+}
+
+impl ExactSizeIterator for RangeIterator {}
+impl std::iter::FusedIterator for RangeIterator {}
+
 /// `System.Linq.Enumerable` static generators.
 pub struct Enumerable;
 
 impl Enumerable {
-    /// `Enumerable.Range(start, count)`
-    pub fn range(start: i32, count: usize) -> std::ops::Range<i32> {
-        let end = i64::from(start) + count as i64;
-        assert!(
-            end <= i64::from(i32::MAX) + 1,
-            "{}",
-            Exception::argument_out_of_range("count", "start + count - 1 is larger than Int32.MaxValue.")
-        );
-        start..end as i32
+    /// `Enumerable.Range(start, count)`: `count` consecutive integers from `start`.
+    ///
+    /// # Panics
+    ///
+    /// Panics with .NET's `ArgumentOutOfRangeException` message when
+    /// `start + count - 1` exceeds `i32::MAX`. Use [`Enumerable::try_range`]
+    /// to handle that case.
+    pub fn range(start: i32, count: usize) -> RangeIterator {
+        Self::try_range(start, count).unwrap_or_else(|e| panic!("{e}"))
     }
+
+    /// `Enumerable.Range` that returns the `ArgumentOutOfRangeException`
+    /// instead of panicking.
+    pub fn try_range(start: i32, count: usize) -> Result<RangeIterator> {
+        let next = i64::from(start);
+        let end = i64::try_from(count)
+            .ok()
+            .and_then(|c| next.checked_add(c))
+            .filter(|&end| end <= i64::from(i32::MAX) + 1)
+            .ok_or_else(|| {
+                Exception::argument_out_of_range("count", "start + count - 1 is larger than Int32.MaxValue.")
+            })?;
+        Ok(RangeIterator { next, end })
+    }
+
     /// `Enumerable.Repeat(element, count)`
     pub fn repeat<T: Clone>(element: T, count: usize) -> std::iter::RepeatN<T> {
         std::iter::repeat_n(element, count)
     }
+
     /// `Enumerable.Empty<T>()`
     pub fn empty<T>() -> std::iter::Empty<T> {
         std::iter::empty()
+    }
+}
+
+/// The sequence produced by [`IEnumerable::default_if_empty`]. Checks the
+/// source for emptiness only when first enumerated.
+#[derive(Debug, Clone)]
+pub struct DefaultIfEmpty<I: Iterator> {
+    source: I,
+    default: Option<I::Item>,
+    started: bool,
+}
+
+impl<I: Iterator> Iterator for DefaultIfEmpty<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<I::Item> {
+        if self.started {
+            return self.source.next();
+        }
+        self.started = true;
+        match self.source.next() {
+            Some(x) => {
+                self.default = None;
+                Some(x)
+            }
+            None => self.default.take(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (lo, hi) = self.source.size_hint();
+        if self.started { (lo, hi) } else { (lo.max(1), hi.map(|h| h.max(1))) }
     }
 }
 
@@ -285,8 +391,8 @@ pub trait IEnumerable: Iterator + Sized {
         self.nth(index).unwrap_or_default()
     }
 
-    /// `DefaultIfEmpty()`
-    fn default_if_empty(self) -> impl Iterator<Item = Self::Item>
+    /// `DefaultIfEmpty()`: lazy, like .NET.
+    fn default_if_empty(self) -> DefaultIfEmpty<Self>
     where
         Self::Item: Default,
     {
@@ -294,10 +400,8 @@ pub trait IEnumerable: Iterator + Sized {
     }
 
     /// `DefaultIfEmpty(defaultValue)`
-    fn default_if_empty_with(self, default_value: Self::Item) -> impl Iterator<Item = Self::Item> {
-        let mut it = self.peekable();
-        let fallback = if it.peek().is_none() { Some(default_value) } else { None };
-        it.chain(fallback)
+    fn default_if_empty_with(self, default_value: Self::Item) -> DefaultIfEmpty<Self> {
+        DefaultIfEmpty { source: self, default: Some(default_value), started: false }
     }
 
     // ----- Quantifiers and aggregates -----
@@ -452,6 +556,10 @@ pub trait IEnumerable: Iterator + Sized {
     }
 
     /// `Chunk(size)`: arrays of up to `size` elements.
+    ///
+    /// # Panics
+    ///
+    /// Panics with .NET's `ArgumentOutOfRangeException` message when `size` is 0.
     fn chunk(self, size: usize) -> impl Iterator<Item = Vec<Self::Item>> {
         assert!(size > 0, "{}", Exception::argument_out_of_range("size", "size must be greater than zero."));
         let mut it = self;
@@ -694,6 +802,23 @@ mod tests {
         assert_eq!(r().chunk(2).to_array(), [vec![1, 2], vec![3, 4], vec![5]]);
         assert_eq!(r().prepend(0).append(6).concat([7]).count(), 8);
         assert_eq!(Enumerable::repeat("x", 3).to_array(), ["x", "x", "x"]);
+        assert_eq!(Enumerable::range(i32::MAX, 1).to_array(), [i32::MAX]);
+        assert_eq!(Enumerable::range(i32::MIN, 2).rev().to_array(), [i32::MIN + 1, i32::MIN]);
+        assert_eq!(Enumerable::range(0, 1usize << 31).len(), 1usize << 31);
+        assert_eq!(Enumerable::range(5, 0).count(), 0);
+        assert!(Enumerable::try_range(i32::MAX, 2).is_err());
+        assert!(Enumerable::try_range(0, usize::MAX).is_err());
+        assert_eq!(Enumerable::range(0, 10).nth(3), Some(3));
+        assert_eq!(Enumerable::range(0, 10).nth(30), None);
+    }
+
+    #[test]
+    fn default_if_empty_is_lazy() {
+        let mut pulled = 0;
+        let q = [1, 2].into_iter().inspect(|_| pulled += 1).default_if_empty();
+        drop(q);
+        assert_eq!(pulled, 0);
+        assert_eq!([1, 2].into_iter().default_if_empty().to_array(), [1, 2]);
     }
 
     #[test]

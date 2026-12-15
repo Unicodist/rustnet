@@ -1,14 +1,15 @@
 //! `Dictionary<TKey, TValue>` and `SortedDictionary<TKey, TValue>`.
 
 use rustnet_system::{Exception, Result};
+use std::borrow::Borrow;
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, btree_map, hash_map};
 use std::fmt::Debug;
 use std::hash::{BuildHasher, Hash};
 use std::ops::Index;
 
 macro_rules! dictionary_impl {
-    ([$($gen:tt)*], $self_ty:ty, $map:ty) => {
+    ([$($gen:tt)*], $self_ty:ty, $map:ty, $module:ident, [$($qb:tt)*]) => {
         impl<$($gen)*> $self_ty {
             /// `Count`
             pub fn count(&self) -> usize {
@@ -19,19 +20,26 @@ macro_rules! dictionary_impl {
             where
                 K: Debug,
             {
-                if self.map.contains_key(&key) {
-                    return Err(Exception::argument("key", format!("An item with the same key has already been added. Key: {key:?}")));
+                match self.map.entry(key) {
+                    $module::Entry::Occupied(e) => Err(Exception::argument(
+                        "key",
+                        format!("An item with the same key has already been added. Key: {:?}", e.key()),
+                    )),
+                    $module::Entry::Vacant(e) => {
+                        e.insert(value);
+                        Ok(())
+                    }
                 }
-                self.map.insert(key, value);
-                Ok(())
             }
             /// `TryAdd(key, value)`: returns `false` and leaves the map unchanged if the key exists.
             pub fn try_add(&mut self, key: K, value: V) -> bool {
-                if self.map.contains_key(&key) {
-                    return false;
+                match self.map.entry(key) {
+                    $module::Entry::Occupied(_) => false,
+                    $module::Entry::Vacant(e) => {
+                        e.insert(value);
+                        true
+                    }
                 }
-                self.map.insert(key, value);
-                true
             }
             /// The indexer setter `dict[key] = value`: inserts or overwrites.
             /// Returns the previous value, if any.
@@ -39,33 +47,43 @@ macro_rules! dictionary_impl {
                 self.map.insert(key, value)
             }
             /// The indexer getter `dict[key]`: fails with `KeyNotFoundException`.
-            pub fn get(&self, key: &K) -> Result<&V>
+            pub fn get<Q>(&self, key: &Q) -> Result<&V>
             where
-                K: Debug,
+                K: Borrow<Q>,
+                Q: ?Sized + $($qb)* + Debug,
             {
                 self.map.get(key).ok_or_else(|| Exception::key_not_found(key))
             }
             /// Mutable indexer access.
-            pub fn get_mut(&mut self, key: &K) -> Result<&mut V>
+            pub fn get_mut<Q>(&mut self, key: &Q) -> Result<&mut V>
             where
-                K: Debug,
+                K: Borrow<Q>,
+                Q: ?Sized + $($qb)* + Debug,
             {
                 self.map.get_mut(key).ok_or_else(|| Exception::key_not_found(key))
             }
             /// `TryGetValue(key, out value)`
-            pub fn try_get_value(&self, key: &K) -> Option<&V> {
+            pub fn try_get_value<Q>(&self, key: &Q) -> Option<&V>
+            where
+                K: Borrow<Q>,
+                Q: ?Sized + $($qb)*,
+            {
                 self.map.get(key)
             }
             /// `GetValueOrDefault(key)`
-            pub fn get_value_or_default(&self, key: &K) -> V
+            pub fn get_value_or_default<Q>(&self, key: &Q) -> V
             where
+                K: Borrow<Q>,
+                Q: ?Sized + $($qb)*,
                 V: Clone + Default,
             {
                 self.map.get(key).cloned().unwrap_or_default()
             }
             /// `GetValueOrDefault(key, defaultValue)`
-            pub fn get_value_or(&self, key: &K, default_value: V) -> V
+            pub fn get_value_or<Q>(&self, key: &Q, default_value: V) -> V
             where
+                K: Borrow<Q>,
+                Q: ?Sized + $($qb)*,
                 V: Clone,
             {
                 self.map.get(key).cloned().unwrap_or(default_value)
@@ -76,7 +94,11 @@ macro_rules! dictionary_impl {
                 self.map.entry(key).or_insert_with(factory)
             }
             /// `ContainsKey(key)`
-            pub fn contains_key(&self, key: &K) -> bool {
+            pub fn contains_key<Q>(&self, key: &Q) -> bool
+            where
+                K: Borrow<Q>,
+                Q: ?Sized + $($qb)*,
+            {
                 self.map.contains_key(key)
             }
             /// `ContainsValue(value)`
@@ -87,11 +109,19 @@ macro_rules! dictionary_impl {
                 self.map.values().any(|v| v == value)
             }
             /// `Remove(key)`: returns whether the key was present.
-            pub fn remove(&mut self, key: &K) -> bool {
+            pub fn remove<Q>(&mut self, key: &Q) -> bool
+            where
+                K: Borrow<Q>,
+                Q: ?Sized + $($qb)*,
+            {
                 self.map.remove(key).is_some()
             }
             /// `Remove(key, out value)`
-            pub fn remove_value(&mut self, key: &K) -> Option<V> {
+            pub fn remove_value<Q>(&mut self, key: &Q) -> Option<V>
+            where
+                K: Borrow<Q>,
+                Q: ?Sized + $($qb)*,
+            {
                 self.map.remove(key)
             }
             /// `Clear()`
@@ -99,16 +129,28 @@ macro_rules! dictionary_impl {
                 self.map.clear();
             }
             /// `Keys`
-            pub fn keys(&self) -> impl Iterator<Item = &K> {
+            pub fn keys(&self) -> $module::Keys<'_, K, V> {
                 self.map.keys()
             }
             /// `Values`
-            pub fn values(&self) -> impl Iterator<Item = &V> {
+            pub fn values(&self) -> $module::Values<'_, K, V> {
                 self.map.values()
             }
             /// Enumerates `KeyValuePair`s as `(&K, &V)` tuples.
-            pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+            pub fn iter(&self) -> $module::Iter<'_, K, V> {
                 self.map.iter()
+            }
+            /// Enumerates entries with mutable values.
+            pub fn iter_mut(&mut self) -> $module::IterMut<'_, K, V> {
+                self.map.iter_mut()
+            }
+            /// `Values` with mutable access.
+            pub fn values_mut(&mut self) -> $module::ValuesMut<'_, K, V> {
+                self.map.values_mut()
+            }
+            /// Keeps only the entries for which `predicate` returns `true`.
+            pub fn retain(&mut self, predicate: impl FnMut(&K, &mut V) -> bool) {
+                self.map.retain(predicate);
             }
         }
 
@@ -121,14 +163,15 @@ macro_rules! dictionary_impl {
             }
         }
 
-        impl<$($gen)*> Index<&K> for $self_ty
+        impl<$($gen)*, Q> Index<&Q> for $self_ty
         where
-            K: Debug,
+            K: Borrow<Q>,
+            Q: ?Sized + $($qb)* + Debug,
         {
             type Output = V;
             /// Panics like an unhandled `KeyNotFoundException`; use `get` or
             /// `try_get_value` to handle a missing key.
-            fn index(&self, key: &K) -> &V {
+            fn index(&self, key: &Q) -> &V {
                 match self.map.get(key) {
                     Some(v) => v,
                     None => panic!("{}", Exception::key_not_found(key)),
@@ -210,7 +253,7 @@ impl<K: Eq + Hash, V: PartialEq, S: BuildHasher> PartialEq for Dictionary<K, V, 
 }
 impl<K: Eq + Hash, V: Eq, S: BuildHasher> Eq for Dictionary<K, V, S> {}
 
-dictionary_impl!([K: Eq + Hash, V, S: BuildHasher], Dictionary<K, V, S>, HashMap<K, V, S>);
+dictionary_impl!([K: Eq + Hash, V, S: BuildHasher], Dictionary<K, V, S>, HashMap<K, V, S>, hash_map, [Hash + Eq]);
 
 impl<K: Eq + Hash, V> Dictionary<K, V> {
     /// `new Dictionary<TKey, TValue>()`
@@ -261,7 +304,7 @@ pub struct SortedDictionary<K, V> {
     map: BTreeMap<K, V>,
 }
 
-dictionary_impl!([K: Ord, V], SortedDictionary<K, V>, BTreeMap<K, V>);
+dictionary_impl!([K: Ord, V], SortedDictionary<K, V>, BTreeMap<K, V>, btree_map, [Ord]);
 
 impl<K: Ord, V> SortedDictionary<K, V> {
     /// `new SortedDictionary<TKey, TValue>()`
@@ -326,6 +369,26 @@ mod tests {
             sum += v;
         }
         assert_eq!(sum, 7);
+    }
+
+    #[test]
+    fn borrowed_key_lookups() {
+        let mut d: Dictionary<String, i32> = Dictionary::new();
+        d.add("a".to_string(), 1).unwrap();
+        assert!(d.contains_key("a"));
+        assert_eq!(d["a"], 1);
+        assert_eq!(d.try_get_value("a"), Some(&1));
+        assert_eq!(d.get("zz").unwrap_err().message(), "The given key 'zz' was not present in the dictionary.");
+        *d.get_mut("a").unwrap() = 2;
+        for v in d.values_mut() {
+            *v += 1;
+        }
+        assert_eq!(d.get_value_or_default("a"), 3);
+        d.retain(|_, v| *v > 5);
+        assert!(!d.remove("a"));
+        assert_eq!(d.keys().len(), 0);
+        let s: SortedDictionary<String, i32> = [("x".to_string(), 1)].into();
+        assert_eq!(s["x"], 1);
     }
 
     #[test]

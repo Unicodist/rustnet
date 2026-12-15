@@ -14,7 +14,8 @@ fn namespaces_resolve() {
 #[test]
 fn end_to_end_query() -> rustnet::system::Result<()> {
     let start = DateTime::new(2026, 1, 1)?;
-    let days: List<DateTime> = Enumerable::range(0, 31).select(|d| start.add_days(f64::from(d))).to_list();
+    let days: List<DateTime> =
+        Enumerable::range(0, 31).select(|d| start.add_days(f64::from(d))).collect::<rustnet::system::Result<_>>()?;
     let weekends = days.iter().where_(|d| matches!(d.day_of_week(), DayOfWeek::Saturday | DayOfWeek::Sunday)).count();
     assert_eq!(weekends, 9);
 
@@ -22,11 +23,19 @@ fn end_to_end_query() -> rustnet::system::Result<()> {
     assert_eq!(by_weekday.get(&DayOfWeek::Thursday).len(), 5);
 
     let first_monday = days.iter().first_where(|d| d.day_of_week() == DayOfWeek::Monday)?;
-    assert_eq!(first_monday.to_string_format("yyyy-MM-dd"), "2026-01-05");
+    assert_eq!(first_monday.to_string_format("yyyy-MM-dd")?, "2026-01-05");
 
     let total = days.iter().aggregate_with_seed(TimeSpan::ZERO, |acc, d| acc + d.time_of_day());
     assert_eq!(total, TimeSpan::ZERO);
     Ok(())
+}
+
+#[test]
+fn two_parameter_result_still_works_with_prelude() {
+    fn io() -> Result<(), std::io::Error> {
+        Ok(())
+    }
+    assert!(io().is_ok());
 }
 
 #[test]

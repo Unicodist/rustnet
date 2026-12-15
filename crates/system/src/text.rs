@@ -108,7 +108,10 @@ impl StringBuilder {
     /// `Remove(startIndex, length)`
     pub fn remove(&mut self, start_index: usize, length: usize) -> Result<&mut Self> {
         let start = self.byte_index(start_index, "startIndex")?;
-        let end = self.byte_index(start_index + length, "length")?;
+        let end_index = start_index.checked_add(length).ok_or_else(|| {
+            Exception::argument_out_of_range("length", "Index and length must refer to a location within the string.")
+        })?;
+        let end = self.byte_index(end_index, "length")?;
         self.buf.replace_range(start..end, "");
         Ok(self)
     }
@@ -365,6 +368,8 @@ mod tests {
         assert_eq!(sb.char_at(3).unwrap(), 'o');
         assert!(sb.char_at(9).is_err());
         assert!(sb.remove(2, 10).is_err());
+        assert!(sb.remove(2, usize::MAX).is_err());
+        assert!(sb.insert(99, "x").is_err());
         sb.clear().append_join(", ", [1, 2, 3]).append_repeat('.', 3);
         assert_eq!(sb.to_string(), "1, 2, 3...");
         sb.clear().append_format(format_args!("{0}-{0}", "x"));

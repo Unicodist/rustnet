@@ -48,11 +48,11 @@
 mod enumerable;
 mod ordered;
 
-pub use enumerable::{Enumerable, Grouping, IEnumerable, Lookup};
+pub use enumerable::{DefaultIfEmpty, Enumerable, Grouping, IEnumerable, Lookup, RangeIterator};
 pub use ordered::OrderedEnumerable;
 
 /// `using System.Linq;` plus the collection types LINQ produces.
 pub mod prelude {
-    pub use crate::{Enumerable, Grouping, IEnumerable, Lookup, OrderedEnumerable};
+    pub use crate::{DefaultIfEmpty, Enumerable, Grouping, IEnumerable, Lookup, OrderedEnumerable, RangeIterator};
     pub use rustnet_collections::{Dictionary, HashSet, List};
 }

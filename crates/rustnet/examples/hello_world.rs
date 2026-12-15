@@ -25,5 +25,5 @@ fn main() {
     }
 
     let started = DateTime::utc_now();
-    println!("Report {} at {}", Guid::new_guid(), started.to_string_format("o"));
+    println!("Report {} at {}", Guid::new_guid(), started.to_string_format("o").expect("valid format"));
 }
