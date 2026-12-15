@@ -383,7 +383,10 @@ impl<K, V, C: IComparer<K>> SortedList<K, V, C> {
                 Err(i) => (lo + i, false),
             };
             plan.push((at, replace));
-            lo = at;
+            // Positions only move forward, and a replaced key is never
+            // replaced twice, even under a comparer whose equality is not
+            // transitive.
+            lo = if replace { at + 1 } else { at };
         }
         // No comparer calls from here on.
         let added = plan.iter().filter(|(_, replace)| !replace).count();
@@ -397,7 +400,7 @@ impl<K, V, C: IComparer<K>> SortedList<K, V, C> {
                 keys.push(ok);
                 values.push(ov);
             }
-            taken = at;
+            taken = taken.max(at);
             if replace {
                 old.next();
                 taken += 1;
@@ -578,6 +581,7 @@ impl<'a, K, V, C: IComparer<K>> IntoIterator for &'a mut SortedList<K, V, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cmp::Ordering;
 
     #[test]
     fn add_get_remove() {
@@ -669,6 +673,16 @@ mod tests {
         FAIL.store(false, AtomicOrdering::Relaxed);
         assert_eq!(l.count(), 100);
         assert!(l.iter().all(|(k, v)| k == v));
+    }
+
+    #[test]
+    fn merge_survives_a_non_transitive_comparer() {
+        let near = |a: &f64, b: &f64| if (a - b).abs() < 0.06 { Ordering::Equal } else { a.total_cmp(b) };
+        let mut l = SortedList::with_comparer(near);
+        l.extend([(0.0, 0), (1.0, 1), (2.0, 2)]);
+        l.extend([(1.04, 10), (0.95, 9)]);
+        assert_eq!(l.count(), 4);
+        assert!(l.keys().windows(2).all(|w| w[0] <= w[1]));
     }
 
     #[test]
