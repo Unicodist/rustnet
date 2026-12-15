@@ -15,6 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::task::{Context, Poll, Waker, ready};
+use tokio::task::JoinHandle;
 use tokio::time::Sleep;
 
 /// `System.Threading.Tasks.TaskStatus`: the lifecycle stage of a [`Task`].
@@ -88,7 +89,7 @@ fn already_completed() -> Exception {
 }
 
 // ---------------------------------------------------------------------------
-// Promise: the shared completion cell behind `Task::run` and `TaskCompletionSource`.
+// Promise: the shared completion cell behind `TaskCompletionSource`.
 // ---------------------------------------------------------------------------
 
 const PENDING: u8 = 0;
@@ -136,16 +137,6 @@ impl<T> Promise<T> {
         true
     }
 
-    fn set_running(&self) {
-        // Only moves forward from WaitingToRun; never overwrites a final state.
-        let _ = self.status.compare_exchange(
-            TaskStatus::WaitingToRun as u8,
-            TaskStatus::Running as u8,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
-    }
-
     fn status(&self) -> TaskStatus {
         TaskStatus::from_u8(self.status.load(Ordering::Acquire))
     }
@@ -174,60 +165,62 @@ impl<T> Promise<T> {
     }
 }
 
-/// Completes the promise as canceled if the work is dropped without running
-/// to completion (for example because its runtime shut down), so awaiters
-/// never hang.
-struct CompleteOnDrop<T>(Option<Arc<Promise<T>>>);
+/// The status of work spawned by `Task::run`, shared with the pool thread
+/// running it. The result itself travels through Tokio's `JoinHandle`.
+struct SpawnState {
+    status: AtomicU8,
+}
 
-impl<T> CompleteOnDrop<T> {
-    fn complete(&mut self, result: Result<T>) {
-        if let Some(promise) = self.0.take() {
-            let status = TaskStatus::of(&result);
-            promise.try_complete(result, status);
-        }
+impl SpawnState {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { status: AtomicU8::new(TaskStatus::WaitingToRun as u8) })
+    }
+
+    fn set(&self, status: TaskStatus) {
+        self.status.store(status as u8, Ordering::Release);
+    }
+
+    fn get(&self) -> TaskStatus {
+        TaskStatus::from_u8(self.status.load(Ordering::Acquire))
     }
 }
 
-impl<T> Drop for CompleteOnDrop<T> {
-    fn drop(&mut self) {
-        if let Some(promise) = self.0.take() {
-            promise.try_complete(Err(Exception::task_canceled()), TaskStatus::Canceled);
-        }
-    }
+/// Records the status of a finished body, turning a panic into an exception.
+fn finish<T>(state: &SpawnState, outcome: std::thread::Result<Result<T>>) -> Result<T> {
+    let result = outcome.unwrap_or_else(|panic| Err(panic_to_exception(panic)));
+    state.set(TaskStatus::of(&result));
+    result
 }
 
 pin_project! {
     /// Drives the body of `Task::run`, catching panics.
-    struct RunFuture<F, T> {
+    struct RunFuture<F> {
         #[pin]
         future: F,
-        promise: CompleteOnDrop<T>,
+        state: Arc<SpawnState>,
         started: bool,
     }
 }
 
-impl<F, T> Future for RunFuture<F, T>
+impl<F, T> Future for RunFuture<F>
 where
     F: Future<Output = Result<T>>,
 {
-    type Output = ();
+    type Output = Result<T>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<T>> {
         let this = self.project();
         if !*this.started {
             *this.started = true;
-            if let Some(p) = &this.promise.0 {
-                p.set_running();
-            }
+            this.state.set(TaskStatus::Running);
         }
         let future = this.future;
-        let result = match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+        let outcome = match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
             Ok(Poll::Pending) => return Poll::Pending,
-            Ok(Poll::Ready(output)) => output,
-            Err(panic) => Err(panic_to_exception(panic)),
+            Ok(Poll::Ready(result)) => Ok(result),
+            Err(panic) => Err(panic),
         };
-        this.promise.complete(result);
-        Poll::Ready(())
+        Poll::Ready(finish(this.state, outcome))
     }
 }
 
@@ -418,8 +411,13 @@ impl<T: Send> TaskSource<T> for WaitAsyncSource<T> {
 
 enum Repr<T> {
     /// Completed; `result` is `None` once it has been moved out.
-    Done { status: TaskStatus, result: Option<Result<T>> },
+    Done {
+        status: TaskStatus,
+        result: Option<Result<T>>,
+    },
     Promise(Arc<Promise<T>>),
+    /// Work on the thread pool (`Task::run`, `Task::run_blocking`).
+    Spawned(JoinHandle<Result<T>>, Arc<SpawnState>),
     Source(Pin<Box<dyn TaskSource<T>>>),
 }
 
@@ -491,6 +489,12 @@ impl<T> Task<T> {
         match &self.repr {
             Repr::Done { status, .. } => *status,
             Repr::Promise(p) => p.status(),
+            // The body records its final status just before the JoinHandle
+            // completes; report it only once polling would see it too.
+            Repr::Spawned(handle, state) => match state.get() {
+                s if s.is_completed() && !handle.is_finished() => TaskStatus::Running,
+                s => s,
+            },
             Repr::Source(s) => s.status(),
         }
     }
@@ -526,6 +530,20 @@ impl<T> Task<T> {
                 // SAFETY: this task is the promise's only consumer and it is complete.
                 (p.status(), unsafe { p.take() })
             }
+            Repr::Spawned(handle, state) => {
+                let result = ready!(Pin::new(handle).poll(cx)).unwrap_or_else(|join_error| {
+                    if join_error.is_panic() {
+                        // Panics in the body are caught; this one came from dropping it.
+                        state.set(TaskStatus::Faulted);
+                        Err(panic_to_exception(join_error.into_panic()))
+                    } else {
+                        // The pool dropped the work unfinished: its runtime shut down.
+                        state.set(TaskStatus::Canceled);
+                        Err(Exception::task_canceled())
+                    }
+                });
+                (state.get(), result)
+            }
             Repr::Source(s) => {
                 ready!(s.as_mut().poll_ready(cx));
                 s.as_mut().take_result()
@@ -542,8 +560,11 @@ impl<T> Task<T> {
             return false;
         }
         // A final status guarantees readiness without touching the waker.
+        // `unconstrained` keeps Tokio's cooperative budget from reporting a
+        // spurious `Pending` for a finished `JoinHandle`.
         let mut cx = Context::from_waker(Waker::noop());
-        self.poll_ready(&mut cx).is_ready()
+        let mut completion = std::pin::pin!(tokio::task::unconstrained(Completion(self)));
+        completion.as_mut().poll(&mut cx).is_ready()
     }
 
     /// Takes the result of a task that has been polled to completion.
@@ -652,9 +673,9 @@ impl<T: Send + 'static> Task<T> {
     where
         F: Future<Output = Result<T>> + Send + 'static,
     {
-        let promise = Arc::new(Promise::new(TaskStatus::WaitingToRun));
-        runtime::spawn(RunFuture { future, promise: CompleteOnDrop(Some(promise.clone())), started: false });
-        Self { repr: Repr::Promise(promise) }
+        let state = SpawnState::new();
+        let handle = runtime::spawn(RunFuture { future, state: state.clone(), started: false });
+        Self { repr: Repr::Spawned(handle, state) }
     }
 
     /// `Task.Run(func, cancellationToken)`: like [`run`](Self::run), but if
@@ -683,16 +704,13 @@ impl<T: Send + 'static> Task<T> {
     where
         F: FnOnce() -> Result<T> + Send + 'static,
     {
-        let promise = Arc::new(Promise::new(TaskStatus::WaitingToRun));
-        let mut guard = CompleteOnDrop(Some(promise.clone()));
-        runtime::spawn_blocking(move || {
-            if let Some(p) = &guard.0 {
-                p.set_running();
-            }
-            let result = catch_unwind(AssertUnwindSafe(func)).unwrap_or_else(|p| Err(panic_to_exception(p)));
-            guard.complete(result);
+        let state = SpawnState::new();
+        let body_state = state.clone();
+        let handle = runtime::spawn_blocking(move || {
+            body_state.set(TaskStatus::Running);
+            finish(&body_state, catch_unwind(AssertUnwindSafe(func)))
         });
-        Self { repr: Repr::Promise(promise) }
+        Self { repr: Repr::Spawned(handle, state) }
     }
 
     /// `Task.WhenAll(tasks)`: completes when every task has completed, with

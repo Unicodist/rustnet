@@ -88,10 +88,7 @@ impl<T> WaiterList<T> {
 
     /// The value for `key`, if it is still in the list.
     pub(crate) fn get_mut(&mut self, key: Key) -> Option<&mut T> {
-        self.slots
-            .get_mut(key.index as usize)
-            .filter(|s| s.generation == key.generation)
-            .and_then(|s| s.value.as_mut())
+        self.slots.get_mut(key.index as usize).filter(|s| s.generation == key.generation).and_then(|s| s.value.as_mut())
     }
 
     /// Removes the entry for `key`, if it is still in the list.
@@ -154,6 +151,47 @@ impl<T> WaiterList<T> {
     }
 }
 
+/// Wakers collected under a lock and woken after it is released, so a waker
+/// that does real work (or polls synchronously) cannot deadlock on the lock.
+/// Holds a few inline; callers flush when [`is_full`](Self::is_full).
+pub(crate) struct WakeList {
+    wakers: [Option<std::task::Waker>; WakeList::CAPACITY],
+    len: usize,
+}
+
+impl WakeList {
+    const CAPACITY: usize = 16;
+
+    pub(crate) const fn new() -> Self {
+        Self { wakers: [const { None }; Self::CAPACITY], len: 0 }
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.len == Self::CAPACITY
+    }
+
+    pub(crate) fn push(&mut self, waker: std::task::Waker) {
+        debug_assert!(!self.is_full());
+        self.wakers[self.len] = Some(waker);
+        self.len += 1;
+    }
+
+    pub(crate) fn wake_all(&mut self) {
+        for slot in &mut self.wakers[..self.len] {
+            if let Some(waker) = slot.take() {
+                waker.wake();
+            }
+        }
+        self.len = 0;
+    }
+}
+
+impl Drop for WakeList {
+    fn drop(&mut self) {
+        self.wake_all();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,46 +234,5 @@ mod tests {
             out.push(v);
         }
         assert_eq!(out, [1, 3, 5, 7, 9, 10, 11, 12, 13, 14]);
-    }
-}
-
-/// Wakers collected under a lock and woken after it is released, so a waker
-/// that does real work (or polls synchronously) cannot deadlock on the lock.
-/// Holds a few inline; callers flush when [`is_full`](Self::is_full).
-pub(crate) struct WakeList {
-    wakers: [Option<std::task::Waker>; WakeList::CAPACITY],
-    len: usize,
-}
-
-impl WakeList {
-    const CAPACITY: usize = 16;
-
-    pub(crate) const fn new() -> Self {
-        Self { wakers: [const { None }; Self::CAPACITY], len: 0 }
-    }
-
-    pub(crate) fn is_full(&self) -> bool {
-        self.len == Self::CAPACITY
-    }
-
-    pub(crate) fn push(&mut self, waker: std::task::Waker) {
-        debug_assert!(!self.is_full());
-        self.wakers[self.len] = Some(waker);
-        self.len += 1;
-    }
-
-    pub(crate) fn wake_all(&mut self) {
-        for slot in &mut self.wakers[..self.len] {
-            if let Some(waker) = slot.take() {
-                waker.wake();
-            }
-        }
-        self.len = 0;
-    }
-}
-
-impl Drop for WakeList {
-    fn drop(&mut self) {
-        self.wake_all();
     }
 }

@@ -4,7 +4,7 @@ use crate::cancellation::CancellationToken;
 use crate::race::Race;
 use crate::runtime;
 use crate::timeout::to_timeout;
-use crate::waiters::{Key, WakeList, WaiterList};
+use crate::waiters::{Key, WaiterList, WakeList};
 use rustnet_system::{Exception, Result, TimeSpan};
 use std::fmt;
 use std::future::Future;

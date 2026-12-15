@@ -70,7 +70,8 @@ impl Timer {
         due_time: impl Into<TimeSpan>,
         period: impl Into<TimeSpan>,
     ) -> Result<Self> {
-        let timer = Self { callback: Arc::new(callback), state: Mutex::new(TimerState { task: None, disposed: false }) };
+        let timer =
+            Self { callback: Arc::new(callback), state: Mutex::new(TimerState { task: None, disposed: false }) };
         timer.change(due_time, period)?;
         Ok(timer)
     }

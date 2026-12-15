@@ -31,6 +31,8 @@ struct Registrations {
     list: WaiterList<Entry>,
     /// The callback `cancel` is running right now, and on which thread.
     executing: Option<(Key, ThreadId)>,
+    /// Threads blocked in `unregister` until `executing` changes.
+    disposers_waiting: usize,
 }
 
 #[derive(Default)]
@@ -88,7 +90,9 @@ impl Inner {
         loop {
             let entry = {
                 let mut regs = lock(&self.registrations);
-                regs.executing = None;
+                if regs.executing.take().is_some() && regs.disposers_waiting > 0 {
+                    self.callback_finished.notify_all();
+                }
                 match regs.list.pop_back_with_key() {
                     Some((key, entry)) => {
                         if matches!(entry, Entry::Callback(_)) {
@@ -105,12 +109,10 @@ impl Inner {
                     if let Err(panic) = catch_unwind(AssertUnwindSafe(callback)) {
                         first_panic.get_or_insert(panic);
                     }
-                    self.callback_finished.notify_all();
                 }
             }
         }
         self.state.store(NOTIFY_COMPLETE, Ordering::Release);
-        self.callback_finished.notify_all();
         if let Some(panic) = first_panic {
             resume_unwind(panic);
         }
@@ -138,7 +140,9 @@ impl Inner {
         if wait {
             let me = thread::current().id();
             while matches!(regs.executing, Some((k, t)) if k == key && t != me) {
+                regs.disposers_waiting += 1;
                 regs = self.callback_finished.wait(regs).unwrap_or_else(|e| e.into_inner());
+                regs.disposers_waiting -= 1;
             }
         }
         false
