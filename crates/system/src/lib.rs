@@ -1,0 +1,39 @@
+//! # rustnet-system
+//!
+//! The `System` namespace of rustnet: the core types every other rustnet
+//! crate builds on.
+//!
+//! | .NET                         | rustnet                                   |
+//! |------------------------------|-------------------------------------------|
+//! | `System.Exception` & friends | [`Exception`], [`ExceptionKind`], [`throw!`] |
+//! | `System.Guid`                | [`Guid`]                                  |
+//! | `System.TimeSpan`            | [`TimeSpan`]                              |
+//! | `System.DateTime`            | [`DateTime`], [`DateTimeKind`], [`DayOfWeek`] |
+//! | `System.Text.StringBuilder`  | [`StringBuilder`]                         |
+//! | `System.String` statics      | [`string`] module                         |
+//! | `System.String` methods      | [`StringExtensions`]                      |
+//! | `System.IDisposable`, `using`| [`IDisposable`], [`Using`], [`using()`]   |
+//!
+//! Conventions used across rustnet: type names match .NET, method names are
+//! the .NET names in `snake_case`, and members that throw in .NET return
+//! [`Result<T>`] with an [`Exception`] as the error.
+
+mod date_time;
+mod disposable;
+mod exception;
+mod guid;
+mod text;
+mod time_span;
+
+pub use date_time::{DateTime, DateTimeKind, DayOfWeek};
+pub use disposable::{DisposedFlag, IDisposable, Using, using};
+pub use exception::{Exception, ExceptionKind};
+pub use guid::Guid;
+pub use text::{StringBuilder, StringExtensions, string};
+pub use time_span::TimeSpan;
+
+/// `Result<T, Exception>`: the return type of every member that throws in .NET.
+///
+/// The error type defaults to [`Exception`] but can be overridden, so a glob
+/// import of this alias never breaks code that writes `Result<T, E>`.
+pub type Result<T, E = Exception> = std::result::Result<T, E>;

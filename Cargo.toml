@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/system", "crates/collections", "crates/linq", "crates/rustnet"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Unicodist/rustnet"
+rust-version = "1.85"
+
+[workspace.dependencies]
+getrandom = "0.3"
+rustnet-system = { path = "crates/system", version = "0.1.0" }
+rustnet-collections = { path = "crates/collections", version = "0.1.0" }
+rustnet-linq = { path = "crates/linq", version = "0.1.0" }

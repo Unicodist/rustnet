@@ -1,0 +1,38 @@
+[package]
+name = "rustnet"
+description = "A .NET-style base class library for Rust. Umbrella crate laid out like .NET namespaces."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["collections", "linq"]
+## `System.Collections.Generic`
+collections = ["dep:rustnet-collections"]
+## `System.Linq` (implies `collections`)
+linq = ["collections", "dep:rustnet-linq"]
+## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
+wasm_js = ["rustnet-system/wasm_js"]
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-collections = { workspace = true, optional = true }
+rustnet-linq = { workspace = true, optional = true }
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "collections_linq"
+harness = false
+required-features = ["linq"]
+
+[[example]]
+name = "hello_world"
+required-features = ["linq"]
+
+[[test]]
+name = "namespaces"
+required-features = ["linq"]

@@ -1,0 +1,12 @@
+[package]
+name = "rustnet-linq"
+description = "System.Linq: lazy, chainable query operators over any iterator."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-collections.workspace = true

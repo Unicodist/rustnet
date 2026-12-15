@@ -1,0 +1,17 @@
+[package]
+name = "rustnet-system"
+description = "The System namespace: Exception, Guid, DateTime, TimeSpan, StringBuilder and friends."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+
+[features]
+## Use the browser's `crypto.getRandomValues` for `Guid::new_guid` on
+## `wasm32-unknown-unknown`. Also build with
+## `RUSTFLAGS='--cfg getrandom_backend="wasm_js"'`, as getrandom requires.
+wasm_js = ["getrandom/wasm_js"]
