@@ -518,23 +518,26 @@ fn cached_scoped_instance_in_another_scope_is_not_a_cycle() -> Result<()> {
     Ok(())
 }
 
-struct ScopedHopper;
-struct TransientHopper;
+struct Reentrant;
 
 #[test]
-fn self_resolution_through_new_scopes_is_a_cycle_for_every_lifetime() {
-    let sp = build(|s| {
-        s.add_scoped_factory::<ScopedHopper, _>(|sp| {
+fn unrelated_resolutions_sharing_a_thread_are_not_cycles() -> Result<()> {
+    // A transient factory that, mid-construction, runs another resolution of
+    // the same registration on the same thread (as work stealing or block_on
+    // can) builds two instances instead of reporting a cycle.
+    let depth = Arc::new(AtomicUsize::new(0));
+    let d = depth.clone();
+    let mut services = ServiceCollection::new();
+    services.add_transient_factory::<Reentrant, _>(move |sp| {
+        if d.fetch_add(1, Ordering::SeqCst) == 0 {
             let scope = ServiceProviderExt::create_scope(sp)?;
-            scope.service_provider().get_required_service::<ScopedHopper>()?;
-            Ok(Arc::new(ScopedHopper))
-        })
-        .add_transient_factory::<TransientHopper, _>(|sp| {
-            let scope = ServiceProviderExt::create_scope(sp)?;
-            scope.service_provider().get_required_service::<TransientHopper>()
-        });
+            scope.service_provider().get_required_service::<Reentrant>()?;
+        }
+        Ok(Arc::new(Reentrant))
     });
-    let scope = sp.create_scope();
-    assert!(scope.get_required_service::<ScopedHopper>().err().unwrap().message().contains("circular dependency"));
-    assert!(scope.get_required_service::<TransientHopper>().err().unwrap().message().contains("circular dependency"));
+    let provider = services.build_service_provider()?;
+    let scope = provider.create_scope();
+    scope.get_required_service::<Reentrant>()?;
+    assert_eq!(depth.load(Ordering::SeqCst), 2);
+    Ok(())
 }
