@@ -58,18 +58,22 @@ impl TimeSpan {
         )
     }
 
-    /// Converts a floating-point tick count, rejecting NaN and out-of-range
-    /// values the way .NET does.
+    /// .NET's `IntervalFromDoubleTicks`: rejects NaN and out-of-range tick
+    /// counts with `OverflowException`. `2^63` (which is what `i64::MAX`
+    /// rounds to as an `f64`) maps to `MAX_VALUE`. Fractions are truncated.
     fn from_float_ticks(ticks: f64) -> Result<Self> {
-        if ticks.is_nan() {
-            return Err(Exception::argument("value", "TimeSpan does not accept floating point Not-a-Number values."));
-        }
-        let ticks = ticks.round();
-        // i64::MAX is not exactly representable; 2^63 is the first value out of range.
-        if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&ticks) {
+        const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+        if ticks.is_nan() || !(-TWO_POW_63..=TWO_POW_63).contains(&ticks) {
             return Err(Self::overflow());
         }
+        if ticks == TWO_POW_63 {
+            return Ok(Self::MAX_VALUE);
+        }
         Ok(Self::from_ticks(ticks as i64))
+    }
+
+    fn nan_argument(param: &str) -> Exception {
+        Exception::argument(param, "TimeSpan does not accept floating point Not-a-Number values.")
     }
 
     fn overflow() -> Exception {
@@ -79,7 +83,12 @@ impl TimeSpan {
         )
     }
 
+    /// .NET's `Interval(value, scale)`: NaN is an argument error, the product
+    /// is truncated to whole ticks.
     fn from_units(value: f64, ticks_per_unit: i64) -> Result<Self> {
+        if value.is_nan() {
+            return Err(Self::nan_argument("value"));
+        }
         Self::from_float_ticks(value * ticks_per_unit as f64)
     }
 
@@ -198,18 +207,20 @@ impl TimeSpan {
     /// `OverflowException` when the result is out of range.
     pub fn multiply(&self, factor: f64) -> Result<TimeSpan> {
         if factor.is_nan() {
-            return Err(Exception::argument("factor", "TimeSpan does not accept floating point Not-a-Number values."));
+            return Err(Self::nan_argument("factor"));
         }
-        Self::from_float_ticks(self.ticks as f64 * factor)
+        // .NET rounds with Math.Round (ties to even) before converting.
+        Self::from_float_ticks((self.ticks as f64 * factor).round_ties_even())
     }
 
-    /// `Divide(divisor)`: like .NET, dividing by zero overflows (the result is
-    /// infinite) and NaN is rejected with `ArgumentException`.
+    /// `Divide(divisor)`: like .NET, a NaN divisor is an `ArgumentException`
+    /// and an infinite or NaN result (such as dividing by zero) is an
+    /// `OverflowException`.
     pub fn divide(&self, divisor: f64) -> Result<TimeSpan> {
         if divisor.is_nan() {
-            return Err(Exception::argument("divisor", "TimeSpan does not accept floating point Not-a-Number values."));
+            return Err(Self::nan_argument("divisor"));
         }
-        Self::from_float_ticks(self.ticks as f64 / divisor)
+        Self::from_float_ticks((self.ticks as f64 / divisor).round_ties_even())
     }
 
     /// `Divide(ts)`: the ratio of two spans.
@@ -412,7 +423,17 @@ mod tests {
         assert!(TimeSpan::MAX_VALUE.multiply(2.0).is_err());
         assert_eq!(t.divide(4.0).unwrap(), TimeSpan::from_minutes(15.0).unwrap());
         assert_eq!(t.divide(0.0).unwrap_err().kind(), &ExceptionKind::OverflowException);
-        assert_eq!(TimeSpan::ZERO.divide(0.0).unwrap_err().kind(), &ExceptionKind::ArgumentException);
+        assert_eq!(TimeSpan::ZERO.divide(0.0).unwrap_err().kind(), &ExceptionKind::OverflowException);
+        assert_eq!(TimeSpan::ZERO.multiply(f64::INFINITY).unwrap_err().kind(), &ExceptionKind::OverflowException);
+        assert_eq!(t.divide(f64::NAN).unwrap_err().param_name(), Some("divisor"));
+        assert_eq!(TimeSpan::MAX_VALUE.multiply(1.0).unwrap(), TimeSpan::MAX_VALUE);
+        assert_eq!(TimeSpan::MAX_VALUE.divide(1.0).unwrap(), TimeSpan::MAX_VALUE);
+        assert_eq!(TimeSpan::from_days(TimeSpan::MAX_VALUE.total_days()).unwrap(), TimeSpan::MAX_VALUE);
+        assert_eq!(TimeSpan::MIN_VALUE.multiply(1.0).unwrap(), TimeSpan::MIN_VALUE);
+        // Rounding matches .NET: From* truncates, Multiply/Divide round half to even.
+        assert_eq!(TimeSpan::from_milliseconds(0.00005).unwrap().ticks(), 0);
+        assert_eq!(TimeSpan::from_ticks(1).multiply(0.5).unwrap().ticks(), 0);
+        assert_eq!(TimeSpan::from_ticks(3).multiply(0.5).unwrap().ticks(), 2);
         assert_eq!(t.divide_by(TimeSpan::from_hms(0, 30, 0)), 2.0);
         assert!(TimeSpan::MIN_VALUE.negate().is_err());
     }

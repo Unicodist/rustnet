@@ -13,6 +13,8 @@ default = ["collections", "linq"]
 collections = ["dep:rustnet-collections"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
+## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
+wasm_js = ["rustnet-system/wasm_js"]
 
 [dependencies]
 rustnet-system.workspace = true

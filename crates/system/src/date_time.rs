@@ -259,7 +259,13 @@ impl DateTime {
     }
     /// `Subtract(value)`
     pub fn subtract(&self, value: TimeSpan) -> Result<DateTime> {
-        self.add_ticks(-value.ticks())
+        let ticks = self.ticks.checked_sub(value.ticks()).filter(|t| (0..=MAX_TICKS).contains(t)).ok_or_else(|| {
+            Exception::argument_out_of_range(
+                "value",
+                "The added or subtracted value results in an un-representable DateTime.",
+            )
+        })?;
+        Ok(Self { ticks, kind: self.kind })
     }
 
     fn add_scaled(&self, value: f64, scale: i64, param: &str) -> Result<DateTime> {
@@ -333,9 +339,9 @@ impl DateTime {
     ///
     /// Time zone offsets (`K`, `z`) are known only for `Utc` values (`Z` and
     /// `+00:00`). A `Local` value has no known offset until `TimeZoneInfo`
-    /// lands (roadmap phase 2), so formatting it with `K` or `z` fails with
-    /// `FormatException` rather than writing a wrong offset. `U` formats the
-    /// value as-is and so requires a `Utc` or `Unspecified` value.
+    /// lands (roadmap phase 7), so formatting it with `K`, `z` or `R` fails
+    /// with `FormatException` rather than writing a wrong time. `U` converts
+    /// to UTC in .NET, so it accepts only `Utc` values for now.
     pub fn to_string_format(&self, format: &str) -> Result<String> {
         let pattern = match format {
             "" | "G" => "MM/dd/yyyy HH:mm:ss",
@@ -346,15 +352,23 @@ impl DateTime {
             "g" => "MM/dd/yyyy HH:mm",
             "M" | "m" => "MMMM dd",
             "O" | "o" => "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK",
-            "R" | "r" => "ddd, dd MMM yyyy HH':'mm':'ss 'GMT'",
+            "R" | "r" => {
+                if self.kind == DateTimeKind::Local {
+                    return Err(Exception::format(
+                        "The 'R' format needs the local time zone offset to convert to GMT, which is not supported yet.",
+                    ));
+                }
+                "ddd, dd MMM yyyy HH':'mm':'ss 'GMT'"
+            }
             "s" => "yyyy'-'MM'-'dd'T'HH':'mm':'ss",
             "t" => "HH:mm",
             "T" => "HH:mm:ss",
             "u" => "yyyy'-'MM'-'dd HH':'mm':'ss'Z'",
             "U" => {
-                if self.kind == DateTimeKind::Local {
+                // .NET converts Local and Unspecified values to UTC first.
+                if self.kind != DateTimeKind::Utc {
                     return Err(Exception::format(
-                        "The 'U' format needs the local time zone offset, which is not supported yet.",
+                        "The 'U' format needs the local time zone offset to convert to UTC, which is not supported yet.",
                     ));
                 }
                 "dddd, dd MMMM yyyy HH:mm:ss"
@@ -380,12 +394,15 @@ impl DateTime {
         let chars: Vec<char> = pattern.chars().collect();
         let mut out = String::with_capacity(pattern.len() + 16);
         let mut i = 0;
+        let mut single = false;
         while i < chars.len() {
             let c = chars[i];
             let mut run = 1;
-            while i + run < chars.len() && chars[i + run] == c {
+            // After `%`, exactly one character is formatted as a specifier.
+            while !single && i + run < chars.len() && chars[i + run] == c {
                 run += 1;
             }
+            single = false;
             // `write!` into a String cannot fail.
             let _ = match c {
                 'y' => match run {
@@ -463,6 +480,7 @@ impl DateTime {
                         return Err(invalid());
                     }
                     i += 1;
+                    single = true;
                     continue;
                 }
                 other => {
@@ -682,6 +700,9 @@ mod tests {
         assert_eq!(later.date(), DateTime::new(2024, 2, 1).unwrap());
         assert_eq!(later.time_of_day(), TimeSpan::from_hms(12, 0, 0));
         assert!(DateTime::MAX_VALUE.add_ticks(1).is_err());
+        assert!(DateTime::UNIX_EPOCH.subtract(TimeSpan::MIN_VALUE).is_err());
+        assert!(DateTime::UNIX_EPOCH.subtract(TimeSpan::MAX_VALUE).is_err());
+        assert_eq!(d.subtract(TimeSpan::from_hms(24, 0, 0)).unwrap(), DateTime::new(2024, 1, 30).unwrap());
     }
 
     #[test]
@@ -702,6 +723,8 @@ mod tests {
         assert_eq!(d.to_string_format("R").unwrap(), "Sat, 07 Mar 2026 14:05:09 GMT");
         assert_eq!(d.to_string_format("%d").unwrap(), "7");
         assert_eq!(d.to_string_format("%h").unwrap(), "2");
+        assert_eq!(d.to_string_format("%dd").unwrap(), "77");
+        assert_eq!(d.to_string_format("%d%M").unwrap(), "73");
         assert_eq!(d.to_string_format("zzz g").unwrap(), "+00:00 A.D.");
         assert_eq!(d.to_string_format("ss.fffffff").unwrap(), "09.0420000");
         for bad in ["Q", "x", "%", "'unclosed", "trailing\\", "ffffffff"] {
@@ -710,6 +733,9 @@ mod tests {
         let local = d.specify_kind(DateTimeKind::Local);
         assert!(local.to_string_format("o").is_err());
         assert!(local.to_string_format("zz").is_err());
+        assert!(local.to_string_format("R").is_err());
+        assert!(d.specify_kind(DateTimeKind::Unspecified).to_string_format("U").is_err());
+        assert_eq!(d.to_string_format("U").unwrap(), "Saturday, 07 March 2026 14:05:09");
         assert_eq!(local.to_string_format("s").unwrap(), "2026-03-07T14:05:09");
         assert_eq!(
             d.specify_kind(DateTimeKind::Unspecified).to_string_format("o").unwrap(),

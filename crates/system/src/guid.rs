@@ -22,6 +22,15 @@ pub struct Guid {
     d: [u8; 8],
 }
 
+fn fill_random(buf: &mut [u8]) -> Result<()> {
+    getrandom::fill(buf).map_err(|e| {
+        Exception::of_kind(
+            crate::ExceptionKind::SystemException,
+            format!("The operating system's random number generator is unavailable: {e}"),
+        )
+    })
+}
+
 impl Guid {
     /// `Guid.Empty`
     pub const EMPTY: Guid = Guid { a: 0, b: 0, c: 0, d: [0; 8] };
@@ -41,12 +50,7 @@ impl Guid {
     /// `Guid.NewGuid()` that reports an unavailable OS random source as an error.
     pub fn try_new_guid() -> Result<Guid> {
         let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).map_err(|e| {
-            Exception::of_kind(
-                crate::ExceptionKind::SystemException,
-                format!("The operating system's random number generator is unavailable: {e}"),
-            )
-        })?;
+        fill_random(&mut bytes)?;
         bytes[6] = (bytes[6] & 0x0f) | 0x40;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         Ok(Self::from_be_bytes(bytes))
@@ -64,13 +68,31 @@ impl Guid {
     }
 
     /// `Guid.CreateVersion7(timestamp)` for a Unix time in milliseconds.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `unix_millis` does not fit in 48 bits or the OS random
+    /// source is unavailable. Use [`Guid::try_create_version7_at`] to handle those.
     pub fn create_version7_at(unix_millis: u64) -> Guid {
+        Self::try_create_version7_at(unix_millis).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// `Guid.CreateVersion7(timestamp)` that returns
+    /// `ArgumentOutOfRangeException` for timestamps past 48 bits and
+    /// `SystemException` when the OS random source is unavailable.
+    pub fn try_create_version7_at(unix_millis: u64) -> Result<Guid> {
+        if unix_millis >= 1 << 48 {
+            return Err(Exception::argument_out_of_range(
+                "timestamp",
+                "The timestamp must fit in 48 bits of Unix milliseconds.",
+            ));
+        }
         let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes[6..]).unwrap_or_else(|e| panic!("OS random number generator unavailable: {e}"));
+        fill_random(&mut bytes[6..])?;
         bytes[..6].copy_from_slice(&unix_millis.to_be_bytes()[2..]);
         bytes[6] = (bytes[6] & 0x0f) | 0x70;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        Self::from_be_bytes(bytes)
+        Ok(Self::from_be_bytes(bytes))
     }
 
     /// `Version`: the RFC 9562 version number (4 for `new_guid`, 7 for `create_version7`).
@@ -233,5 +255,7 @@ mod tests {
         assert_eq!(a.version(), 7);
         assert!(a.to_string().starts_with("018bcfe5-6800-7"));
         assert_eq!(Guid::create_version7().version(), 7);
+        assert!(Guid::try_create_version7_at(1 << 48).is_err());
+        assert!(Guid::try_create_version7_at((1 << 48) - 1).is_ok());
     }
 }

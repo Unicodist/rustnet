@@ -217,32 +217,52 @@ impl Enumerable {
 #[derive(Debug, Clone)]
 pub struct DefaultIfEmpty<I: Iterator> {
     source: I,
-    default: Option<I::Item>,
-    started: bool,
+    state: DefaultState<I::Item>,
+}
+
+#[derive(Debug, Clone)]
+enum DefaultState<T> {
+    NotStarted(T),
+    Passthrough,
+    Done,
 }
 
 impl<I: Iterator> Iterator for DefaultIfEmpty<I> {
     type Item = I::Item;
 
     fn next(&mut self) -> Option<I::Item> {
-        if self.started {
-            return self.source.next();
-        }
-        self.started = true;
-        match self.source.next() {
-            Some(x) => {
-                self.default = None;
-                Some(x)
+        match std::mem::replace(&mut self.state, DefaultState::Done) {
+            DefaultState::NotStarted(default) => match self.source.next() {
+                Some(x) => {
+                    self.state = DefaultState::Passthrough;
+                    Some(x)
+                }
+                None => Some(default),
+            },
+            DefaultState::Passthrough => {
+                let next = self.source.next();
+                if next.is_some() {
+                    self.state = DefaultState::Passthrough;
+                }
+                next
             }
-            None => self.default.take(),
+            DefaultState::Done => None,
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let (lo, hi) = self.source.size_hint();
-        if self.started { (lo, hi) } else { (lo.max(1), hi.map(|h| h.max(1))) }
+        match self.state {
+            DefaultState::NotStarted(_) => {
+                let (lo, hi) = self.source.size_hint();
+                (lo.max(1), hi.map(|h| h.max(1)))
+            }
+            DefaultState::Passthrough => self.source.size_hint(),
+            DefaultState::Done => (0, Some(0)),
+        }
     }
 }
+
+impl<I: Iterator> std::iter::FusedIterator for DefaultIfEmpty<I> {}
 
 /// `IEnumerable<T>` with the LINQ extension methods. Implemented for every
 /// `Iterator`, so call these on `.iter()`, `.into_iter()` or any adapter.
@@ -401,7 +421,7 @@ pub trait IEnumerable: Iterator + Sized {
 
     /// `DefaultIfEmpty(defaultValue)`
     fn default_if_empty_with(self, default_value: Self::Item) -> DefaultIfEmpty<Self> {
-        DefaultIfEmpty { source: self, default: Some(default_value), started: false }
+        DefaultIfEmpty { source: self, state: DefaultState::NotStarted(default_value) }
     }
 
     // ----- Quantifiers and aggregates -----
@@ -819,6 +839,13 @@ mod tests {
         drop(q);
         assert_eq!(pulled, 0);
         assert_eq!([1, 2].into_iter().default_if_empty().to_array(), [1, 2]);
+        // A non-fused source that yields after None must not leak items.
+        let mut calls = 0;
+        let flaky = std::iter::from_fn(|| {
+            calls += 1;
+            if calls == 2 { Some(5) } else { None }
+        });
+        assert_eq!(flaky.default_if_empty().to_array(), [0]);
     }
 
     #[test]

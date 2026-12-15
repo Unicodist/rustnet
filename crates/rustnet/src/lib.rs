@@ -3,37 +3,12 @@
 //! A .NET-style base class library for Rust. Modules mirror .NET namespaces,
 //! type names match .NET, and methods use the .NET names in `snake_case`.
 //!
-//! ```
-//! use rustnet::prelude::*;
-//!
-//! let mut orders: List<(Guid, &str, f64)> = List::new();
-//! orders.add((Guid::new_guid(), "books", 12.5));
-//! orders.add((Guid::new_guid(), "games", 60.0));
-//! orders.add((Guid::new_guid(), "books", 7.5));
-//!
-//! let totals = orders.iter()
-//!     .group_by(|o| o.1)
-//!     .select(|g| (*g.key(), g.iter().sum_by(|o| o.2)))
-//!     .order_by_descending(|t| t.1 as i64)
-//!     .to_list();
-//! assert_eq!(totals[0], ("games", 60.0));
-//!
-//! let mut sb = StringBuilder::new();
-//! sb.append_join(", ", totals.iter().select(|t| t.0));
-//! assert_eq!(sb.to_string(), "games, books");
-//! ```
-//!
-//! | .NET namespace                | rustnet module                          |
-//! |-------------------------------|-----------------------------------------|
-//! | `System`                      | [`system`]                              |
-//! | `System.Text`                 | [`system::text`]                        |
-//! | `System.Collections.Generic`  | [`system::collections::generic`]        |
-//! | `System.Linq`                 | [`system::linq`]                        |
-//!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections` and
 //! `linq` are on by default), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
+//!
+#![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
 
 /// The `System` namespace.
 pub mod system {

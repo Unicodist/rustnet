@@ -44,9 +44,23 @@ jobs:
         run: |
           cargo clippy -p rustnet --no-default-features -- -D warnings
           cargo clippy -p rustnet --no-default-features --features collections -- -D warnings
+          cargo test -p rustnet --no-default-features --doc
+          RUSTDOCFLAGS="-D warnings" cargo doc -p rustnet --no-default-features --no-deps
       - run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p rustnet --target wasm32-unknown-unknown --features wasm_js
+        env:
+          RUSTFLAGS: -D warnings --cfg getrandom_backend="wasm_js"
 
   bench-build:
     runs-on: ubuntu-latest
