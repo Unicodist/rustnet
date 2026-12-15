@@ -180,9 +180,9 @@ impl<T> List<T> {
     pub fn convert_all<U>(&self, converter: impl FnMut(&T) -> U) -> List<U> {
         self.items.iter().map(converter).collect()
     }
-    /// `AsReadOnly()`: a shared slice view.
-    pub fn as_read_only(&self) -> &[T] {
-        &self.items
+    /// `AsReadOnly()`: a read-only view of this list.
+    pub fn as_read_only(&self) -> crate::ReadOnlyCollection<'_, T> {
+        crate::ReadOnlyCollection::new(&self.items)
     }
     /// Consumes the list, returning the underlying `Vec<T>`.
     pub fn into_vec(self) -> Vec<T> {
