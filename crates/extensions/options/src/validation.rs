@@ -117,7 +117,11 @@ impl ValidateOptionsResultBuilder {
 
     /// `Build()`: `Success` when no error was added.
     pub fn build(&self) -> ValidateOptionsResult {
-        if self.errors.is_empty() { ValidateOptionsResult::Success } else { ValidateOptionsResult::Fail(self.errors.clone()) }
+        if self.errors.is_empty() {
+            ValidateOptionsResult::Success
+        } else {
+            ValidateOptionsResult::Fail(self.errors.clone())
+        }
     }
 }
 

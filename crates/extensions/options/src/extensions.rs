@@ -47,7 +47,10 @@ pub trait OptionsServiceCollectionExtensions {
     fn add_options<T: Default + Send + Sync + 'static>(&mut self) -> OptionsBuilder<'_, T>;
 
     /// `AddOptions<TOptions>(name)`: a builder for a named instance.
-    fn add_options_named<T: Default + Send + Sync + 'static>(&mut self, name: impl Into<String>) -> OptionsBuilder<'_, T>;
+    fn add_options_named<T: Default + Send + Sync + 'static>(
+        &mut self,
+        name: impl Into<String>,
+    ) -> OptionsBuilder<'_, T>;
 
     /// `Configure<TOptions>(Action<TOptions>)`: configures the default instance.
     fn configure<T: Default + Send + Sync + 'static>(
@@ -134,7 +137,10 @@ impl OptionsServiceCollectionExtensions for ServiceCollection {
         self.add_options_named(Options::DEFAULT_NAME)
     }
 
-    fn add_options_named<T: Default + Send + Sync + 'static>(&mut self, name: impl Into<String>) -> OptionsBuilder<'_, T> {
+    fn add_options_named<T: Default + Send + Sync + 'static>(
+        &mut self,
+        name: impl Into<String>,
+    ) -> OptionsBuilder<'_, T> {
         add_options_services::<T>(self);
         OptionsBuilder::new(self, name)
     }

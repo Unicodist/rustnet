@@ -69,7 +69,8 @@ impl ChangeToken {
         P: Fn() -> Option<Arc<dyn IChangeToken>> + Send + Sync + 'static,
         C: Fn() + Send + Sync + 'static,
     {
-        let state = Arc::new(OnChange { producer, consumer, disposed: AtomicBool::new(false), current: Mutex::new(None) });
+        let state =
+            Arc::new(OnChange { producer, consumer, disposed: AtomicBool::new(false), current: Mutex::new(None) });
         let token = (state.producer)();
         OnChange::register(&state, token);
         CallbackRegistration::new(move || {
@@ -258,7 +259,11 @@ mod tests {
         let source = Source::new();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = source.clone();
-        ChangeToken::on_change_with_state(move || Some(s.token()), |seen: &Arc<Mutex<Vec<u8>>>| seen.lock().unwrap().push(7), seen.clone());
+        ChangeToken::on_change_with_state(
+            move || Some(s.token()),
+            |seen: &Arc<Mutex<Vec<u8>>>| seen.lock().unwrap().push(7),
+            seen.clone(),
+        );
         source.change();
         assert_eq!(*seen.lock().unwrap(), [7]);
     }

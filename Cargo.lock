@@ -336,6 +336,8 @@ dependencies = [
  "criterion",
  "rustnet-collections",
  "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-options",
+ "rustnet-extensions-primitives",
  "rustnet-linq",
  "rustnet-system",
 ]

@@ -110,7 +110,8 @@ impl IChangeToken for CompositeChangeToken {
 
 impl Drop for CompositeChangeToken {
     fn drop(&mut self) {
-        let registrations = std::mem::take(&mut *self.inner.registrations.lock().unwrap_or_else(PoisonError::into_inner));
+        let registrations =
+            std::mem::take(&mut *self.inner.registrations.lock().unwrap_or_else(PoisonError::into_inner));
         for mut r in registrations {
             r.dispose();
         }

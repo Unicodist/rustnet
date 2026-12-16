@@ -264,7 +264,8 @@ fn monitor_recomputes_on_change_and_notifies() -> Result<()> {
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
-    let mut registration = monitor.on_change(Box::new(move |o, name| s.lock().unwrap().push((o.value, name.to_owned()))));
+    let mut registration =
+        monitor.on_change(Box::new(move |o, name| s.lock().unwrap().push((o.value, name.to_owned()))));
 
     let first = monitor.current_value()?;
     assert_eq!(first.value, 1);
@@ -293,7 +294,10 @@ fn monitor_skips_listeners_when_recompute_fails() -> Result<()> {
     let v = value.clone();
     let source = TestSource::new("");
     let mut services = ServiceCollection::new();
-    services.add_options::<Settings>().configure(move |s| s.value = v.load(Ordering::SeqCst) as i32).validate(|s| s.value > 0);
+    services
+        .add_options::<Settings>()
+        .configure(move |s| s.value = v.load(Ordering::SeqCst) as i32)
+        .validate(|s| s.value > 0);
     services.add_singleton_instance::<dyn IOptionsChangeTokenSource<Settings>>(source.clone());
     let sp = provider(&services);
     let monitor = sp.get_required_service::<dyn IOptionsMonitor<Settings>>()?;
@@ -317,8 +321,11 @@ fn monitor_skips_listeners_when_recompute_fails() -> Result<()> {
 fn dropped_monitor_stops_listening() {
     let source = TestSource::new("");
     let factory: Arc<dyn IOptionsFactory<Settings>> = Arc::new(OptionsFactory::new(vec![], vec![], vec![]));
-    let monitor =
-        OptionsMonitor::new(factory, vec![source.clone() as Arc<dyn IOptionsChangeTokenSource<Settings>>], Arc::new(OptionsCache::new()));
+    let monitor = OptionsMonitor::new(
+        factory,
+        vec![source.clone() as Arc<dyn IOptionsChangeTokenSource<Settings>>],
+        Arc::new(OptionsCache::new()),
+    );
     monitor.on_change(Box::new(|_, _| panic!("monitor was dropped")));
     drop(monitor);
     source.change();

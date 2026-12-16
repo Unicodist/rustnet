@@ -1,6 +1,8 @@
 //! `OptionsMonitor<TOptions>`.
 
-use crate::{IOptionsChangeTokenSource, IOptionsFactory, IOptionsMonitor, IOptionsMonitorCache, Options, OptionsChangeListener};
+use crate::{
+    IOptionsChangeTokenSource, IOptionsFactory, IOptionsMonitor, IOptionsMonitorCache, Options, OptionsChangeListener,
+};
 use rustnet_extensions_primitives::{CallbackRegistration, ChangeToken};
 use rustnet_system::{IDisposable, Result};
 use std::fmt;
@@ -22,9 +24,11 @@ struct Inner<T: Send + Sync + 'static> {
     listeners: RwLock<Listeners<T>>,
 }
 
+type SharedListener<T> = Arc<dyn Fn(Arc<T>, &str) + Send + Sync>;
+
 struct Listeners<T> {
     next_id: u64,
-    list: Vec<(u64, Arc<dyn Fn(Arc<T>, &str) + Send + Sync>)>,
+    list: Vec<(u64, SharedListener<T>)>,
 }
 
 impl<T: Send + Sync + 'static> Inner<T> {
@@ -55,7 +59,8 @@ impl<T: Send + Sync + 'static> OptionsMonitor<T> {
         sources: Vec<Arc<dyn IOptionsChangeTokenSource<T>>>,
         cache: Arc<dyn IOptionsMonitorCache<T>>,
     ) -> Self {
-        let inner = Arc::new(Inner { factory, cache, listeners: RwLock::new(Listeners { next_id: 0, list: Vec::new() }) });
+        let inner =
+            Arc::new(Inner { factory, cache, listeners: RwLock::new(Listeners { next_id: 0, list: Vec::new() }) });
         let registrations = sources
             .into_iter()
             .map(|source| {

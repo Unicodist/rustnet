@@ -33,6 +33,9 @@ fn bench(c: &mut Criterion) {
     g.bench_function("IOptionsMonitor::get(name) (cached)", |b| {
         b.iter(|| black_box(&monitor).get(black_box("admin")).unwrap().port)
     });
+    g.bench_function("IOptionsMonitor::get(\"\") (cached)", |b| {
+        b.iter(|| black_box(&monitor).get(black_box("")).unwrap().port)
+    });
     g.bench_function("IOptionsSnapshot per scope (create scope + value)", |b| {
         b.iter(|| {
             let scope = provider.create_scope();
