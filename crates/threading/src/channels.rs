@@ -131,6 +131,8 @@ enum Completion {
 struct State<T> {
     items: VecDeque<T>,
     completion: Completion,
+    /// Every reader handle was dropped: writes fail, but `complete` still works.
+    readers_gone: bool,
     /// `read_async` callers; a write wakes one.
     readers: WaiterList<Waker>,
     /// `wait_to_read_async` callers; a write wakes all.
@@ -166,6 +168,18 @@ fn closed_exception(error: &Option<Exception>) -> Exception {
     }
 }
 
+impl<T> State<T> {
+    /// Why writes fail now, if they do: the channel was completed, or nobody
+    /// is left to read.
+    fn write_closed(&self) -> Option<Exception> {
+        match &self.completion {
+            Completion::Completed(error) => Some(closed_exception(error)),
+            Completion::Open if self.readers_gone => Some(Exception::channel_closed()),
+            Completion::Open => None,
+        }
+    }
+}
+
 fn pop_all(list: &mut WaiterList<Waker>, wake: &mut WakeList) {
     while let Some(waker) = list.pop_front() {
         wake.push(waker);
@@ -178,6 +192,7 @@ impl<T> Shared<T> {
             state: Mutex::new(State {
                 items: VecDeque::new(),
                 completion: Completion::Open,
+                readers_gone: false,
                 readers: WaiterList::new(),
                 read_waiters: WaiterList::new(),
                 writers: WaiterList::new(),
@@ -216,7 +231,7 @@ impl<T> Shared<T> {
     /// `TryWrite` under the lock. Gives the item back if the channel is
     /// completed, or full in `Wait` mode.
     fn try_write_locked(&self, state: &mut State<T>, item: T, after: &mut AfterUnlock<'_, T>) -> Result<(), T> {
-        if !matches!(state.completion, Completion::Open) {
+        if state.write_closed().is_some() {
             return Err(item);
         }
         if self.is_full(state) {
@@ -237,11 +252,15 @@ impl<T> Shared<T> {
     /// Takes the next item, refilling from the oldest blocked writer.
     fn take_locked(&self, state: &mut State<T>, wake: &mut WakeList) -> Option<T> {
         let item = state.items.pop_front()?;
-        if let Some(writer) = state.writers.pop_front() {
-            state.items.push_back(writer.item);
-            wake.push(writer.waker);
-        } else {
-            pop_all(&mut state.write_waiters, wake);
+        // Writers still blocked after completion fail on their next poll;
+        // their items must not slip in.
+        let open = matches!(state.completion, Completion::Open);
+        match state.writers.pop_front_if(|_| open) {
+            Some(writer) => {
+                state.items.push_back(writer.item);
+                wake.push(writer.waker);
+            }
+            None => pop_all(&mut state.write_waiters, wake),
         }
         if state.items.is_empty() && matches!(state.completion, Completion::Completed(_)) {
             pop_all(&mut state.completion_waiters, wake);
@@ -267,6 +286,24 @@ impl<T> Shared<T> {
             pop_all(&mut state.completion_waiters, wake);
         }
         true
+    }
+
+    /// The last reader handle went away: nobody can drain the queue, so
+    /// discard it, fail writers, and let a pending `Completion` finish once
+    /// the channel is completed.
+    fn readers_gone(&self) {
+        let mut after = self.after_unlock();
+        let mut state = self.lock();
+        state.readers_gone = true;
+        let discarded = std::mem::take(&mut state.items);
+        let wake = &mut after.wake;
+        pop_all(&mut state.write_waiters, wake);
+        for_each_writer(&mut state.writers, |w| wake.push(w.waker.clone()));
+        if matches!(state.completion, Completion::Completed(_)) {
+            pop_all(&mut state.completion_waiters, wake);
+        }
+        drop(state);
+        drop(discarded);
     }
 
     // --- reading -----------------------------------------------------------
@@ -329,23 +366,25 @@ impl<T> Shared<T> {
     // --- writing -----------------------------------------------------------
 
     fn poll_write(&self, item: &mut Option<T>, key: &mut Option<Key>, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        // Declared before the guard, so an item that is not written is
+        // dropped after the lock is released.
+        let mut _discard: Option<T> = None;
         let mut after = self.after_unlock();
         let mut state = self.lock();
         if let Some(k) = *key {
-            let completed = !matches!(state.completion, Completion::Open);
-            match state.writers.get_mut(k) {
-                Some(entry) if !completed => {
+            let closed = state.write_closed();
+            match (state.writers.get_mut(k), closed) {
+                (Some(entry), None) => {
                     entry.waker.clone_from(cx.waker());
                     return Poll::Pending;
                 }
-                Some(_) => {
-                    // Completed while we waited: the item is not written.
-                    drop(state.writers.remove(k));
+                (Some(_), Some(error)) => {
+                    // Closed while we waited: the item is not written.
+                    _discard = state.writers.remove(k).map(|entry| entry.item);
                     *key = None;
-                    let Completion::Completed(error) = &state.completion else { unreachable!() };
-                    return Poll::Ready(Err(closed_exception(error)));
+                    return Poll::Ready(Err(error));
                 }
-                None => {
+                (None, _) => {
                     // A reader moved our item into the queue.
                     *key = None;
                     return Poll::Ready(Ok(()));
@@ -356,12 +395,28 @@ impl<T> Shared<T> {
         match self.try_write_locked(&mut state, value, &mut after) {
             Ok(()) => Poll::Ready(Ok(())),
             Err(value) => {
-                if let Completion::Completed(error) = &state.completion {
-                    return Poll::Ready(Err(closed_exception(error)));
+                if let Some(error) = state.write_closed() {
+                    _discard = Some(value);
+                    return Poll::Ready(Err(error));
                 }
                 *key = Some(state.writers.push_back(WriterEntry { item: value, waker: cx.waker().clone() }));
                 Poll::Pending
             }
+        }
+    }
+
+    /// Gives up a pending write because its token was canceled. Reports
+    /// success if a reader already took the item, so a write is never both
+    /// delivered and reported as canceled.
+    fn withdraw_write(&self, key: &mut Option<Key>) -> Result<()> {
+        let Some(k) = key.take() else { return Err(Exception::operation_canceled()) };
+        let entry = self.lock().writers.remove(k);
+        match entry {
+            Some(entry) => {
+                drop(entry);
+                Err(Exception::operation_canceled())
+            }
+            None => Ok(()),
         }
     }
 
@@ -381,6 +436,7 @@ impl<T> Shared<T> {
         match &state.completion {
             Completion::Completed(None) => return Poll::Ready(Ok(false)),
             Completion::Completed(Some(error)) => return Poll::Ready(Err(error.clone())),
+            Completion::Open if state.readers_gone => return Poll::Ready(Ok(false)),
             Completion::Open => {}
         }
         if self.full_mode != BoundedChannelFullMode::Wait || !self.is_full(&state) {
@@ -431,8 +487,9 @@ fn for_each_writer<T>(list: &mut WaiterList<WriterEntry<T>>, mut f: impl FnMut(&
 ///
 /// Readers and writers are cheap to clone. Beyond .NET: when the last
 /// writer handle is dropped the channel completes, so readers finish instead
-/// of waiting forever; when the last reader handle is dropped it completes
-/// too, so writers stop instead of filling a queue nobody reads.
+/// of waiting forever; when the last reader handle is dropped, queued items
+/// are discarded and writes fail with `ChannelClosedException`, so writers
+/// stop instead of filling a queue nobody reads (`complete` still succeeds).
 pub struct Channel<T> {
     /// The `Reader` property.
     pub reader: ChannelReader<T>,
@@ -579,7 +636,7 @@ impl<T> Clone for ChannelReader<T> {
 impl<T> Drop for ChannelReader<T> {
     fn drop(&mut self) {
         if self.shared.reader_handles.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.shared.try_complete(None);
+            self.shared.readers_gone();
         }
     }
 }
@@ -614,7 +671,18 @@ impl<T> ChannelWriter<T> {
     /// `WriteAsync(item, cancellationToken)`
     pub async fn write_async_with_token(&self, item: T, token: &CancellationToken) -> Result<()> {
         token.throw_if_cancellation_requested()?;
-        Race::new(self.write_async(item), None, token).await?.expect("no timeout")
+        let mut write = self.write_async(item);
+        let mut canceled = token.when_canceled();
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(result) = Pin::new(&mut write).poll(cx) {
+                return Poll::Ready(result);
+            }
+            if Pin::new(&mut canceled).poll(cx).is_ready() {
+                return Poll::Ready(write.shared.withdraw_write(&mut write.key));
+            }
+            Poll::Pending
+        })
+        .await
     }
 
     /// `WaitToWriteAsync()`: `Ok(true)` once there is space, `Ok(false)`
@@ -816,12 +884,26 @@ impl<T> futures_core::Stream for ReadAllAsync<T> {
         if this.done {
             return Poll::Ready(None);
         }
-        match this.reader.shared.poll_read(&mut this.key, cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Ok(item)) => Poll::Ready(Some(Ok(item))),
-            Poll::Ready(Err(error)) => {
+        // Like .NET's ReadAllAsync: wait-to-read (every waiter is woken) then
+        // try-read, so a stream that stops being polled never holds on to a
+        // wake-up another reader needs.
+        let shared = &this.reader.shared;
+        let mut after = shared.after_unlock();
+        let mut state = shared.lock();
+        if let Some(k) = this.key.take() {
+            state.read_waiters.remove(k);
+        }
+        if let Some(item) = shared.take_locked(&mut state, &mut after.wake) {
+            return Poll::Ready(Some(Ok(item)));
+        }
+        match &state.completion {
+            Completion::Completed(error) => {
                 this.done = true;
-                Poll::Ready(error.map(Err))
+                Poll::Ready(error.clone().map(Err))
+            }
+            Completion::Open => {
+                this.key = Some(state.read_waiters.push_back(cx.waker().clone()));
+                Poll::Pending
             }
         }
     }
@@ -835,7 +917,9 @@ impl<T> futures_core::FusedStream for ReadAllAsync<T> {
 
 impl<T> Drop for ReadAllAsync<T> {
     fn drop(&mut self) {
-        self.reader.shared.cancel_read(self.key.take());
+        if let Some(key) = self.key.take() {
+            self.reader.shared.lock().read_waiters.remove(key);
+        }
     }
 }
 

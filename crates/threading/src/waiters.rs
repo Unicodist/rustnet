@@ -127,6 +127,12 @@ impl<T> WaiterList<T> {
         (self.head != NIL).then(|| self.unlink(self.head))
     }
 
+    /// Removes and returns the oldest entry if `take` accepts it.
+    pub(crate) fn pop_front_if(&mut self, take: impl FnOnce(&T) -> bool) -> Option<T> {
+        let head = self.slots.get(self.head as usize)?.value.as_ref()?;
+        if take(head) { self.pop_front() } else { None }
+    }
+
     /// Removes and returns the newest entry together with the key it had.
     pub(crate) fn pop_back_with_key(&mut self) -> Option<(Key, T)> {
         if self.tail == NIL {

@@ -292,13 +292,100 @@ fn dropping_all_writers_completes_the_channel() {
 }
 
 #[test]
-fn dropping_all_readers_stops_writers() {
+fn dropping_all_readers_stops_writers_but_complete_still_works() {
     let (reader, writer) = Channel::create_bounded(1).unwrap().into_parts();
+    let completion = reader.completion();
     writer.try_write(1).unwrap();
     let mut blocked = writer.write_async(2);
     assert!(poll(&mut blocked).is_pending());
     drop(reader);
-    assert!(matches!(poll(&mut blocked), Poll::Ready(Err(_))));
+    match poll(&mut blocked) {
+        Poll::Ready(Err(e)) => assert_eq!(e.kind(), &ExceptionKind::ChannelClosedException),
+        other => panic!("{other:?}"),
+    }
+    drop(blocked);
+    assert_eq!(writer.try_write(3), Err(3));
+    let mut wait = writer.wait_to_write_async();
+    assert!(matches!(poll(&mut wait), Poll::Ready(Ok(false))));
+    drop(wait);
+    // The producer's usual `complete()?` does not fail because the consumer left.
+    writer.complete().unwrap();
+    // Queued items were discarded, so Completion can finish.
+    assert!(completion.wait_async(Duration::from_secs(5)).result().is_ok());
+}
+
+#[test]
+fn blocked_writer_cannot_slip_in_after_completion() {
+    let ch = Channel::create_bounded(1).unwrap();
+    ch.writer.try_write(1).unwrap();
+    let mut w = ch.writer.write_async(2);
+    assert!(poll(&mut w).is_pending());
+    ch.writer.complete().unwrap();
+    // The reader drains before the writer polls again.
+    assert_eq!(ch.reader.try_read(), Some(1));
+    assert_eq!(ch.reader.try_read(), None);
+    assert!(matches!(poll(&mut w), Poll::Ready(Err(_))));
+    assert!(ch.reader.completion().is_completed_successfully());
+}
+
+#[test]
+fn rejected_items_are_dropped_outside_the_lock() {
+    // An item whose Drop uses the channel would deadlock if dropped under its lock.
+    struct Job(ChannelReader<Job>);
+    impl Drop for Job {
+        fn drop(&mut self) {
+            let _ = self.0.count();
+        }
+    }
+    let ch = Channel::create_bounded(1).unwrap();
+    ch.writer.try_write(Job(ch.reader.clone())).ok().unwrap();
+    let mut w = ch.writer.write_async(Job(ch.reader.clone()));
+    assert!(poll(&mut w).is_pending());
+    ch.writer.complete().unwrap();
+    assert!(matches!(poll(&mut w), Poll::Ready(Err(_))));
+    drop(w);
+    let mut late = ch.writer.write_async(Job(ch.reader.clone()));
+    assert!(matches!(poll(&mut late), Poll::Ready(Err(_))));
+    drop(late);
+    drop(ch.reader.try_read());
+}
+
+#[test]
+fn an_idle_read_all_stream_does_not_swallow_wakeups() {
+    let ch = Channel::create_unbounded();
+    let mut stream = ch.reader.read_all_async();
+    assert!(Pin::new(&mut stream).poll_next(&mut cx()).is_pending());
+    // The stream's owner is now busy elsewhere; another reader waits.
+    let mut r = ch.reader.read_async();
+    assert!(poll(&mut r).is_pending());
+    let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct Flag(Arc<std::sync::atomic::AtomicBool>);
+    impl std::task::Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let waker = Waker::from(Arc::new(Flag(woken.clone())));
+    assert!(Pin::new(&mut r).poll(&mut Context::from_waker(&waker)).is_pending());
+    ch.writer.try_write(7).unwrap();
+    assert!(woken.load(std::sync::atomic::Ordering::SeqCst), "the waiting reader was woken");
+    assert!(matches!(poll(&mut r), Poll::Ready(Ok(7))));
+}
+
+#[test]
+fn canceled_write_with_token_is_withdrawn() {
+    let ch = Channel::create_bounded(1).unwrap();
+    ch.writer.try_write(1).unwrap();
+    let cts = CancellationTokenSource::new();
+    let writer = ch.writer.clone();
+    let token = cts.token();
+    let t = Task::run(async move { writer.write_async_with_token(2, &token).await });
+    std::thread::sleep(Duration::from_millis(20));
+    cts.cancel();
+    let e = t.result().unwrap_err();
+    assert_eq!(e.kind(), &ExceptionKind::OperationCanceledException);
+    assert_eq!(ch.reader.try_read(), Some(1));
+    assert_eq!(ch.reader.try_read(), None, "the canceled item was not written");
 }
 
 #[test]
