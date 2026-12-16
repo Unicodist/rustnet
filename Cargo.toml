@@ -9,6 +9,7 @@ members = [
     "crates/extensions/dependency-injection-macros",
     "crates/extensions/logging-abstractions",
     "crates/extensions/logging-macros",
+    "crates/extensions/logging",
     "crates/extensions/primitives",
     "crates/extensions/options",
     "crates/rustnet",
@@ -33,3 +34,4 @@ rustnet-extensions-logging-abstractions = { path = "crates/extensions/logging-ab
 rustnet-extensions-logging-macros = { path = "crates/extensions/logging-macros", version = "0.1.0" }
 rustnet-extensions-primitives = { path = "crates/extensions/primitives", version = "0.1.0" }
 rustnet-extensions-options = { path = "crates/extensions/options", version = "0.1.0" }
+rustnet-extensions-logging = { path = "crates/extensions/logging", version = "0.1.0" }
