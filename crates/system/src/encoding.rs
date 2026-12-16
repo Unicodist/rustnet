@@ -395,12 +395,22 @@ fn encode_single_byte(s: &str, max: u32, out: &mut Vec<u8>) {
 /// decoder.get_chars(&[0xAC, b'!'], &mut text, true);
 /// assert_eq!(text, "€!");
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Eq)]
 pub struct Decoder {
     kind: Kind,
     pending: [u8; 4],
     pending_len: usize,
     high_surrogate: Option<u16>,
+}
+
+impl PartialEq for Decoder {
+    /// Two decoders are equal when they use the same encoding and carry the
+    /// same incomplete input.
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.pending[..self.pending_len] == other.pending[..other.pending_len]
+            && self.high_surrogate == other.high_surrogate
+    }
 }
 
 impl Decoder {

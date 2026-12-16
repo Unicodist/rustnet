@@ -221,7 +221,15 @@ impl Path {
             path.push_str("tmp");
             path.extend(bytes.iter().map(|b| char::from(ALPHABET[usize::from(*b) % ALPHABET.len()])));
             path.push_str(".tmp");
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            let mut open = std::fs::OpenOptions::new();
+            open.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                // Readable by the owner only, like mkstemp.
+                open.mode(0o600);
+            }
+            match open.open(&path) {
                 Ok(_) => return Ok(path),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(error::map(e, &path, error::Target::File)),

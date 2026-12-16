@@ -262,7 +262,8 @@ pub(crate) fn open_file(path: &str, options: &FileStreamOptions) -> Result<Opene
             open.create_new(true);
         }
         FileMode::Create => {
-            open.create(true).truncate(true);
+            open.create(true);
+            platform::truncate_on_open(&mut open);
         }
         FileMode::Open => {}
         FileMode::OpenOrCreate | FileMode::Append => {
@@ -273,7 +274,7 @@ pub(crate) fn open_file(path: &str, options: &FileStreamOptions) -> Result<Opene
             }
         }
         FileMode::Truncate => {
-            open.truncate(true);
+            platform::truncate_on_open(&mut open);
         }
     }
     platform::configure(&mut open, options);
@@ -283,6 +284,10 @@ pub(crate) fn open_file(path: &str, options: &FileStreamOptions) -> Result<Opene
         return Err(error::access_denied(&full_path));
     }
     platform::after_open(&file, options, &full_path)?;
+    if matches!(options.mode, FileMode::Create | FileMode::Truncate) && platform::TRUNCATE_AFTER_LOCK {
+        // Truncate only once the lock is held, so a locked file is never emptied.
+        file.set_len(0).map_err(|e| error::map(e, &full_path, Target::File))?;
+    }
     let mut file = file;
     let (seekable, mut position) = match file.stream_position() {
         Ok(pos) => (meta.is_file() || pos > 0, pos),
@@ -585,6 +590,11 @@ mod platform {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
 
+    pub(super) const TRUNCATE_AFTER_LOCK: bool = true;
+
+    /// The lock is taken after open(2), so truncation waits until then.
+    pub(super) fn truncate_on_open(_open: &mut OpenOptions) {}
+
     pub(super) fn create_read_only(_open: &mut OpenOptions) {
         // std refuses `create` without write access; `configure` adds
         // O_CREAT itself, as .NET opens with O_RDONLY | O_CREAT.
@@ -665,6 +675,13 @@ mod platform {
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
 
+    /// Windows checks sharing before truncating, so it is safe at open time.
+    pub(super) const TRUNCATE_AFTER_LOCK: bool = false;
+
+    pub(super) fn truncate_on_open(open: &mut OpenOptions) {
+        open.truncate(true);
+    }
+
     pub(super) fn create_read_only(open: &mut OpenOptions) {
         // std only allows `create` with write access; request read access
         // explicitly so the handle is still read-only, as in .NET.
@@ -734,6 +751,12 @@ mod platform {
 #[cfg(not(any(unix, windows)))]
 mod platform {
     use super::*;
+
+    pub(super) const TRUNCATE_AFTER_LOCK: bool = false;
+
+    pub(super) fn truncate_on_open(open: &mut OpenOptions) {
+        open.truncate(true);
+    }
 
     pub(super) fn create_read_only(open: &mut OpenOptions) {
         open.write(true).create(true);

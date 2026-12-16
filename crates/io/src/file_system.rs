@@ -252,6 +252,53 @@ fn is_group_member(gid: u32) -> bool {
     n > 0 && groups[..n as usize].contains(&gid)
 }
 
+/// Whether `a` and `b` name the same file system object (not following a
+/// final symbolic link), e.g. two spellings that differ only in case on a
+/// case-insensitive volume.
+pub(crate) fn same_file(a: &str, b: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        match (file_id(a), file_id(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+#[cfg(windows)]
+fn file_id(path: &str) -> Option<(u32, u32, u32)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    // No access rights needed; open reparse points and directories themselves.
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(0x7)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(path)
+        .ok()?;
+    // SAFETY: a zeroed plain-data struct, filled by the call.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: valid handle and out pointer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+        return None;
+    }
+    Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+}
+
 /// `File.SetAttributes` / `FileSystemInfo.Attributes = value`.
 pub(crate) fn set_attributes(path: &str, attributes: FileAttributes) -> Result<()> {
     let meta = fs::metadata(path).map_err(|e| error::map(e, path, Target::File))?;
@@ -320,14 +367,72 @@ pub(crate) fn set_time(path: &str, kind: TimeKind, value: DateTime, target: Targ
         TimeKind::LastWrite => "lastWriteTimeUtc",
     };
     let time = to_system_time(value, param)?;
-    let file = open_for_times(path).map_err(|e| error::map(e, path, target))?;
+    set_time_os(path, kind, time).map_err(|e| error::map(e, path, target))
+}
+
+/// Unix: `utimensat` on the path, which needs no read access and never
+/// blocks (opening a FIFO would), as .NET does.
+#[cfg(unix)]
+fn set_time_os(path: &str, kind: TimeKind, time: SystemTime) -> std::io::Result<()> {
+    let c_path = std::ffi::CString::new(path).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let ts = to_timespec(time);
+    #[cfg(target_vendor = "apple")]
+    if let TimeKind::Creation = kind {
+        // SAFETY: a zeroed plain-data struct.
+        let mut attrs: libc::attrlist = unsafe { std::mem::zeroed() };
+        attrs.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+        attrs.commonattr = libc::ATTR_CMN_CRTIME;
+        let mut buf = ts;
+        // SAFETY: valid path, attribute list and buffer of the declared size.
+        let rc = unsafe {
+            libc::setattrlist(
+                c_path.as_ptr(),
+                (&mut attrs as *mut libc::attrlist).cast(),
+                (&mut buf as *mut libc::timespec).cast(),
+                std::mem::size_of::<libc::timespec>(),
+                0,
+            )
+        };
+        return if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    }
+    let omit = libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT };
+    // Platforms without a settable birth time: like .NET, set the last write
+    // time, which they report as the creation time when it is the oldest.
+    let times = match kind {
+        TimeKind::LastAccess => [ts, omit],
+        TimeKind::LastWrite | TimeKind::Creation => [omit, ts],
+    };
+    // SAFETY: valid path and a two-element timespec array.
+    if unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(unix)]
+fn to_timespec(time: SystemTime) -> libc::timespec {
+    let (secs, nanos) = match time.duration_since(UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() as i64, i64::from(d.subsec_nanos())),
+        Err(e) => {
+            let d = e.duration();
+            let (s, n) = (-(d.as_secs() as i64), i64::from(d.subsec_nanos()));
+            if n == 0 { (s, 0) } else { (s - 1, 1_000_000_000 - n) }
+        }
+    };
+    libc::timespec { tv_sec: secs as libc::time_t, tv_nsec: nanos as _ }
+}
+
+#[cfg(not(unix))]
+fn set_time_os(path: &str, kind: TimeKind, time: SystemTime) -> std::io::Result<()> {
+    let file = open_for_times(path)?;
     let mut times = fs::FileTimes::new();
     match kind {
         TimeKind::LastAccess => times = times.set_accessed(time),
         TimeKind::LastWrite => times = times.set_modified(time),
         TimeKind::Creation => times = set_created(times, time),
     }
-    file.set_times(times).map_err(|e| error::map(e, path, target))
+    file.set_times(times)
 }
 
 #[cfg(windows)]
@@ -336,16 +441,7 @@ fn set_created(times: fs::FileTimes, time: SystemTime) -> fs::FileTimes {
     times.set_created(time)
 }
 
-#[cfg(target_os = "macos")]
-fn set_created(times: fs::FileTimes, time: SystemTime) -> fs::FileTimes {
-    use std::os::macos::fs::FileTimesExt;
-    times.set_created(time)
-}
-
-/// Platforms without a settable birth time: like .NET, update the last
-/// write time, which is what they report as the creation time when it is
-/// the oldest timestamp.
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(unix, windows)))]
 fn set_created(times: fs::FileTimes, time: SystemTime) -> fs::FileTimes {
     times.set_modified(time)
 }
@@ -357,7 +453,7 @@ fn open_for_times(path: &str) -> std::io::Result<fs::File> {
     fs::OpenOptions::new().access_mode(0x100).custom_flags(0x0200_0000).share_mode(0x7).open(path)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(unix, windows)))]
 fn open_for_times(path: &str) -> std::io::Result<fs::File> {
     fs::File::open(path)
 }

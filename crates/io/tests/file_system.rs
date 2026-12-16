@@ -444,3 +444,54 @@ fn buffered_stream_over_memory() -> Result<()> {
     assert_eq!(sink, b"copy me");
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn locked_file_is_not_truncated_by_create() -> Result<()> {
+    let sb = Sandbox::new();
+    let p = sb.path("precious.txt");
+    File::write_all_text(&p, "precious")?;
+    let held = File::open(&p, FileMode::Open)?; // exclusive
+    let e = File::open_with_share(&p, FileMode::Create, FileAccess::Write, FileShare::READ).unwrap_err();
+    assert!(e.message().contains("being used by another process"));
+    drop(held);
+    assert_eq!(File::read_all_text(&p)?, "precious");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn root_subdirectory_and_private_temp_files() -> Result<()> {
+    let tmp = DirectoryInfo::new("/")?.create_subdirectory("tmp")?;
+    assert_eq!(tmp.full_name(), "/tmp");
+    let temp = Path::get_temp_file_name()?;
+    assert_eq!(File::get_unix_file_mode(&temp)?.bits() & 0o777, 0o600);
+    File::delete(&temp)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn timestamps_need_no_read_access() -> Result<()> {
+    let sb = Sandbox::new();
+    let p = sb.path("write-only");
+    File::write_all_text(&p, "x")?;
+    File::set_unix_file_mode(&p, UnixFileMode::USER_WRITE)?;
+    let stamp = DateTime::new(2001, 2, 3)?.specify_kind(rustnet_system::DateTimeKind::Utc);
+    File::set_last_write_time_utc(&p, stamp)?;
+    assert_eq!(File::get_last_write_time_utc(&p)?, stamp);
+    File::set_creation_time_utc(&p, stamp)?;
+    Ok(())
+}
+
+#[test]
+fn borrowed_streams_stay_open() -> Result<()> {
+    let mut ms = MemoryStream::new();
+    {
+        let mut bs = BufferedStream::new(&mut ms)?;
+        bs.write_all(b"abc")?;
+    }
+    assert!(ms.can_read());
+    assert_eq!(ms.to_array(), b"abc");
+    Ok(())
+}

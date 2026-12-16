@@ -251,9 +251,9 @@ impl Directory {
             return Err(error::directory_not_found(&source));
         }
         if fs::symlink_metadata(dest_cmp).is_ok() {
-            // Renaming only the case of a name is allowed on case-insensitive systems.
-            let case_only = crate::path::IGNORE_CASE && source_cmp.to_lowercase() == dest_cmp.to_lowercase();
-            if !case_only {
+            // Renaming only the case of a name is allowed where `dest` is the
+            // source itself (a case-insensitive volume).
+            if !file_system::same_file(source_cmp, dest_cmp) {
                 return Err(Exception::io(format!(
                     "Cannot create '{dest}' because a file or directory with the same name already exists."
                 )));

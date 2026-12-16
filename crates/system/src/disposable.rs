@@ -23,9 +23,9 @@ impl<T: IDisposable + ?Sized> IDisposable for Box<T> {
 }
 
 impl<T: IDisposable + ?Sized> IDisposable for &mut T {
-    fn dispose(&mut self) {
-        (**self).dispose();
-    }
+    /// Does nothing: a borrow does not own the resource, so disposing it
+    /// leaves the value open for its owner (.NET's `leaveOpen: true`).
+    fn dispose(&mut self) {}
 }
 
 /// A scope guard that disposes its value on drop: the `using` statement.

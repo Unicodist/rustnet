@@ -247,7 +247,7 @@ impl<W: Write> TextWriter for StreamWriter<W> {
             return Err(error::writer_closed());
         }
         if self.encoding.code_page() == Encoding::DEFAULT.code_page() {
-            if self.buf.len() + value.len() > self.capacity {
+            if self.preamble_pending || self.buf.len() + value.len() > self.capacity {
                 self.flush_buffer(false)?;
             }
             if value.len() >= self.capacity {
@@ -403,6 +403,15 @@ mod tests {
         let mut w = StreamWriter::with_encoding(MemoryStream::new(), Encoding::UTF8);
         w.flush().unwrap();
         assert_eq!(w.into_inner().unwrap().to_array(), [0xEF, 0xBB, 0xBF]);
+    }
+
+    #[test]
+    fn preamble_precedes_a_large_first_write() {
+        let mut w = StreamWriter::with_options(MemoryStream::new(), Encoding::UTF8, 128);
+        w.write_str(&"x".repeat(128)).unwrap();
+        let bytes = w.into_inner().unwrap().to_array();
+        assert_eq!(&bytes[..3], [0xEF, 0xBB, 0xBF]);
+        assert_eq!(bytes.len(), 131);
     }
 
     #[test]

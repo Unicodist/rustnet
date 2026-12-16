@@ -29,6 +29,9 @@ pub struct BinaryReader<R: Read> {
     inner: R,
     encoding: Encoding,
     disposed: bool,
+    /// Bytes read ahead while decoding a character but not part of it, to
+    /// be returned by the next read (last byte first).
+    pushback: Vec<u8>,
 }
 
 macro_rules! read_primitive {
@@ -52,7 +55,7 @@ impl<R: Read> BinaryReader<R> {
 
     /// `new BinaryReader(stream, encoding)`
     pub fn with_encoding(stream: R, encoding: Encoding) -> BinaryReader<R> {
-        BinaryReader { inner: stream, encoding, disposed: false }
+        BinaryReader { inner: stream, encoding, disposed: false, pushback: Vec::new() }
     }
 
     /// `BaseStream`
@@ -65,9 +68,40 @@ impl<R: Read> BinaryReader<R> {
         &mut self.inner
     }
 
-    /// The underlying stream.
+    /// The underlying stream. Bytes read ahead to decode a character (only
+    /// after invalid input) are lost.
     pub fn into_inner(self) -> R {
         self.inner
+    }
+
+    /// Reads from the pushed-back bytes first, then from the stream.
+    fn read_raw(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if !self.pushback.is_empty() {
+            let mut n = 0;
+            while n < buf.len() {
+                match self.pushback.pop() {
+                    Some(b) => {
+                        buf[n] = b;
+                        n += 1;
+                    }
+                    None => break,
+                }
+            }
+            return Ok(n);
+        }
+        loop {
+            match self.inner.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
+        }
+    }
+
+    fn push_back(&mut self, bytes: &[u8]) {
+        self.pushback.extend(bytes.iter().rev());
     }
 
     fn ensure_open(&self) -> Result<()> {
@@ -77,11 +111,14 @@ impl<R: Read> BinaryReader<R> {
     /// Fills `buf` or throws `EndOfStreamException`.
     fn fill(&mut self, buf: &mut [u8]) -> Result<()> {
         self.ensure_open()?;
-        match self.inner.read_exact(buf) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(Exception::end_of_stream()),
-            Err(e) => Err(e.into()),
+        let mut n = 0;
+        while n < buf.len() {
+            match self.read_raw(&mut buf[n..])? {
+                0 => return Err(Exception::end_of_stream()),
+                k => n += k,
+            }
         }
+        Ok(())
     }
 
     /// `ReadBoolean()`
@@ -121,7 +158,13 @@ impl<R: Read> BinaryReader<R> {
     pub fn read_bytes(&mut self, count: usize) -> Result<Vec<u8>> {
         self.ensure_open()?;
         let mut out = Vec::new();
-        (&mut self.inner).take(count as u64).read_to_end(&mut out)?;
+        while out.len() < count {
+            match self.pushback.pop() {
+                Some(b) => out.push(b),
+                None => break,
+            }
+        }
+        (&mut self.inner).take((count - out.len()) as u64).read_to_end(&mut out)?;
         Ok(out)
     }
 
@@ -129,13 +172,7 @@ impl<R: Read> BinaryReader<R> {
     /// `buffer.len()` bytes and returns how many were read.
     pub fn read_into(&mut self, buffer: &mut [u8]) -> Result<usize> {
         self.ensure_open()?;
-        loop {
-            match self.inner.read(buffer) {
-                Ok(n) => return Ok(n),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        Ok(self.read_raw(buffer)?)
     }
 
     /// `ReadChar()`: one character in the reader's encoding.
@@ -156,25 +193,46 @@ impl<R: Read> BinaryReader<R> {
     }
 
     fn read_one_char(&mut self) -> Result<Option<char>> {
+        Ok(self.decode_one_char()?.map(|(c, _)| c))
+    }
+
+    /// Decodes one character, returning it with the bytes it used. Bytes
+    /// read ahead that belong to the next character are pushed back.
+    fn decode_one_char(&mut self) -> Result<Option<(char, Vec<u8>)>> {
         self.ensure_open()?;
         let mut decoder = self.encoding.get_decoder();
         let mut text = String::new();
+        let mut consumed = Vec::with_capacity(4);
         let mut byte = [0u8; 1];
-        // Feed bytes until the decoder produces a character.
-        for _ in 0..4 {
-            if self.inner.read(&mut byte)? == 0 {
-                if decoder.has_state() {
-                    return Err(Exception::end_of_stream());
+        loop {
+            if self.read_raw(&mut byte)? == 0 {
+                if consumed.is_empty() {
+                    return Ok(None);
                 }
-                return Ok(None);
+                return Err(Exception::end_of_stream());
             }
+            consumed.push(byte[0]);
             decoder.get_chars(&byte, &mut text, false);
-            if let Some(c) = text.chars().next() {
-                return Ok(Some(c));
+            let Some(first) = text.chars().next() else { continue };
+            let rest = &text[first.len_utf8()..];
+            if !rest.is_empty() || decoder.has_state() {
+                // The last bytes started the next character (after invalid
+                // input): find them and give them back.
+                for k in 1..consumed.len() {
+                    let tail = &consumed[consumed.len() - k..];
+                    let mut probe = self.encoding.get_decoder();
+                    let mut probe_text = String::new();
+                    probe.get_chars(tail, &mut probe_text, false);
+                    if probe_text == rest && probe == decoder {
+                        let split = consumed.len() - k;
+                        let tail = consumed.split_off(split);
+                        self.push_back(&tail);
+                        break;
+                    }
+                }
             }
+            return Ok(Some((first, consumed)));
         }
-        decoder.get_chars(&[], &mut text, true);
-        Ok(text.chars().next())
     }
 
     /// `ReadString()`: a string prefixed with its byte length as a 7-bit
@@ -222,14 +280,18 @@ impl<R: Read> BinaryReader<R> {
     }
 }
 
-impl<R: Read + Seek> BinaryReader<R> {
+impl<R: Read> BinaryReader<R> {
     /// `PeekChar()`: the next character without consuming it, or `None` at
-    /// the end. Needs a seekable stream, as in .NET.
+    /// the end. Unlike .NET it also works on streams that cannot seek: the
+    /// bytes read are kept for the next read.
     pub fn peek_char(&mut self) -> Result<Option<char>> {
-        let start = self.inner.stream_position()?;
-        let c = self.read_one_char();
-        self.inner.seek(SeekFrom::Start(start))?;
-        c
+        match self.decode_one_char()? {
+            Some((c, bytes)) => {
+                self.push_back(&bytes);
+                Ok(Some(c))
+            }
+            None => Ok(None),
+        }
     }
 }
 
@@ -489,6 +551,22 @@ mod tests {
     fn rejects_overlong_7bit() {
         let mut r = BinaryReader::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0x1F][..]);
         assert_eq!(r.read_7bit_encoded_int().unwrap_err().kind(), &rustnet_system::ExceptionKind::FormatException);
+    }
+
+    #[test]
+    fn invalid_bytes_do_not_swallow_the_next_char() {
+        let mut r = BinaryReader::new(&[0xF0, b'a', b'b'][..]);
+        assert_eq!(r.read_char().unwrap(), '\u{FFFD}');
+        assert_eq!(r.peek_char().unwrap(), Some('a'));
+        assert_eq!(r.read_char().unwrap(), 'a');
+        assert_eq!(r.read_byte().unwrap(), b'b');
+        // A lone high surrogate followed by another character in UTF-16.
+        let bytes = [0x00, 0xD8, b'x', 0x00];
+        let mut r = BinaryReader::with_encoding(&bytes[..], Encoding::UNICODE);
+        assert_eq!(r.read_char().unwrap(), '\u{FFFD}');
+        assert_eq!(r.read_char().unwrap(), 'x');
+        let mut r = BinaryReader::with_encoding(&[0x00, 0xD8, 0x00, 0xD8, b'y', 0][..], Encoding::UNICODE);
+        assert_eq!(r.read_chars(3).unwrap(), "\u{FFFD}\u{FFFD}y");
     }
 
     #[test]

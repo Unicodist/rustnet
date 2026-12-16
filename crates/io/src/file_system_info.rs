@@ -410,9 +410,10 @@ impl DirectoryInfo {
         error::validate_path(path, "path")?;
         let combined = Path::get_full_path(&Path::combine(&self.info.full, path))?;
         let base = Path::trim_ending_directory_separator(&self.info.full);
+        // A root ("/", "C:\\") keeps its separator, so the child starts right after it.
+        let base_has_sep = Path::ends_in_directory_separator(base);
         let inside = combined.len() > base.len()
-            && combined.as_bytes()[base.len()].is_ascii()
-            && crate::path::is_sep::<{ cfg!(windows) }>(combined.as_bytes()[base.len()])
+            && (base_has_sep || crate::path::is_sep::<{ cfg!(windows) }>(combined.as_bytes()[base.len()]))
             && if crate::path::IGNORE_CASE {
                 combined[..base.len()].to_lowercase() == base.to_lowercase()
             } else {

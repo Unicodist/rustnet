@@ -490,6 +490,14 @@ fn same_path(a: &str, b: &str) -> bool {
 }
 
 fn move_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
+    // Changing only the case of a name on a case-insensitive volume: `dest`
+    // is the source itself, so just rename.
+    if file_system::same_file(source, dest) {
+        if source == dest {
+            return Ok(());
+        }
+        return fs::rename(source, dest).map_err(|e| error::map(e, dest, Target::File));
+    }
     if !overwrite {
         if fs::symlink_metadata(dest).is_ok() {
             return Err(error::already_exists(dest));
