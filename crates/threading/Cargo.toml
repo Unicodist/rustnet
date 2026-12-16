@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 rustnet-system.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 atomic-waker.workspace = true
 pin-project-lite.workspace = true
 

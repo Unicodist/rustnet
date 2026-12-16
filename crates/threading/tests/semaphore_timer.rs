@@ -296,3 +296,24 @@ fn timer_callbacks_never_overlap_across_change() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(overlaps.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn stopping_a_timer_while_a_callback_runs_cancels_the_queued_one() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let mut timer = Timer::new(
+        move || {
+            c.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(ms(30));
+        },
+        TimeSpan::ZERO,
+        TimeSpan::ZERO,
+    )
+    .unwrap();
+    std::thread::sleep(ms(5)); // first callback running
+    timer.change(TimeSpan::ZERO, TimeSpan::ZERO).unwrap(); // queued behind it
+    timer.change(Timeout::INFINITE_TIME_SPAN, TimeSpan::ZERO).unwrap(); // ...then stopped
+    std::thread::sleep(ms(60));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    timer.dispose();
+}

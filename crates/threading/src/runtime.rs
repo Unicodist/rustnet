@@ -86,13 +86,12 @@ thread_local! {
 /// before blocking still runs. Tokio's cooperative budget is lifted while
 /// blocking, so a caller that used up its budget cannot spin forever.
 pub(crate) fn block_on_timeout<F: Future + Unpin>(future: &mut F, timeout: Option<Duration>) -> Option<F::Output> {
-    let on_multi_thread_runtime =
-        Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-    if on_multi_thread_runtime {
-        tokio::task::block_in_place(|| park_until(future, timeout))
-    } else {
-        park_until(future, timeout)
-    }
+    // Only a task running on a multi-threaded runtime's worker owns a queue
+    // that others cannot reach. `try_id` rules out `block_on` threads, where
+    // the entered handle may belong to a different runtime than the caller's.
+    let on_worker = tokio::task::try_id().is_some()
+        && Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if on_worker { tokio::task::block_in_place(|| park_until(future, timeout)) } else { park_until(future, timeout) }
 }
 
 fn park_until<F: Future + Unpin>(future: &mut F, timeout: Option<Duration>) -> Option<F::Output> {

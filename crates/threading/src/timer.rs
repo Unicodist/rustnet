@@ -7,6 +7,7 @@ use crate::timeout::to_timeout;
 use rustnet_system::{DisposeAsyncFuture, Exception, IAsyncDisposable, IDisposable, Result, TimeSpan};
 use std::fmt;
 use std::future::pending;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -55,7 +56,9 @@ struct TimerState {
 pub struct Timer {
     /// Called with `running` held, so callbacks never overlap, even across `change`.
     callback: Callback,
-    running: Arc<Mutex<()>>,
+    running: Arc<tokio::sync::Mutex<()>>,
+    /// Bumped by every `change` and by disposal; a schedule only fires while current.
+    generation: Arc<AtomicU64>,
     state: Mutex<TimerState>,
 }
 
@@ -76,6 +79,7 @@ impl Timer {
         let timer = Self {
             callback: Arc::new(callback),
             running: Arc::default(),
+            generation: Arc::default(),
             state: Mutex::new(TimerState { task: None, disposed: false }),
         };
         timer.change(due_time, period)?;
@@ -98,20 +102,34 @@ impl Timer {
         if let Some(old) = state.task.take() {
             old.abort();
         }
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(due) = due {
-            let (callback, running) = (self.callback.clone(), self.running.clone());
+            let (callback, running, current) = (self.callback.clone(), self.running.clone(), self.generation.clone());
+            // Waits (abortably) for a running callback, then fires unless the
+            // schedule was replaced or the timer disposed meanwhile.
             let fire = move || {
-                let _running = running.lock().unwrap_or_else(|e| e.into_inner());
-                callback();
+                let (callback, running, current) = (callback.clone(), running.clone(), current.clone());
+                async move {
+                    let _running = running.lock().await;
+                    if current.load(Ordering::Acquire) != generation {
+                        return false;
+                    }
+                    callback();
+                    true
+                }
             };
             state.task = Some(runtime::spawn(async move {
                 tokio::time::sleep(due).await;
-                fire();
+                if !fire().await {
+                    return;
+                }
                 if let Some(period) = period {
                     let mut ticks = interval(period, MissedTickBehavior::Delay);
                     loop {
                         ticks.tick().await;
-                        fire();
+                        if !fire().await {
+                            return;
+                        }
                     }
                 }
             }));
@@ -122,6 +140,7 @@ impl Timer {
     fn stop(&self) -> Option<JoinHandle<()>> {
         let mut state = self.state();
         state.disposed = true;
+        self.generation.fetch_add(1, Ordering::AcqRel);
         let task = state.task.take();
         if let Some(task) = &task {
             task.abort();
