@@ -172,6 +172,12 @@ impl ZoneRules {
         self.base_offset
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn history(&self) -> &[Period] {
+        &self.history
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn rules(&self) -> &[RecurringRule] {
         &self.rules
     }

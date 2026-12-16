@@ -162,16 +162,8 @@ fn custom_zone_rules_round_trip() {
     assert_eq!(rules[0].daylight_delta(), hours(1));
     assert_eq!(rules[0].daylight_transition_start().month(), 3);
     assert!(zone.has_same_rules(&custom_cet()));
-    let disabled = TimeZoneInfo::create_custom_time_zone_with_rules(
-        "No DST",
-        hours(1),
-        "d",
-        "s",
-        "dl",
-        &rules,
-        true,
-    )
-    .unwrap();
+    let disabled =
+        TimeZoneInfo::create_custom_time_zone_with_rules("No DST", hours(1), "d", "s", "dl", &rules, true).unwrap();
     assert!(!disabled.supports_daylight_saving_time());
     assert_eq!(disabled.daylight_name(), "s");
     assert_eq!(disabled.get_utc_offset(dt(2026, 7, 1, 0, 0)), hours(1));
@@ -255,14 +247,8 @@ mod iana {
         assert!(!ny.is_invalid_time(dt(2026, 3, 8, 3, 0)));
         assert!(ny.is_ambiguous_time(dt(2026, 11, 1, 1, 30)));
         assert_eq!(ny.get_ambiguous_time_offsets(dt(2026, 11, 1, 1, 30)).unwrap(), vec![hours(-5), hours(-4)]);
-        assert_eq!(
-            TimeZoneInfo::convert_time_from_utc(utc(2026, 3, 8, 6, 59), &ny).unwrap(),
-            dt(2026, 3, 8, 1, 59)
-        );
-        assert_eq!(
-            TimeZoneInfo::convert_time_from_utc(utc(2026, 3, 8, 7, 0), &ny).unwrap(),
-            dt(2026, 3, 8, 3, 0)
-        );
+        assert_eq!(TimeZoneInfo::convert_time_from_utc(utc(2026, 3, 8, 6, 59), &ny).unwrap(), dt(2026, 3, 8, 1, 59));
+        assert_eq!(TimeZoneInfo::convert_time_from_utc(utc(2026, 3, 8, 7, 0), &ny).unwrap(), dt(2026, 3, 8, 3, 0));
         assert_eq!(
             TimeZoneInfo::convert_time_to_utc_from(dt(2026, 11, 1, 1, 30), &ny).unwrap(),
             utc(2026, 11, 1, 6, 30)
@@ -340,5 +326,34 @@ mod windows_registry {
         assert!(zone.is_invalid_time(dt(2026, 3, 8, 2, 30)));
         assert!(zone.is_ambiguous_time(dt(2026, 11, 1, 1, 30)));
         assert!(!TimeZoneInfo::get_system_time_zones().is_empty());
+    }
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
+#[test]
+fn iana_history_rules() {
+    let Some(ny) = TimeZoneInfo::try_find_system_time_zone_by_id("America/New_York") else { return };
+    let rules = ny.get_adjustment_rules();
+    // Recorded DST periods (e.g. 2006 summer) plus the recurring footer rule.
+    let summer_2006 = utc(2006, 7, 1, 0, 0);
+    let rule = rules.iter().find(|r| r.date_start() <= summer_2006 && summer_2006 <= r.date_end()).unwrap();
+    assert_eq!(rule.daylight_delta(), hours(1));
+    assert_eq!(rule.base_utc_offset_delta(), TimeSpan::ZERO);
+    let last = rules.last().unwrap();
+    assert_eq!(last.date_end(), DateTime::MAX_VALUE);
+    assert!(!last.daylight_transition_start().is_fixed_date_rule());
+    // A custom zone built from these rules matches the system zone.
+    let copy = TimeZoneInfo::create_custom_time_zone_with_rules(
+        "NY copy",
+        ny.base_utc_offset(),
+        "d",
+        "s",
+        "dl",
+        &rules,
+        false,
+    )
+    .unwrap();
+    for t in [utc(2006, 7, 1, 0, 0), utc(2006, 1, 1, 0, 0), utc(2030, 7, 1, 0, 0), utc(2030, 12, 1, 0, 0)] {
+        assert_eq!(copy.get_utc_offset(t), ny.get_utc_offset(t), "{t}");
     }
 }

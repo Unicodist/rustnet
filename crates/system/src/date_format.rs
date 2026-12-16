@@ -393,3 +393,81 @@ pub(crate) fn quoted(out: &mut String, chars: &[char], start: usize) -> Result<u
     }
     Err(Exception::format(format!("Cannot find a matching quote character for the character '{quote}'.")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fmt(dt: DateTime, pattern: &str, offset: Option<i64>) -> Result<String> {
+        let mut out = String::new();
+        format(&mut out, dt, pattern, offset).map(|()| out)
+    }
+
+    #[test]
+    fn standard_formats_expand_like_the_invariant_culture() {
+        let d = DateTime::new_hms_ms(2026, 12, 31, 23, 59, 58, 7).unwrap();
+        let cases = [
+            ("d", "12/31/2026"),
+            ("D", "Thursday, 31 December 2026"),
+            ("f", "Thursday, 31 December 2026 23:59"),
+            ("F", "Thursday, 31 December 2026 23:59:58"),
+            ("g", "12/31/2026 23:59"),
+            ("G", "12/31/2026 23:59:58"),
+            ("m", "December 31"),
+            ("t", "23:59"),
+            ("T", "23:59:58"),
+            ("y", "2026 December"),
+            ("o", "2026-12-31T23:59:58.0070000"),
+            ("r", "Thu, 31 Dec 2026 23:59:58 GMT"),
+        ];
+        for (format, expected) in cases {
+            assert_eq!(fmt(d, format, None).unwrap(), expected, "{format}");
+            // The fast paths agree with their custom patterns.
+            if let Some(pattern) = standard_pattern(format.chars().next().unwrap()) {
+                if !matches!(format, "o" | "O") {
+                    assert_eq!(fmt(d, pattern, None).unwrap(), expected, "{pattern}");
+                }
+            }
+        }
+        for single in ["a", "b", "c", "e", "h", "H", "K", "z", "Z", "x", "1", " "] {
+            assert!(fmt(d, single, None).is_err(), "{single}");
+        }
+    }
+
+    #[test]
+    fn custom_tokens() {
+        let d = DateTime::new_hms_ms(5, 1, 2, 0, 7, 3, 450).unwrap();
+        assert_eq!(fmt(d, "y yy yyy yyyy yyyyy", None).unwrap(), "5 05 005 0005 00005");
+        assert_eq!(fmt(d, "h hh hhh H HH HHH", None).unwrap(), "12 12 12 0 00 00");
+        assert_eq!(fmt(d, "t tt", None).unwrap(), "A AM");
+        assert_eq!(fmt(d, "f ff FFF FFFF fffffff", None).unwrap(), "4 45 45 45 4500000");
+        assert_eq!(fmt(d, "d dd ddd dddd", None).unwrap(), "2 02 Sun Sunday");
+        assert_eq!(fmt(d, "M MM MMM MMMM MMMMM", None).unwrap(), "1 01 Jan January January");
+        assert_eq!(fmt(d, "gg", None).unwrap(), "A.D.");
+        assert_eq!(fmt(d, "\"q\\\"uoted\" 'it''s'", None).unwrap(), "q\"uoted its");
+        assert_eq!(fmt(d, "\\d\\M", None).unwrap(), "dM");
+        assert_eq!(fmt(d, "HH.FFF", None).unwrap(), "00.45");
+        let whole = DateTime::new_hms(2026, 1, 1, 13, 0, 0).unwrap();
+        assert_eq!(fmt(whole, "HH:mm:ss.FFF", None).unwrap(), "13:00:00");
+        assert_eq!(fmt(whole, "h tt", None).unwrap(), "1 PM");
+        assert!(fmt(d, "'unterminated", None).is_err());
+        assert!(fmt(d, "\"x\\", None).is_err());
+        assert!(fmt(d, "%%", None).is_err());
+    }
+
+    #[test]
+    fn offsets() {
+        let d = DateTime::new_hms(2026, 6, 1, 8, 0, 0).unwrap();
+        let five_45 = 5 * TimeSpan::TICKS_PER_HOUR + 45 * TimeSpan::TICKS_PER_MINUTE;
+        assert_eq!(fmt(d, "z zz zzz K", Some(five_45)).unwrap(), "+5 +05 +05:45 +05:45");
+        assert_eq!(fmt(d, "z zz zzz K", Some(-five_45)).unwrap(), "-5 -05 -05:45 -05:45");
+        assert_eq!(fmt(d, "%K", None).unwrap(), "");
+        let utc = d.specify_kind(DateTimeKind::Utc);
+        assert_eq!(fmt(utc, "zzz|K", None).unwrap(), "+00:00|Z");
+        // Unspecified values use the local offset for 'z', as .NET does.
+        let local = TimeZoneInfo::local().get_utc_offset(d).ticks();
+        let mut expected = String::new();
+        push_offset(&mut expected, local);
+        assert_eq!(fmt(d, "zzz", None).unwrap(), expected);
+    }
+}

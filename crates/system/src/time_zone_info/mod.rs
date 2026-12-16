@@ -7,6 +7,7 @@
 //! `wasm32-unknown-unknown`) only UTC is available and the local zone is UTC.
 
 mod rules;
+#[cfg_attr(windows, allow(dead_code))]
 mod tzif;
 #[cfg(unix)]
 mod unix;
@@ -15,7 +16,7 @@ mod windows;
 
 use crate::date_time::MAX_TICKS;
 use crate::{DateTime, DateTimeKind, DateTimeOffset, DayOfWeek, Exception, Result, TimeSpan};
-use rules::{DateRule, DaylightRule, RecurringRule, RuleTime, ZoneRules, clamp};
+use rules::{DateRule, DaylightRule, Period, RecurringRule, RuleTime, ZoneRules, clamp};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -159,6 +160,9 @@ pub struct AdjustmentRule {
     daylight_transition_start: TransitionTime,
     daylight_transition_end: TransitionTime,
     base_utc_offset_delta: TimeSpan,
+    /// .NET's internal `NoDaylightTransitions`: the whole `[date_start,
+    /// date_end]` range (UTC) is one period, as for recorded TZif history.
+    no_daylight_transitions: bool,
 }
 
 impl AdjustmentRule {
@@ -251,7 +255,32 @@ impl AdjustmentRule {
             daylight_transition_start,
             daylight_transition_end,
             base_utc_offset_delta: TimeSpan::from_ticks(base_delta),
+            no_daylight_transitions: false,
         })
+    }
+
+    /// A rule for one recorded history period `[start, end]` (UTC ticks),
+    /// like the rules .NET builds from TZif data.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn for_period(start: i64, end: i64, daylight_delta: i64, base_utc_offset_delta: i64) -> AdjustmentRule {
+        let date = |ticks: i64| DateTime::from_raw(ticks.clamp(0, MAX_TICKS), DateTimeKind::Utc);
+        let marker = TransitionTime {
+            time_of_day: DateTime::MIN_VALUE,
+            month: 1,
+            week: 1,
+            day: 1,
+            day_of_week: DayOfWeek::Sunday,
+            is_fixed_date_rule: true,
+        };
+        AdjustmentRule {
+            date_start: if start <= 0 { DateTime::MIN_VALUE } else { date(start) },
+            date_end: if end >= MAX_TICKS { DateTime::MAX_VALUE } else { date(end) },
+            daylight_delta: TimeSpan::from_ticks(daylight_delta),
+            daylight_transition_start: marker,
+            daylight_transition_end: marker,
+            base_utc_offset_delta: TimeSpan::from_ticks(base_utc_offset_delta),
+            no_daylight_transitions: true,
+        }
     }
 
     /// `DateStart`
@@ -284,6 +313,21 @@ impl AdjustmentRule {
     }
 
     fn to_recurring(self, base_offset: i64) -> RecurringRule {
+        let standard_offset = base_offset + self.base_utc_offset_delta.ticks();
+        if self.no_daylight_transitions {
+            // One period: daylight (or standard) time for the whole range.
+            let end = if self.date_end == DateTime::MAX_VALUE { MAX_TICKS + 1 } else { self.date_end.ticks() + 1 };
+            return RecurringRule {
+                start_local: self.date_start.ticks(),
+                end_local: end,
+                standard_offset,
+                daylight: self.has_daylight_saving().then(|| DaylightRule {
+                    delta: self.daylight_delta.ticks(),
+                    start: RuleTime { date: DateRule::YearStart, time: 0 },
+                    end: RuleTime { date: DateRule::NextYearStart, time: 0 },
+                }),
+            };
+        }
         let end_local = if self.date_end.date() == DateTime::MAX_VALUE.date() {
             MAX_TICKS + 1
         } else {
@@ -929,10 +973,23 @@ mod platform {
 }
 
 /// Builds a zone from TZif bytes (used by the Unix loader and tests).
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn from_tzif(id: &str, data: &[u8]) -> Option<TimeZoneInfo> {
     let zone = tzif::parse(data)?;
     let base = zone.rules.base_offset();
-    let adjustment_rules = zone.rules.rules().iter().filter_map(|r| recurring_to_adjustment(r, base)).collect();
+    let mut adjustment_rules = history_adjustment_rules(zone.rules.history(), base, !zone.rules.rules().is_empty());
+    for rule in zone.rules.rules().iter().filter_map(|r| recurring_to_adjustment(r, base)) {
+        // Rules must not overlap: start the footer the day after the
+        // recorded history it continues, when they share a day.
+        let rule = match adjustment_rules.last() {
+            Some(previous) if previous.date_end >= rule.date_start => AdjustmentRule {
+                date_start: previous.date_end.date().add_days(1.0).unwrap_or(DateTime::MAX_VALUE.date()),
+                ..rule
+            },
+            _ => rule,
+        };
+        adjustment_rules.push(rule);
+    }
     Some(TimeZoneInfo::from_parts(
         id.to_owned(),
         display_name_for(base, id),
@@ -945,6 +1002,7 @@ pub(crate) fn from_tzif(id: &str, data: &[u8]) -> Option<TimeZoneInfo> {
 }
 
 /// Builds a zone from a POSIX TZ string such as `EST5EDT,M3.2.0,M11.1.0`.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn from_posix(id: &str, tz: &str) -> Option<TimeZoneInfo> {
     let posix = tzif::parse_posix(tz)?;
     let standard_name = posix.standard_name.clone();
@@ -963,8 +1021,31 @@ pub(crate) fn from_posix(id: &str, tz: &str) -> Option<TimeZoneInfo> {
     ))
 }
 
+/// The adjustment rules for recorded history, one per period that differs
+/// from the base offset, as .NET's TZif loader produces them. The last
+/// period is left out when recurring rules take over from it.
+#[cfg_attr(windows, allow(dead_code))]
+fn history_adjustment_rules(history: &[Period], base: i64, has_footer: bool) -> Vec<AdjustmentRule> {
+    let count = if has_footer { history.len().saturating_sub(1) } else { history.len() };
+    let mut standard = history.first().map_or(base, |p| p.offset);
+    let mut rules = Vec::new();
+    for period in &history[..count] {
+        if !period.dst {
+            standard = period.offset;
+        }
+        let daylight_delta = if period.dst { period.offset - standard } else { 0 };
+        let base_delta = standard - base;
+        if !period.dst && base_delta == 0 {
+            continue;
+        }
+        rules.push(AdjustmentRule::for_period(period.start, period.end, daylight_delta, base_delta));
+    }
+    rules
+}
+
 /// The public `AdjustmentRule` for a recurring rule, when its transitions
 /// fit .NET's `TransitionTime` (a time of day within one day).
+#[cfg_attr(windows, allow(dead_code))]
 fn recurring_to_adjustment(rule: &RecurringRule, base: i64) -> Option<AdjustmentRule> {
     let d = rule.daylight?;
     let to_transition = |t: RuleTime| -> Option<TransitionTime> {
@@ -986,8 +1067,13 @@ fn recurring_to_adjustment(rule: &RecurringRule, base: i64) -> Option<Adjustment
     };
     let start = to_transition(d.start)?;
     let end = to_transition(d.end)?;
+    let date_start = if rule.start_local <= 0 {
+        DateTime::MIN_VALUE
+    } else {
+        DateTime::from_raw(rule.start_local.min(MAX_TICKS), DateTimeKind::Unspecified).date()
+    };
     AdjustmentRule::create_adjustment_rule_with_base_utc_offset_delta(
-        DateTime::MIN_VALUE,
+        date_start,
         DateTime::MAX_VALUE,
         TimeSpan::from_ticks(d.delta),
         start,

@@ -526,3 +526,195 @@ impl Sub for DateTimeOffset {
         self.subtract_offset(rhs)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DayOfWeek, ExceptionKind};
+
+    fn hours(h: i64) -> TimeSpan {
+        TimeSpan::from_hms(h, 0, 0)
+    }
+
+    fn sample() -> DateTimeOffset {
+        DateTimeOffset::new_ymd_hms_ms(2026, 3, 7, 14, 5, 9, 42, TimeSpan::from_hms(2, 30, 0)).unwrap()
+    }
+
+    #[test]
+    fn construction_and_properties() {
+        let d = sample();
+        assert_eq!((d.year(), d.month(), d.day()), (2026, 3, 7));
+        assert_eq!((d.hour(), d.minute(), d.second(), d.millisecond()), (14, 5, 9, 42));
+        assert_eq!(d.offset(), TimeSpan::from_hms(2, 30, 0));
+        assert_eq!(d.total_offset_minutes(), 150);
+        assert_eq!(d.day_of_week(), DayOfWeek::Saturday);
+        assert_eq!(d.day_of_year(), 66);
+        assert_eq!(d.date_time().kind(), DateTimeKind::Unspecified);
+        assert_eq!(
+            d.utc_date_time(),
+            DateTime::new_hms_ms(2026, 3, 7, 11, 35, 9, 42).unwrap().specify_kind(DateTimeKind::Utc)
+        );
+        assert_eq!(d.utc_date_time().kind(), DateTimeKind::Utc);
+        assert_eq!(d.ticks() - d.utc_ticks(), d.offset().ticks());
+        assert_eq!(d.date(), DateTime::new(2026, 3, 7).unwrap());
+        assert_eq!(d.time_of_day(), TimeSpan::from_dhms_ms(0, 14, 5, 9, 42));
+        assert_eq!(DateTimeOffset::default(), DateTimeOffset::MIN_VALUE);
+        assert_eq!(DateTimeOffset::UNIX_EPOCH.to_unix_time_seconds(), 0);
+    }
+
+    #[test]
+    fn construction_errors() {
+        let clock = DateTime::new(2026, 1, 1).unwrap();
+        for bad in [hours(15), hours(-15), TimeSpan::from_ticks(1), TimeSpan::from_hms(0, 0, 30)] {
+            let err = DateTimeOffset::new_with_offset(clock, bad).unwrap_err();
+            assert!(matches!(
+                *err.kind(),
+                ExceptionKind::ArgumentException | ExceptionKind::ArgumentOutOfRangeException
+            ));
+        }
+        let utc = clock.specify_kind(DateTimeKind::Utc);
+        assert_eq!(
+            *DateTimeOffset::new_with_offset(utc, hours(1)).unwrap_err().kind(),
+            ExceptionKind::ArgumentException
+        );
+        assert!(DateTimeOffset::new_with_offset(utc, TimeSpan::ZERO).is_ok());
+        let local = clock.specify_kind(DateTimeKind::Local);
+        let local_offset = TimeZoneInfo::local().get_utc_offset(local);
+        assert!(DateTimeOffset::new_with_offset(local, local_offset).is_ok());
+        assert!(DateTimeOffset::new_with_offset(local, local_offset + hours(1)).is_err());
+        // UTC instant out of range.
+        assert!(DateTimeOffset::new_with_offset(DateTime::MIN_VALUE, hours(1)).is_err());
+        assert!(DateTimeOffset::new_with_offset(DateTime::MAX_VALUE, hours(-1)).is_err());
+        assert!(DateTimeOffset::new_ymd_hms(2026, 2, 30, 0, 0, 0, TimeSpan::ZERO).is_err());
+        assert!(DateTimeOffset::from_ticks(-1, TimeSpan::ZERO).is_err());
+    }
+
+    #[test]
+    fn equality_and_ordering_use_the_instant() {
+        let a = DateTimeOffset::new_ymd_hms(2026, 1, 1, 12, 0, 0, hours(2)).unwrap();
+        let b = DateTimeOffset::new_ymd_hms(2026, 1, 1, 10, 0, 0, TimeSpan::ZERO).unwrap();
+        assert_eq!(a, b);
+        assert!(!a.equals_exact(&b));
+        assert!(a.equals_exact(&a));
+        let state = std::collections::hash_map::RandomState::new();
+        assert_eq!(std::hash::BuildHasher::hash_one(&state, a), std::hash::BuildHasher::hash_one(&state, b));
+        let later = b.add_minutes(1.0).unwrap();
+        assert!(later > a);
+        assert_eq!(DateTimeOffset::compare(a, later), -1);
+        assert_eq!(DateTimeOffset::compare(later, a), 1);
+        assert_eq!(DateTimeOffset::compare(a, b), 0);
+        assert_eq!(later - a, TimeSpan::from_hms(0, 1, 0));
+        assert_eq!(later.subtract_offset(a), TimeSpan::from_hms(0, 1, 0));
+    }
+
+    #[test]
+    fn arithmetic_keeps_the_offset() {
+        let d = sample();
+        let next = d.add_days(1.0).unwrap();
+        assert_eq!(next.offset(), d.offset());
+        assert_eq!(next.day(), 8);
+        assert_eq!(d.add_months(1).unwrap().month(), 4);
+        assert_eq!(d.add_years(-1).unwrap().year(), 2025);
+        assert_eq!(d.add_hours(10.0).unwrap().day(), 8);
+        assert_eq!(d.add_seconds(1.5).unwrap().millisecond(), 542);
+        assert_eq!(d.add_milliseconds(1.0).unwrap().millisecond(), 43);
+        assert_eq!(d.add_ticks(10).unwrap().ticks(), d.ticks() + 10);
+        assert_eq!(d + TimeSpan::from_hms(1, 0, 0), d.add_hours(1.0).unwrap());
+        assert_eq!(d - TimeSpan::from_hms(1, 0, 0), d.subtract(TimeSpan::from_hms(1, 0, 0)).unwrap());
+        assert!(DateTimeOffset::MAX_VALUE.add_ticks(1).is_err());
+        assert!(DateTimeOffset::MIN_VALUE.add_ticks(-1).is_err());
+    }
+
+    #[test]
+    fn offset_conversions() {
+        let d = sample();
+        let utc = d.to_universal_time();
+        assert_eq!(utc.offset(), TimeSpan::ZERO);
+        assert_eq!(utc, d);
+        assert_eq!((utc.hour(), utc.minute()), (11, 35));
+        let tokyo = d.to_offset(hours(9)).unwrap();
+        assert_eq!((tokyo.hour(), tokyo.minute()), (20, 35));
+        assert!(d.to_offset(hours(15)).is_err());
+        let local = d.to_local_time();
+        assert_eq!(local, d);
+        assert_eq!(local.offset(), TimeZoneInfo::local().get_utc_offset(d));
+        assert_eq!(d.local_date_time().kind(), DateTimeKind::Local);
+        assert_eq!(d.local_date_time().to_universal_time(), d.utc_date_time());
+        let from_dt =
+            DateTimeOffset::try_from(DateTime::new(2026, 1, 1).unwrap().specify_kind(DateTimeKind::Utc)).unwrap();
+        assert_eq!(from_dt.offset(), TimeSpan::ZERO);
+    }
+
+    #[test]
+    fn unix_and_file_time() {
+        let d = DateTimeOffset::from_unix_time_seconds(1_772_892_309).unwrap();
+        assert_eq!(d.to_string_format("u").unwrap(), "2026-03-07 14:05:09Z");
+        assert_eq!(d.to_unix_time_seconds(), 1_772_892_309);
+        assert_eq!(DateTimeOffset::from_unix_time_milliseconds(-1).unwrap().to_unix_time_milliseconds(), -1);
+        assert_eq!(DateTimeOffset::from_unix_time_seconds(-1).unwrap().to_unix_time_seconds(), -1);
+        assert!(DateTimeOffset::from_unix_time_seconds(i64::MAX).is_err());
+        assert!(DateTimeOffset::from_unix_time_seconds(-62_135_596_801).is_err());
+        assert_eq!(DateTimeOffset::from_unix_time_seconds(-62_135_596_800).unwrap(), DateTimeOffset::MIN_VALUE);
+        let ft = d.to_file_time().unwrap();
+        assert_eq!(DateTimeOffset::from_file_time(ft).unwrap(), d);
+        assert!(DateTimeOffset::MIN_VALUE.to_file_time().is_err());
+        assert!(DateTimeOffset::from_file_time(-1).is_err());
+    }
+
+    #[test]
+    fn formatting() {
+        let d = sample();
+        assert_eq!(d.to_string(), "03/07/2026 14:05:09 +02:30");
+        assert_eq!(d.to_string_format("o").unwrap(), "2026-03-07T14:05:09.0420000+02:30");
+        assert_eq!(d.to_string_format("O").unwrap(), "2026-03-07T14:05:09.0420000+02:30");
+        assert_eq!(d.to_string_format("R").unwrap(), "Sat, 07 Mar 2026 11:35:09 GMT");
+        assert_eq!(d.to_string_format("u").unwrap(), "2026-03-07 11:35:09Z");
+        assert_eq!(d.to_string_format("s").unwrap(), "2026-03-07T14:05:09");
+        assert_eq!(d.to_string_format("G").unwrap(), "03/07/2026 14:05:09");
+        assert_eq!(d.to_string_format("zzz|zz|z|K").unwrap(), "+02:30|+02|+2|+02:30");
+        assert!(d.to_string_format("U").is_err());
+        let negative = DateTimeOffset::new_ymd_hms(2026, 1, 1, 0, 0, 0, TimeSpan::from_hms(-9, -30, 0)).unwrap();
+        assert_eq!(negative.to_string_format("%K").unwrap(), "-09:30");
+        assert_eq!(negative.to_string_format("%z").unwrap(), "-9");
+        let utc = DateTimeOffset::new_ymd_hms(2026, 1, 1, 0, 0, 0, TimeSpan::ZERO).unwrap();
+        assert_eq!(utc.to_string_format("o").unwrap(), "2026-01-01T00:00:00.0000000+00:00");
+        assert_eq!(crate::IFormattable::to_string_format_provider(&d, "yyyy", None).unwrap(), "2026");
+    }
+
+    #[test]
+    fn parsing() {
+        let d = DateTimeOffset::parse("2026-03-07T14:05:09.042+02:30").unwrap();
+        assert!(d.equals_exact(&sample()));
+        assert!(DateTimeOffset::parse(&sample().to_string_format("o").unwrap()).unwrap().equals_exact(&sample()));
+        assert_eq!(DateTimeOffset::parse("2026-03-07T14:05:09Z").unwrap().offset(), TimeSpan::ZERO);
+        assert_eq!(DateTimeOffset::parse("2026-03-07T14:05:09-0500").unwrap().offset(), hours(-5));
+        assert_eq!(DateTimeOffset::parse("2026-03-07 14:05 +05").unwrap().offset(), hours(5));
+        let no_offset = DateTimeOffset::parse("2026-03-07T14:05:09").unwrap();
+        assert_eq!(no_offset.hour(), 14);
+        assert_eq!(no_offset.offset(), TimeZoneInfo::local().get_utc_offset(no_offset.date_time()));
+        // A date's dashes are not an offset.
+        assert_eq!(DateTimeOffset::parse("2026-03-07").unwrap().day(), 7);
+        for bad in [
+            "",
+            "garbage",
+            "2026-03-07T14:05:09+2:30",
+            "2026-03-07T14:05:09+02:60",
+            "2026-03-07T14:05:09+15:00",
+            "2026-03-07T14:05:09+0x:00",
+        ] {
+            assert!(DateTimeOffset::try_parse(bad).is_none(), "{bad}");
+        }
+        let err = DateTimeOffset::parse("nope").unwrap_err();
+        assert_eq!(*err.kind(), ExceptionKind::FormatException);
+        assert_eq!("2026-03-07T14:05:09Z".parse::<DateTimeOffset>().unwrap().hour(), 14);
+    }
+
+    #[test]
+    fn now_is_consistent() {
+        let utc = DateTimeOffset::utc_now();
+        assert_eq!(utc.offset(), TimeSpan::ZERO);
+        let now = DateTimeOffset::now();
+        assert!((now - utc).ticks().abs() < 10 * TimeSpan::TICKS_PER_SECOND);
+        assert_eq!(now.offset(), TimeZoneInfo::local().get_utc_offset(now));
+    }
+}
