@@ -160,10 +160,13 @@ impl IAsyncDisposable for Timer {
     /// `DisposeAsync()`: stops the timer and waits for a running callback to finish.
     fn dispose_async(&mut self) -> DisposeAsyncFuture<'_> {
         let task = self.stop();
+        let running = self.running.clone();
         Box::pin(async move {
             if let Some(task) = task {
                 let _ = task.await;
             }
+            // A callback from an earlier schedule may still be running.
+            drop(running.lock().await);
         })
     }
 }

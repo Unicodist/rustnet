@@ -317,3 +317,22 @@ fn stopping_a_timer_while_a_callback_runs_cancels_the_queued_one() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     timer.dispose();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispose_async_waits_for_callback_of_replaced_schedule() {
+    let done = Arc::new(AtomicUsize::new(0));
+    let d = done.clone();
+    let mut timer = Timer::new(
+        move || {
+            std::thread::sleep(ms(30));
+            d.fetch_add(1, Ordering::SeqCst);
+        },
+        TimeSpan::ZERO,
+        TimeSpan::ZERO,
+    )
+    .unwrap();
+    std::thread::sleep(ms(5));
+    timer.change(TimeSpan::ZERO, TimeSpan::ZERO).unwrap();
+    timer.dispose_async().await;
+    assert_eq!(done.load(Ordering::SeqCst), 1);
+}
