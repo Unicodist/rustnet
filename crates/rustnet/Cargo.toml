@@ -8,9 +8,11 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["collections", "linq", "dependency-injection", "options"]
+default = ["collections", "immutable", "linq", "dependency-injection", "options"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
+## `System.Collections.Immutable` (persistent collections)
+immutable = ["dep:rustnet-collections-immutable"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
 ## `Microsoft.Extensions.DependencyInjection` (container + abstractions + `#[derive(Injectable)]`)
@@ -28,6 +30,7 @@ wasm_js = ["rustnet-system/wasm_js"]
 [dependencies]
 rustnet-system.workspace = true
 rustnet-collections = { workspace = true, optional = true }
+rustnet-collections-immutable = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
 rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
@@ -48,6 +51,11 @@ required-features = ["linq"]
 name = "collections_advanced"
 harness = false
 required-features = ["collections"]
+
+[[bench]]
+name = "collections_immutable"
+harness = false
+required-features = ["immutable"]
 
 [[example]]
 name = "hello_world"
