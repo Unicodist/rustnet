@@ -826,11 +826,13 @@ impl Convert {
 
     /// `Convert.ToSByte(value, fromBase)`
     pub fn to_sbyte_from_base(value: &str, from_base: u32) -> Result<i8> {
-        let r = parse_radix(value, from_base, 32, false)? as u32 as i32;
-        if from_base != 10 && (0..=255).contains(&r) {
-            return Ok(r as u8 as i8);
+        let bits = parse_radix(value, from_base, 32, false)? as u32;
+        if from_base != 10 {
+            // `TreatAsI1`: the digits are the u8 bit pattern, so wider
+            // patterns (even sign-extended ones like "FFFFFFFF") overflow.
+            return if bits > 0xFF { Err(overflow(OVERFLOW_SBYTE)) } else { Ok(bits as u8 as i8) };
         }
-        i8::try_from(r).map_err(|_| overflow(OVERFLOW_SBYTE))
+        i8::try_from(bits as i32).map_err(|_| overflow(OVERFLOW_SBYTE))
     }
 
     /// `Convert.ToByte(value, fromBase)`
@@ -841,11 +843,13 @@ impl Convert {
 
     /// `Convert.ToInt16(value, fromBase)`
     pub fn to_int16_from_base(value: &str, from_base: u32) -> Result<i16> {
-        let r = parse_radix(value, from_base, 32, false)? as u32 as i32;
-        if from_base != 10 && (0..=0xFFFF).contains(&r) {
-            return Ok(r as u16 as i16);
+        let bits = parse_radix(value, from_base, 32, false)? as u32;
+        if from_base != 10 {
+            // `TreatAsI2`: the digits are the u16 bit pattern, so wider
+            // patterns (even sign-extended ones like "FFFFFFFF") overflow.
+            return if bits > 0xFFFF { Err(overflow(OVERFLOW_INT16)) } else { Ok(bits as u16 as i16) };
         }
-        i16::try_from(r).map_err(|_| overflow(OVERFLOW_INT16))
+        i16::try_from(bits as i32).map_err(|_| overflow(OVERFLOW_INT16))
     }
 
     /// `Convert.ToUInt16(value, fromBase)`
@@ -976,6 +980,17 @@ mod tests {
         assert_eq!(Convert::to_boolean('x').unwrap_err().message(), "Invalid cast from 'Char' to 'Boolean'.");
         assert_eq!(Convert::to_sbyte('\u{80}').unwrap_err().message(), OVERFLOW_SBYTE);
         assert_eq!(1.5f32.get_type_code(), TypeCode::Single);
+    }
+
+    #[test]
+    fn narrow_from_base_rejects_wide_bit_patterns() {
+        assert_eq!(Convert::to_sbyte_from_base("FF", 16).unwrap(), -1);
+        assert_eq!(Convert::to_sbyte_from_base("-128", 10).unwrap(), -128);
+        assert_eq!(Convert::to_sbyte_from_base("FFFFFFFF", 16).unwrap_err().message(), OVERFLOW_SBYTE);
+        assert_eq!(Convert::to_sbyte_from_base("100000000", 2).unwrap_err().message(), OVERFLOW_SBYTE);
+        assert_eq!(Convert::to_int16_from_base("8000", 16).unwrap(), i16::MIN);
+        assert_eq!(Convert::to_int16_from_base("FFFF8000", 16).unwrap_err().message(), OVERFLOW_INT16);
+        assert_eq!(Convert::to_int16_from_base("37777777777", 8).unwrap_err().message(), OVERFLOW_INT16);
     }
 
     #[test]
