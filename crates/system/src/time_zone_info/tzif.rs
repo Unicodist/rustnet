@@ -115,7 +115,7 @@ pub(crate) fn parse(data: &[u8]) -> Option<TzifZone> {
         let name = chars.get(index..)?;
         let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
         types.push(LocalTimeType {
-            utc_offset: utc_offset * TPS,
+            utc_offset: normalize_offset(utc_offset * TPS),
             is_dst: t[4] != 0,
             abbreviation: String::from_utf8_lossy(&name[..end]).into_owned(),
         });
@@ -148,24 +148,41 @@ pub(crate) fn parse(data: &[u8]) -> Option<TzifZone> {
         push(ticks, &types[index as usize]);
     }
 
-    let posix = footer.as_deref().filter(|f| !f.is_empty()).and_then(parse_posix);
+    let posix = footer.as_deref().filter(|f| !f.is_empty()).and_then(parse_posix).map(|mut p| {
+        p.standard_offset = normalize_offset(p.standard_offset);
+        if let Some(d) = p.daylight.as_mut() {
+            d.1 = normalize_offset(d.1);
+        }
+        p
+    });
     let last_type = indices.last().map_or(&types[0], |&i| &types[i as usize]);
 
-    // Names and base offset come from the rule in force today: the POSIX rule
-    // when there is one, else the latest standard and daylight types.
-    let latest = |dst: bool| indices.iter().rev().map(|&i| &types[i as usize]).find(|t| t.is_dst == dst);
-    let (standard_name, daylight_name, base_offset) = match &posix {
-        Some(p) => (
-            p.standard_name.clone(),
-            p.daylight.as_ref().map_or_else(|| p.standard_name.clone(), |d| d.0.clone()),
-            p.standard_offset,
-        ),
-        None => {
-            let std = latest(false).unwrap_or(last_type);
-            let dst = latest(true).map_or(std, |t| t);
-            (std.abbreviation.clone(), dst.abbreviation.clone(), std.utc_offset)
+    // Like .NET, the base offset and names come from the types in force up
+    // to now, or from all types for a zone without transitions.
+    let now = crate::DateTime::utc_now().ticks();
+    let mut standard: Option<&LocalTimeType> = None;
+    let mut daylight: Option<&LocalTimeType> = None;
+    let mut note = |t: &'_ LocalTimeType| {
+        if t.is_dst {
+            daylight = Some(t);
+        } else {
+            standard = Some(t);
         }
     };
+    if times.is_empty() {
+        types.iter().for_each(&mut note);
+    } else {
+        for (&time, &index) in times.iter().zip(&indices) {
+            if UNIX_EPOCH_TICKS.saturating_add(time.saturating_mul(TPS)) > now {
+                break;
+            }
+            note(&types[index as usize]);
+        }
+    }
+    let standard = standard.unwrap_or(&types[0]);
+    let daylight = daylight.unwrap_or(standard);
+    let (standard_name, daylight_name, base_offset) =
+        (standard.abbreviation.clone(), daylight.abbreviation.clone(), standard.utc_offset);
 
     let rules = match posix {
         Some(p) if history.len() > 1 || p.daylight.is_some() => vec![p.into_rule()],
@@ -180,6 +197,13 @@ pub(crate) fn parse(data: &[u8]) -> Option<TzifZone> {
         history.clear();
     }
     Some(TzifZone { rules: ZoneRules::new(base_offset, history, rules), standard_name, daylight_name })
+}
+
+/// .NET keeps offsets in whole minutes (truncating, as for local mean time
+/// offsets like −4:56:02) and within ±14 hours.
+fn normalize_offset(ticks: i64) -> i64 {
+    let minute = TimeSpan::TICKS_PER_MINUTE;
+    (ticks / minute * minute).clamp(-14 * H, 14 * H)
 }
 
 /// A parsed POSIX TZ string such as `EST5EDT,M3.2.0,M11.1.0`.

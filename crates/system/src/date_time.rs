@@ -36,6 +36,11 @@ impl DayOfWeek {
     const ALL: [DayOfWeek; 7] =
         [Self::Sunday, Self::Monday, Self::Tuesday, Self::Wednesday, Self::Thursday, Self::Friday, Self::Saturday];
 
+    /// The day for a number 0–6 (0 = Sunday), wrapping larger numbers.
+    pub(crate) fn from_number(n: u32) -> DayOfWeek {
+        Self::ALL[(n % 7) as usize]
+    }
+
     fn name(self) -> &'static str {
         ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][self as usize]
     }
@@ -83,15 +88,19 @@ pub(crate) const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 pub struct DateTime {
     ticks: i64,
     kind: DateTimeKind,
+    /// .NET's `KindLocalAmbiguousDst`: a `Local` value in a repeated hour that
+    /// was produced from daylight time, so converting it back to UTC uses the
+    /// daylight offset.
+    local_ambiguous_dst: bool,
 }
 
 impl DateTime {
     /// `DateTime.MinValue`
-    pub const MIN_VALUE: DateTime = DateTime { ticks: 0, kind: DateTimeKind::Unspecified };
+    pub const MIN_VALUE: DateTime = DateTime { ticks: 0, kind: DateTimeKind::Unspecified, local_ambiguous_dst: false };
     /// `DateTime.MaxValue`
-    pub const MAX_VALUE: DateTime = DateTime { ticks: MAX_TICKS, kind: DateTimeKind::Unspecified };
+    pub const MAX_VALUE: DateTime = DateTime { ticks: MAX_TICKS, kind: DateTimeKind::Unspecified, local_ambiguous_dst: false };
     /// `DateTime.UnixEpoch`
-    pub const UNIX_EPOCH: DateTime = DateTime { ticks: UNIX_EPOCH_TICKS, kind: DateTimeKind::Utc };
+    pub const UNIX_EPOCH: DateTime = DateTime { ticks: UNIX_EPOCH_TICKS, kind: DateTimeKind::Utc, local_ambiguous_dst: false };
 
     /// `new DateTime(year, month, day)`
     pub fn new(year: i32, month: u32, day: u32) -> Result<DateTime> {
@@ -129,7 +138,7 @@ impl DateTime {
         let ticks = days * TimeSpan::TICKS_PER_DAY
             + TimeSpan::from_hms(hour as i64, minute as i64, second as i64).ticks()
             + millisecond as i64 * TimeSpan::TICKS_PER_MILLISECOND;
-        Ok(Self { ticks, kind: DateTimeKind::Unspecified })
+        Ok(Self { ticks, kind: DateTimeKind::Unspecified, local_ambiguous_dst: false })
     }
 
     /// `new DateTime(ticks, kind)`
@@ -140,13 +149,13 @@ impl DateTime {
                 "Ticks must be between DateTime.MinValue.Ticks and DateTime.MaxValue.Ticks.",
             ));
         }
-        Ok(Self { ticks, kind })
+        Ok(Self { ticks, kind, local_ambiguous_dst: false })
     }
 
     /// `DateTime.UtcNow`
     pub fn utc_now() -> DateTime {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        Self { ticks: UNIX_EPOCH_TICKS + (since.as_nanos() / 100) as i64, kind: DateTimeKind::Utc }
+        Self { ticks: UNIX_EPOCH_TICKS + (since.as_nanos() / 100) as i64, kind: DateTimeKind::Utc, local_ambiguous_dst: false }
     }
 
     /// `DateTimeOffset.FromUnixTimeSeconds(s).UtcDateTime`
@@ -163,9 +172,24 @@ impl DateTime {
         (self.ticks - UNIX_EPOCH_TICKS).div_euclid(TimeSpan::TICKS_PER_SECOND)
     }
 
+    /// A value whose ticks are already range-checked.
+    pub(crate) const fn from_raw(ticks: i64, kind: DateTimeKind) -> DateTime {
+        DateTime { ticks, kind, local_ambiguous_dst: false }
+    }
+
+    /// A `Local` value that may sit in a repeated hour (`KindLocalAmbiguousDst`).
+    pub(crate) const fn local_with_ambiguity(ticks: i64, ambiguous_dst: bool) -> DateTime {
+        DateTime { ticks, kind: DateTimeKind::Local, local_ambiguous_dst: ambiguous_dst }
+    }
+
+    /// `DateTime.IsAmbiguousDaylightSavingTime()`
+    pub(crate) fn is_ambiguous_daylight_saving_time(&self) -> bool {
+        self.local_ambiguous_dst
+    }
+
     /// `DateTime.SpecifyKind(value, kind)`
     pub fn specify_kind(self, kind: DateTimeKind) -> DateTime {
-        Self { ticks: self.ticks, kind }
+        Self { ticks: self.ticks, kind, local_ambiguous_dst: false }
     }
 
     /// `DateTime.IsLeapYear(year)`
@@ -236,7 +260,7 @@ impl DateTime {
     }
     /// `Date`: the same day at midnight.
     pub fn date(&self) -> DateTime {
-        Self { ticks: self.ticks - self.ticks % TimeSpan::TICKS_PER_DAY, kind: self.kind }
+        Self { ticks: self.ticks - self.ticks % TimeSpan::TICKS_PER_DAY, ..*self }
     }
     /// `TimeOfDay`
     pub fn time_of_day(&self) -> TimeSpan {
@@ -255,7 +279,7 @@ impl DateTime {
                 "The added or subtracted value results in an un-representable DateTime.",
             )
         })?;
-        Ok(Self { ticks, kind: self.kind })
+        Ok(Self { ticks, ..*self })
     }
     /// `Subtract(value)`
     pub fn subtract(&self, value: TimeSpan) -> Result<DateTime> {
@@ -265,7 +289,7 @@ impl DateTime {
                 "The added or subtracted value results in an un-representable DateTime.",
             )
         })?;
-        Ok(Self { ticks, kind: self.kind })
+        Ok(Self { ticks, ..*self })
     }
 
     fn add_scaled(&self, value: f64, scale: i64, param: &str) -> Result<DateTime> {
@@ -315,7 +339,7 @@ impl DateTime {
         }
         let nd = d.min(Self::days_in_month(ny, nm)?);
         let days = date_to_days(ny, nm, nd)?;
-        Ok(Self { ticks: days * TimeSpan::TICKS_PER_DAY + self.ticks % TimeSpan::TICKS_PER_DAY, kind: self.kind })
+        Ok(Self { ticks: days * TimeSpan::TICKS_PER_DAY + self.ticks % TimeSpan::TICKS_PER_DAY, ..*self })
     }
 
     /// `AddYears(years)`
