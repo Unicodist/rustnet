@@ -64,9 +64,9 @@ impl<T: LogState + ?Sized> LogState for &T {
     }
 }
 
-fn template_property<'s>(
+fn template_property<'s, V: TemplateValues + ?Sized>(
     template: &MessageTemplate<'s>,
-    values: &'s dyn TemplateValues,
+    values: &'s V,
     index: usize,
 ) -> Option<(&'s str, LogValue<'s>)> {
     let holes = template.hole_count();
@@ -80,9 +80,9 @@ fn template_property<'s>(
     }
 }
 
-fn format_template(
+fn format_template<V: TemplateValues + ?Sized>(
     template: &MessageTemplate<'_>,
-    values: &dyn TemplateValues,
+    values: &V,
     has_values: bool,
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {

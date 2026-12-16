@@ -94,7 +94,7 @@ impl<'a> MessageTemplate<'a> {
 
     /// Writes the message with each hole replaced by its value. A missing
     /// value is written as the hole's original text.
-    pub fn format(&self, out: &mut dyn Write, values: &dyn TemplateValues) -> fmt::Result {
+    pub fn format<V: TemplateValues + ?Sized>(&self, out: &mut dyn Write, values: &V) -> fmt::Result {
         for segment in self.segments {
             match *segment {
                 TemplateSegment::Literal(span) => out.write_str(span.of(self.text))?,
@@ -178,7 +178,7 @@ impl ParsedTemplate {
         let mut literal_start = 0usize;
         let mut i = 0usize;
         let span = |s: usize, e: usize| TextSpan::new(s as u32, e as u32);
-        let mut push_literal = |segments: &mut Vec<TemplateSegment>, s: usize, e: usize| {
+        let push_literal = |segments: &mut Vec<TemplateSegment>, s: usize, e: usize| {
             if e > s {
                 segments.push(TemplateSegment::Literal(span(s, e)));
             }

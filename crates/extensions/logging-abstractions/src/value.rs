@@ -4,6 +4,7 @@ use crate::numeric;
 use rustnet_system::{DateTime, Exception, Guid, TimeSpan};
 use std::borrow::Cow;
 use std::fmt;
+use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -59,7 +60,7 @@ pub enum LogValue<'a> {
     Guid(Guid),
     /// `IEnumerable`: formatted as `a, b, c`, written as an array by
     /// structured providers.
-    Seq(&'a dyn LogValueSeq),
+    Seq(LogValueSeq<'a>),
     /// Any other value, through its `Display` implementation.
     Display(&'a dyn fmt::Display),
     /// A value with only a `Debug` implementation.
@@ -167,13 +168,11 @@ impl fmt::Display for LogValue<'_> {
             LogValue::TimeSpan(v) => fmt::Display::fmt(&v, f),
             LogValue::Guid(v) => fmt::Display::fmt(&v, f),
             LogValue::Seq(seq) => {
-                for i in 0..seq.len() {
+                for (i, item) in seq.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    if let Some(item) = seq.get(i) {
-                        fmt::Display::fmt(&item, f)?;
-                    }
+                    fmt::Display::fmt(&item, f)?;
                 }
                 Ok(())
             }
@@ -193,24 +192,46 @@ impl fmt::Debug for LogValue<'_> {
     }
 }
 
-/// A sequence of values (`IEnumerable` in a template hole).
-pub trait LogValueSeq {
-    /// The number of items.
-    fn len(&self) -> usize;
-    /// Whether there are no items.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    /// The item at `index`.
-    fn get(&self, index: usize) -> Option<LogValue<'_>>;
+/// A borrowed sequence of values (`IEnumerable` in a template hole).
+#[derive(Clone, Copy)]
+pub struct LogValueSeq<'a> {
+    data: *const (),
+    len: usize,
+    get: unsafe fn(*const (), usize) -> LogValue<'a>,
+    _items: PhantomData<&'a ()>,
 }
 
-impl<T: ToLogValue> LogValueSeq for [T] {
-    fn len(&self) -> usize {
-        <[T]>::len(self)
+unsafe fn get_item<'a, T: ToLogValue + 'a>(data: *const (), index: usize) -> LogValue<'a> {
+    // SAFETY: `data` points at a live `[T]` of more than `index` items for 'a
+    // (checked by `LogValueSeq::get`).
+    unsafe { (*(data as *const T).add(index)).to_log_value() }
+}
+
+impl<'a> LogValueSeq<'a> {
+    /// A sequence over a slice.
+    pub fn from_slice<T: ToLogValue + 'a>(items: &'a [T]) -> Self {
+        Self { data: items.as_ptr() as *const (), len: items.len(), get: get_item::<'a, T>, _items: PhantomData }
     }
-    fn get(&self, index: usize) -> Option<LogValue<'_>> {
-        <[T]>::get(self, index).map(ToLogValue::to_log_value)
+
+    /// The number of items.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether there are no items.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The item at `index`.
+    pub fn get(&self, index: usize) -> Option<LogValue<'a>> {
+        // SAFETY: in bounds of the slice this was built from.
+        (index < self.len).then(|| unsafe { (self.get)(self.data, index) })
+    }
+
+    /// Iterates the items.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = LogValue<'a>> + '_ {
+        (0..self.len).map(|i| self.get(i).expect("in bounds"))
     }
 }
 
@@ -263,7 +284,7 @@ macro_rules! str_values {
         }
     )*};
 }
-str_values!(str, String, Box<str>, Arc<str>, Rc<str>, Cow<'_, str>);
+str_values!(str, String, Cow<'_, str>);
 
 impl ToLogValue for Exception {
     fn to_log_value(&self) -> LogValue<'_> {
@@ -307,14 +328,14 @@ impl<T: ToLogValue + ?Sized> ToLogValue for Box<T> {
     }
 }
 
-impl<T: ToLogValue> ToLogValue for Arc<T> {
+impl<T: ToLogValue + ?Sized> ToLogValue for Arc<T> {
     #[inline]
     fn to_log_value(&self) -> LogValue<'_> {
         (**self).to_log_value()
     }
 }
 
-impl<T: ToLogValue> ToLogValue for Rc<T> {
+impl<T: ToLogValue + ?Sized> ToLogValue for Rc<T> {
     #[inline]
     fn to_log_value(&self) -> LogValue<'_> {
         (**self).to_log_value()
@@ -323,19 +344,19 @@ impl<T: ToLogValue> ToLogValue for Rc<T> {
 
 impl<T: ToLogValue> ToLogValue for [T] {
     fn to_log_value(&self) -> LogValue<'_> {
-        LogValue::Seq(self)
+        LogValue::Seq(LogValueSeq::from_slice(self))
     }
 }
 
 impl<T: ToLogValue, const N: usize> ToLogValue for [T; N] {
     fn to_log_value(&self) -> LogValue<'_> {
-        LogValue::Seq(self.as_slice())
+        LogValue::Seq(LogValueSeq::from_slice(self.as_slice()))
     }
 }
 
 impl<T: ToLogValue> ToLogValue for Vec<T> {
     fn to_log_value(&self) -> LogValue<'_> {
-        LogValue::Seq(self.as_slice())
+        LogValue::Seq(LogValueSeq::from_slice(self.as_slice()))
     }
 }
 
@@ -410,7 +431,7 @@ impl OwnedLogValue {
             OwnedLogValue::DateTime(v) => LogValue::DateTime(*v),
             OwnedLogValue::TimeSpan(v) => LogValue::TimeSpan(*v),
             OwnedLogValue::Guid(v) => LogValue::Guid(*v),
-            OwnedLogValue::Seq(v) => LogValue::Seq(&**v),
+            OwnedLogValue::Seq(v) => LogValue::Seq(LogValueSeq::from_slice(v)),
         }
     }
 }
@@ -438,7 +459,7 @@ impl From<LogValue<'_>> for OwnedLogValue {
             LogValue::TimeSpan(v) => OwnedLogValue::TimeSpan(v),
             LogValue::Guid(v) => OwnedLogValue::Guid(v),
             LogValue::Seq(seq) => {
-                OwnedLogValue::Seq((0..seq.len()).filter_map(|i| seq.get(i)).map(OwnedLogValue::from).collect())
+                OwnedLogValue::Seq(seq.iter().map(OwnedLogValue::from).collect())
             }
             LogValue::Display(_) | LogValue::Debug(_) => OwnedLogValue::String(value.to_string().into()),
         }
@@ -448,15 +469,6 @@ impl From<LogValue<'_>> for OwnedLogValue {
 impl ToLogValue for OwnedLogValue {
     fn to_log_value(&self) -> LogValue<'_> {
         self.as_log_value()
-    }
-}
-
-impl LogValueSeq for [OwnedLogValue] {
-    fn len(&self) -> usize {
-        <[OwnedLogValue]>::len(self)
-    }
-    fn get(&self, index: usize) -> Option<LogValue<'_>> {
-        <[OwnedLogValue]>::get(self, index).map(OwnedLogValue::as_log_value)
     }
 }
 

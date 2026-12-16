@@ -375,6 +375,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-extensions-logging-abstractions"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-macros",
+ "rustnet-system",
+]
+
+[[package]]
+name = "rustnet-extensions-logging-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "rustnet-linq"
 version = "0.1.0"
 dependencies = [
