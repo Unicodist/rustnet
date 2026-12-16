@@ -281,9 +281,7 @@ pub(crate) fn same_file(a: &str, b: &str) -> bool {
 
 /// Whether `a` and `b` are the same directory entry, not just the same file:
 /// two spellings of one name (case, Unicode normalization, 8.3 short names,
-/// a symlinked parent) rather than two hard links. When unsure (the
-/// directory can't be listed) the answer is yes, so callers never unlink a
-/// file's only name.
+/// a symlinked parent) rather than two hard links.
 pub(crate) fn same_entry(a: &str, b: &str) -> bool {
     if !same_file(a, b) {
         return false;
@@ -301,20 +299,27 @@ pub(crate) fn same_entry(a: &str, b: &str) -> bool {
     if name_a == name_b {
         return true;
     }
-    // One directory, two spellings: two links only if both names are listed.
+    // One directory, two spellings: find the listed entry each one names
+    // (exactly, else ignoring case). Two different entries are two links; a
+    // spelling the listing doesn't show (normalization, short names) can
+    // only be another form of the one name.
     let Ok(entries) = fs::read_dir(if dir_a.is_empty() { "." } else { &dir_a }) else {
-        return true;
+        return crate::path::eq_ignore_case(name_a, name_b);
     };
-    let (mut seen_a, mut seen_b) = (false, false);
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        seen_a |= name.as_os_str() == std::ffi::OsStr::new(&name_a);
-        seen_b |= name.as_os_str() == std::ffi::OsStr::new(&name_b);
-        if seen_a && seen_b {
-            return false;
-        }
+    let names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+    let find = |name: &str| {
+        names.iter().position(|n| n == name).or_else(|| names.iter().position(|n| crate::path::eq_ignore_case(n, name)))
+    };
+    match (find(name_a), find(name_b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => true,
     }
-    true
+}
+
+/// Whether moving `a` to `b` only respells the name of one entry (e.g.
+/// changing its case on a case-insensitive volume).
+pub(crate) fn is_respelling(a: &str, b: &str) -> bool {
+    Path::get_file_name(a) != Path::get_file_name(b) && same_entry(a, b)
 }
 
 fn same_directory(a: &str, b: &str) -> bool {

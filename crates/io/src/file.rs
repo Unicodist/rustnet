@@ -485,16 +485,17 @@ fn copy_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
 }
 
 fn move_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
+    if source == dest {
+        return Ok(());
+    }
     // Another spelling of the source's own name (e.g. changing only the case
     // on a case-insensitive volume): just rename. Hard links are not this.
-    if file_system::same_entry(source, dest) {
-        if source == dest {
-            return Ok(());
-        }
+    if file_system::is_respelling(source, dest) {
         return fs::rename(source, dest).map_err(|e| error::map(e, dest, Target::File));
     }
+    let same_entry = file_system::same_entry(source, dest);
     if !overwrite {
-        if fs::symlink_metadata(dest).is_ok() {
+        if same_entry || fs::symlink_metadata(dest).is_ok() {
             return Err(error::already_exists(dest));
         }
         #[cfg(unix)]
@@ -511,8 +512,12 @@ fn move_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
             }
         }
     }
+    if same_entry {
+        // `dest` is the source itself (e.g. through a symlinked parent).
+        return Ok(());
+    }
     // rename() between two hard links to one file does nothing; the move
-    // still has to leave only `dest`. (Not the same entry: checked above.)
+    // still has to leave only `dest`.
     #[cfg(unix)]
     if file_system::same_file(source, dest) {
         return fs::remove_file(source).map_err(|e| error::map(e, source, Target::File));

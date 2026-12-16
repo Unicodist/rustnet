@@ -58,20 +58,23 @@ impl<R: Read> BinaryReader<R> {
         BinaryReader { inner: stream, encoding, disposed: false, pushback: Vec::new() }
     }
 
-    /// `BaseStream`. After a character read that followed invalid input,
-    /// the reader may hold up to three bytes read ahead, so the stream can
-    /// be slightly past the reader's logical position.
+    /// `BaseStream`. The reader may hold up to a few bytes read ahead (after
+    /// invalid input, a failed character read, or a peek on a stream that
+    /// cannot seek), so the stream can be slightly past the reader's
+    /// logical position.
     pub fn base_stream(&self) -> &R {
         &self.inner
     }
 
-    /// `BaseStream`, mutably.
+    /// `BaseStream`, mutably. Bytes the reader held read ahead are dropped,
+    /// since the caller may move the stream.
     pub fn base_stream_mut(&mut self) -> &mut R {
+        self.pushback.clear();
         &mut self.inner
     }
 
-    /// The underlying stream. Bytes read ahead to decode a character (only
-    /// after invalid input) are lost.
+    /// The underlying stream. Bytes the reader held read ahead (see
+    /// [`base_stream`](Self::base_stream)) are lost.
     pub fn into_inner(self) -> R {
         self.inner
     }
@@ -600,6 +603,15 @@ mod tests {
         assert_eq!(r.base_stream_mut().position().unwrap(), 1);
         assert_eq!(r.read_bytes(2).unwrap(), [0xE2, 0x82]);
         assert_eq!(r.peek_char().unwrap(), None);
+    }
+
+    #[test]
+    fn seeking_the_base_stream_drops_read_ahead() {
+        let mut r = BinaryReader::new(MemoryStream::from(vec![b'x', 0xE2, 0x82]));
+        assert_eq!(r.read_byte().unwrap(), b'x');
+        assert!(r.read_char().is_err());
+        r.base_stream_mut().set_position(0).unwrap();
+        assert_eq!(r.read_byte().unwrap(), b'x');
     }
 
     #[test]

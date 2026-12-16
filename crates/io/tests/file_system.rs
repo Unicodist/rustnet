@@ -553,3 +553,16 @@ fn move_through_symlinked_parent_keeps_the_file() -> Result<()> {
     assert_eq!(File::read_all_text(&a)?, "keep");
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn moving_onto_itself_through_symlinked_parent() -> Result<()> {
+    let sb = Sandbox::new();
+    Directory::create_directory(&sb.path("real/d"))?;
+    std::os::unix::fs::symlink(sb.path("real"), sb.path("link")).unwrap();
+    File::write_all_text(&sb.path("real/f"), "keep")?;
+    assert!(File::move_(&sb.path("real/f"), &sb.path("link/f")).is_err());
+    assert!(Directory::move_(&sb.path("real/d"), &sb.path("link/d")).is_err());
+    assert!(Directory::exists(&sb.path("real/d")));
+    Ok(())
+}
