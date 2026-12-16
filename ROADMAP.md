@@ -43,6 +43,9 @@ its own crate, and an app depends only on what it uses:
 | .NET package | rustnet crate |
 |---|---|
 | `System.Runtime` (BCL) | `rustnet-system`, `rustnet-collections`, `rustnet-linq` |
+| `System.Threading`, `System.Threading.Tasks` | `rustnet-threading` |
+| `System.Threading.Channels` | `rustnet-threading-channels` |
+| `System.Linq.AsyncEnumerable` | `rustnet-linq-async` |
 | `Microsoft.Extensions.DependencyInjection.Abstractions` | `rustnet-extensions-dependency-injection-abstractions` |
 | `Microsoft.Extensions.DependencyInjection` | `rustnet-extensions-dependency-injection` |
 | `Microsoft.Extensions.Logging(.Abstractions/.Console)` | `rustnet-extensions-logging-*` |
@@ -104,7 +107,9 @@ Rules every package follows:
 | 1 | Collections | `System.Collections.Generic`: `List`, `Dictionary`, `SortedDictionary`, `HashSet`, `SortedSet`, `Queue`, `Stack`, collection initializers | ✅ done |
 | 1 | LINQ to Objects | `System.Linq`: filtering, projection, element, quantifier, aggregate, set, partitioning, ordering, grouping, join and conversion operators | ✅ done |
 | 2 | Dependency injection | `Microsoft.Extensions.DependencyInjection(.Abstractions)`: `ServiceCollection`, `ServiceDescriptor`, singleton/scoped/transient, `IServiceProvider`, `IServiceScopeFactory`, factories, open generics where Rust allows, keyed services, scope validation, disposal, `#[derive(Injectable)]` | ✅ done |
-| 3 | Async | `Task`/`Task<T>`, `ValueTask`, `async`/`await` interop, `CancellationToken`/`CancellationTokenSource`, `Task.WhenAll`/`WhenAny`/`Delay`, `IAsyncEnumerable` with async LINQ, `Channels`, `SemaphoreSlim`, `Timer`, `IAsyncDisposable` | planned |
+| 3 | Async | `Task`/`Task<T>`, `ValueTask`, `TaskCompletionSource`, `Task.Run`/`Delay`/`WhenAll`/`WhenAny`/`WaitAsync`/`ContinueWith`, `CancellationToken`/`CancellationTokenSource` (linked, `CancelAfter`), `SemaphoreSlim`, `Timer`, `PeriodicTimer`, `IAsyncDisposable` | ✅ done |
+| 3 | Channels | `System.Threading.Channels`: bounded and unbounded channels, `BoundedChannelFullMode`, `ChannelReader`/`ChannelWriter`, `ReadAllAsync` | next |
+| 3 | Async LINQ | `IAsyncEnumerable<T>` over `Stream`, `System.Linq.AsyncEnumerable` operators | planned |
 | 4 | Configuration and options | `Microsoft.Extensions.Configuration` (JSON, environment variables, command line, in-memory; binding to structs) and `IOptions<T>`/`IOptionsSnapshot<T>`/`IOptionsMonitor<T>`, registered via `add_options`/`configure` | planned |
 | 5 | Logging | `Microsoft.Extensions.Logging`: `ILogger<T>`, `ILoggerFactory`, log levels, scopes, structured message templates, console provider, category filters, registered via `add_logging` | planned |
 | 6 | Generic Host | `Microsoft.Extensions.Hosting`: `Host.CreateApplicationBuilder`, `IHostedService`/`BackgroundService`, graceful shutdown, environments | planned |
