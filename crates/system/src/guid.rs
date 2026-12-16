@@ -211,6 +211,19 @@ impl FromStr for Guid {
     }
 }
 
+impl crate::IFormattable for Guid {
+    /// `ToString(format, provider)`. `provider` is ignored, as in .NET.
+    fn format_to(
+        &self,
+        destination: &mut String,
+        format: &str,
+        _provider: Option<&dyn crate::globalization::IFormatProvider>,
+    ) -> Result<()> {
+        destination.push_str(&Guid::to_string_format(self, format)?);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

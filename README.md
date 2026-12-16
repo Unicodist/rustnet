@@ -34,7 +34,7 @@ fn main() -> rustnet::system::Result<()> {
 | Crate | .NET namespace | Contents |
 |-------|----------------|----------|
 | [`rustnet`](crates/rustnet) | all | Umbrella crate laid out by namespace, plus `prelude` |
-| [`rustnet-system`](crates/system) | `System`, `System.Text` | `Exception`, `Guid`, `DateTime`, `TimeSpan`, `StringBuilder`, `IDisposable` |
+| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `DateTime`, `TimeSpan`, `StringBuilder`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
 | [`rustnet-collections`](crates/collections) | `System.Collections.Generic` | `List`, `Dictionary`, `SortedDictionary`, `HashSet`, `SortedSet`, `Queue`, `Stack` |
 | [`rustnet-linq`](crates/linq) | `System.Linq` | `IEnumerable` operators, `Enumerable`, `Lookup`, `Grouping` |
 | [`rustnet-extensions-dependency-injection-abstractions`](crates/extensions/dependency-injection-abstractions) | `Microsoft.Extensions.DependencyInjection.Abstractions` | `ServiceCollection`, `ServiceDescriptor`, `IServiceProvider`, `Injectable`, `#[derive(Injectable)]` |
@@ -55,6 +55,10 @@ fn main() -> rustnet::system::Result<()> {
 | `try { … } catch (FormatException e) { … }` | `match f() { Err(e) if e.is(&ExceptionKind::FormatException) => … }` |
 | `dict.TryGetValue(k, out var v)` | `if let Some(v) = dict.try_get_value(&k)` |
 | `using var conn = Open();` | `let conn = Using::new(open());` |
+| `price.ToString("N2")` | `price.to_string_format("N2")?` |
+| `int.Parse(s, NumberStyles.AllowThousands)` | `i32::parse_styles(s, NumberStyles::ALLOW_THOUSANDS)?` |
+| `Math.Round(x, 2, MidpointRounding.AwayFromZero)` | `Math::round_digits_mode(x, 2, MidpointRounding::AwayFromZero)` |
+| `Convert.ToBase64String(bytes)` | `Convert::to_base64_string(&bytes)` |
 | `services.AddScoped<IOrders, Orders>()` | `services.add_scoped::<dyn IOrders, Orders>()` |
 | `class Orders(IDb db) : IOrders` | `#[derive(Injectable)] #[injectable(implements(dyn IOrders))] struct Orders { db: Arc<dyn IDb> }` |
 | `sp.GetRequiredService<IOrders>()` | `sp.get_required_service::<dyn IOrders>()?` |

@@ -51,3 +51,27 @@ fn exceptions_propagate_with_question_mark() {
     let err = parse_all(&["1", "x"]).unwrap_err();
     assert!(err.is(&ExceptionKind::FormatException));
 }
+
+#[test]
+fn system_numerics_formatting_and_conversion() -> rustnet::system::Result<()> {
+    use rustnet::system::globalization::{NumberFormatInfo, NumberStyles};
+
+    assert_eq!(1234.5678.to_string_format("N2")?, "1,234.57");
+    assert_eq!(255u8.to_string_format("X4")?, "00FF");
+    assert_eq!(i32::parse_styles("(1,000)", NumberStyles::NUMBER | NumberStyles::ALLOW_PARENTHESES)?, -1000);
+    assert_eq!(f64::try_parse("1e3"), Some(1000.0));
+
+    let mut nfi = NumberFormatInfo::new();
+    nfi.set_number_decimal_separator(",")?;
+    nfi.set_number_group_separator(".");
+    assert_eq!(1234.5.to_string_format_provider("N1", Some(&nfi))?, "1.234,5");
+
+    assert_eq!(Math::round_digits_mode(2.5, 0, MidpointRounding::AwayFromZero), 3.0);
+    assert_eq!(Math::clamp(15, 0, 10)?, 10);
+    assert!(Math::abs(i32::MIN).is_err());
+
+    assert_eq!(Convert::to_int32("  42 ")?, 42);
+    assert_eq!(Convert::to_base64_string(b"rustnet"), "cnVzdG5ldA==");
+    assert_eq!(Convert::to_string_base(255, 2)?, "11111111");
+    Ok(())
+}

@@ -14,10 +14,17 @@
 /// The `System` namespace.
 pub mod system {
     pub use rustnet_system::{
-        DateTime, DateTimeKind, DayOfWeek, DisposeAsyncFuture, DisposedFlag, Exception, ExceptionKind, Guid,
-        IAsyncDisposable, IDisposable, Result, StringExtensions, TimeSpan, Using, string, throw, throw_if_null, using,
+        Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DayOfWeek, DisposeAsyncFuture,
+        DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable, IConvertible, IDisposable, IFormattable,
+        INumberBase, IParsable, Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign,
+        MidpointRounding, Result, StringExtensions, TimeSpan, TypeCode, Using, string, throw, throw_if_null, using,
         using_async,
     };
+
+    /// `System.Globalization`
+    pub mod globalization {
+        pub use rustnet_system::globalization::{IFormatProvider, NumberFormatInfo, NumberStyles};
+    }
 
     /// `System.Text`
     pub mod text {
@@ -25,9 +32,10 @@ pub mod system {
     }
 
     /// `System.Collections`
-    #[cfg(feature = "collections")]
+    #[cfg(any(feature = "collections", feature = "immutable"))]
     pub mod collections {
         /// `System.Collections.Generic`
+        #[cfg(feature = "collections")]
         pub mod generic {
             pub use rustnet_collections::{
                 DefaultComparer, Dictionary, HashSet, IComparer, LinkedList, LinkedListNode, List, PriorityQueue,
@@ -36,11 +44,19 @@ pub mod system {
         }
 
         /// `System.Collections.ObjectModel`
+        #[cfg(feature = "collections")]
         pub mod object_model {
             pub use rustnet_collections::{ObservableCollection, ReadOnlyCollection, ReadOnlyDictionary};
         }
 
+        /// `System.Collections.Immutable`
+        #[cfg(feature = "immutable")]
+        pub mod immutable {
+            pub use rustnet_collections_immutable::*;
+        }
+
         /// `System.Collections.Specialized`
+        #[cfg(feature = "collections")]
         pub mod specialized {
             pub use rustnet_collections::{
                 EventToken, INotifyCollectionChanged, NotifyCollectionChangedAction, NotifyCollectionChangedEventArgs,
