@@ -763,8 +763,8 @@ pub(crate) fn number_to_string_format(
         if adjust > 0 && matches!(ch, b'#' | b'0' | b'.') {
             // Write the integer digits the format has no placeholders for.
             let real = (adjust as usize).min(digits_len);
-            for i in 0..real {
-                push_byte(out, number.digits[i]);
+            for &digit in &number.digits[..real] {
+                push_byte(out, digit);
                 maybe_group(out, dig_pos, &mut thousands_sep_ctr);
                 dig_pos -= 1;
                 adjust -= 1;
