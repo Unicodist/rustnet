@@ -5,7 +5,8 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`,
-//! `linq` and `dependency-injection` are on by default), so an app compiles only what it uses. See
+//! `linq` and `dependency-injection` are on by default; `threading` adds
+//! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -13,8 +14,9 @@
 /// The `System` namespace.
 pub mod system {
     pub use rustnet_system::{
-        DateTime, DateTimeKind, DayOfWeek, DisposedFlag, Exception, ExceptionKind, Guid, IDisposable, Result,
-        StringExtensions, TimeSpan, Using, string, throw, throw_if_null, using,
+        DateTime, DateTimeKind, DayOfWeek, DisposeAsyncFuture, DisposedFlag, Exception, ExceptionKind, Guid,
+        IAsyncDisposable, IDisposable, Result, StringExtensions, TimeSpan, Using, string, throw, throw_if_null, using,
+        using_async,
     };
 
     /// `System.Text`
@@ -61,6 +63,20 @@ pub mod system {
         pub use rustnet_collections::{EventToken, INotifyPropertyChanged, PropertyChangedEventArgs};
     }
 
+    /// `System.Threading`
+    #[cfg(feature = "threading")]
+    pub mod threading {
+        pub use rustnet_threading::{
+            CancellationToken, CancellationTokenRegistration, CancellationTokenSource, PeriodicTimer, SemaphoreSlim,
+            SemaphoreWaitAsync, Timeout, Timer, WhenCanceled,
+        };
+
+        /// `System.Threading.Tasks`
+        pub mod tasks {
+            pub use rustnet_threading::{Task, TaskCompletionSource, TaskStatus, ValueTask, WhenAny, YieldAwaitable};
+        }
+    }
+
     /// `System.Linq`
     #[cfg(feature = "linq")]
     pub mod linq {
@@ -85,8 +101,9 @@ pub mod microsoft {
     }
 }
 
-/// The equivalent of the default global usings of a .NET project
-/// (`System`, `System.Collections.Generic`, `System.Linq`, `System.Text`).
+/// The equivalent of the implicit global usings of a .NET project
+/// (`System`, `System.Collections.Generic`, `System.Linq`, `System.Text`,
+/// `System.Threading`, `System.Threading.Tasks`), for the enabled features.
 pub mod prelude {
     #[cfg(feature = "dependency-injection")]
     pub use crate::microsoft::extensions::dependency_injection::{
@@ -99,6 +116,10 @@ pub mod prelude {
     #[cfg(feature = "linq")]
     pub use crate::system::linq::*;
     pub use crate::system::text::*;
+    #[cfg(feature = "threading")]
+    pub use crate::system::threading::tasks::*;
+    #[cfg(feature = "threading")]
+    pub use crate::system::threading::*;
     pub use crate::system::*;
 }
 

@@ -13,6 +13,7 @@
 //! | `System.String` statics      | [`string`] module                         |
 //! | `System.String` methods      | [`StringExtensions`]                      |
 //! | `System.IDisposable`, `using`| [`IDisposable`], [`Using`], [`using()`]   |
+//! | `System.IAsyncDisposable`, `await using` | [`IAsyncDisposable`], [`using_async()`] |
 //!
 //! Conventions used across rustnet: type names match .NET, method names are
 //! the .NET names in `snake_case`, and members that throw in .NET return
@@ -26,7 +27,7 @@ mod text;
 mod time_span;
 
 pub use date_time::{DateTime, DateTimeKind, DayOfWeek};
-pub use disposable::{DisposedFlag, IDisposable, Using, using};
+pub use disposable::{DisposeAsyncFuture, DisposedFlag, IAsyncDisposable, IDisposable, Using, using, using_async};
 pub use exception::{Exception, ExceptionKind};
 pub use guid::Guid;
 pub use text::{StringBuilder, StringExtensions, string};
