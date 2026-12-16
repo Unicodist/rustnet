@@ -298,7 +298,11 @@ fn is_extended(p: &[u8]) -> bool {
 /// `\\?\`, `\??\` or `\\.\`
 fn is_device<const W: bool>(p: &[u8]) -> bool {
     W && (is_extended(p)
-        || (p.len() >= 4 && is_sep::<W>(p[0]) && is_sep::<W>(p[1]) && (p[2] == b'.' || p[2] == b'?') && is_sep::<W>(p[3])))
+        || (p.len() >= 4
+            && is_sep::<W>(p[0])
+            && is_sep::<W>(p[1])
+            && (p[2] == b'.' || p[2] == b'?')
+            && is_sep::<W>(p[3])))
 }
 
 /// `\\?\UNC\` or `\\.\UNC\`
@@ -395,7 +399,9 @@ fn join<const W: bool, S: AsRef<str>>(paths: &[S]) -> String {
         if part.is_empty() {
             continue;
         }
-        if !out.is_empty() && !is_sep::<W>(*out.as_bytes().last().expect("non-empty")) && !is_sep::<W>(part.as_bytes()[0])
+        if !out.is_empty()
+            && !is_sep::<W>(*out.as_bytes().last().expect("non-empty"))
+            && !is_sep::<W>(part.as_bytes()[0])
         {
             out.push(sep::<W>());
         }
@@ -485,7 +491,11 @@ fn get_path_root<const W: bool>(path: &str) -> Option<String> {
 
 fn trim_ending_directory_separator<const W: bool>(path: &str) -> &str {
     let p = path.as_bytes();
-    if p.last().is_some_and(|&b| is_sep::<W>(b)) && root_length::<W>(p) != p.len() { &path[..p.len() - 1] } else { path }
+    if p.last().is_some_and(|&b| is_sep::<W>(b)) && root_length::<W>(p) != p.len() {
+        &path[..p.len() - 1]
+    } else {
+        path
+    }
 }
 
 /// `PathInternal.NormalizeDirectorySeparators`: converts `/` to `\` on
@@ -541,8 +551,7 @@ pub(crate) fn remove_relative_segments<const W: bool>(path: &str, root_length: u
                 i += 2;
                 continue;
             }
-            if i + 2 < p.len() && (i + 3 == p.len() || is_sep::<W>(p[i + 3])) && p[i + 1] == b'.' && p[i + 2] == b'.'
-            {
+            if i + 2 < p.len() && (i + 3 == p.len() || is_sep::<W>(p[i + 3])) && p[i + 1] == b'.' && p[i + 2] == b'.' {
                 let mut s = out.len();
                 let mut found = false;
                 while s > skip {

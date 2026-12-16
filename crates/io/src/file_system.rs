@@ -1,9 +1,9 @@
 //! Attributes, timestamps and permissions shared by `File`, `Directory`,
 //! `FileInfo` and `DirectoryInfo`.
 
+use crate::UnixFileMode;
 use crate::error::{self, Target};
 use crate::flags::dotnet_flags;
-use crate::UnixFileMode;
 use rustnet_system::{DateTime, DateTimeKind, Exception, Result};
 use std::fs::{self, Metadata};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -87,9 +87,12 @@ pub(crate) fn to_system_time(value: DateTime, param: &str) -> Result<SystemTime>
     }
     let delta = i128::from(value.ticks()) - i128::from(UNIX_EPOCH_TICKS);
     let nanos = delta * 100;
-    let magnitude = Duration::new((nanos.unsigned_abs() / 1_000_000_000) as u64, (nanos.unsigned_abs() % 1_000_000_000) as u32);
+    let magnitude =
+        Duration::new((nanos.unsigned_abs() / 1_000_000_000) as u64, (nanos.unsigned_abs() % 1_000_000_000) as u32);
     let time = if nanos >= 0 { UNIX_EPOCH.checked_add(magnitude) } else { UNIX_EPOCH.checked_sub(magnitude) };
-    time.ok_or_else(|| Exception::argument_out_of_range(param, "The file time is out of the range the platform supports."))
+    time.ok_or_else(|| {
+        Exception::argument_out_of_range(param, "The file time is out of the range the platform supports.")
+    })
 }
 
 /// A snapshot of what `FileSystemInfo` reports about a path.
@@ -154,7 +157,8 @@ fn creation_time(meta: &Metadata) -> DateTime {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let ctime = UNIX_EPOCH + Duration::new(meta.ctime().max(0) as u64, meta.ctime_nsec().clamp(0, 999_999_999) as u32);
+        let ctime =
+            UNIX_EPOCH + Duration::new(meta.ctime().max(0) as u64, meta.ctime_nsec().clamp(0, 999_999_999) as u32);
         let oldest = meta.modified().map_or(ctime, |m| m.min(ctime));
         return to_date_time(oldest);
     }
@@ -215,22 +219,20 @@ fn attributes_of(_path: &str, meta: &Metadata) -> FileAttributes {
     if attributes.is_empty() { FileAttributes::NORMAL } else { attributes }
 }
 
-/// Whether the current user lacks write permission, by the owner, group
-/// and other bits that apply to them (as .NET decides `ReadOnly` on Unix).
+/// Whether the permission bits that apply to the current user (owner,
+/// group or other) allow reading but not writing, as .NET decides
+/// `ReadOnly` on Unix.
 #[cfg(unix)]
 fn is_read_only(mode: u32, uid: u32, gid: u32) -> bool {
-    // SAFETY: these calls have no preconditions.
-    let euid = unsafe { libc::geteuid() };
-    if euid == 0 {
-        return false;
-    }
-    if uid == euid {
-        return mode & 0o200 == 0;
+    let read_only = |read: u32, write: u32| mode & read != 0 && mode & write == 0;
+    // SAFETY: no preconditions.
+    if uid == unsafe { libc::geteuid() } {
+        return read_only(0o400, 0o200);
     }
     if is_group_member(gid) {
-        return mode & 0o020 == 0;
+        return read_only(0o040, 0o020);
     }
-    mode & 0o002 == 0
+    read_only(0o004, 0o002)
 }
 
 #[cfg(unix)]
@@ -262,7 +264,8 @@ fn platform_set_attributes(path: &str, meta: &Metadata, attributes: FileAttribut
     let mode = meta.permissions().mode();
     let new_mode = if attributes.has_flag(FileAttributes::READ_ONLY) { mode & !0o222 } else { mode | 0o200 };
     if new_mode != mode {
-        fs::set_permissions(path, fs::Permissions::from_mode(new_mode)).map_err(|e| error::map(e, path, Target::File))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(new_mode))
+            .map_err(|e| error::map(e, path, Target::File))?;
     }
     #[cfg(target_vendor = "apple")]
     {
@@ -271,7 +274,8 @@ fn platform_set_attributes(path: &str, meta: &Metadata, attributes: FileAttribut
         let hidden = attributes.has_flag(FileAttributes::HIDDEN);
         let new_flags = if hidden { flags | libc::UF_HIDDEN } else { flags & !libc::UF_HIDDEN };
         if new_flags != flags {
-            let c_path = std::ffi::CString::new(path).map_err(|_| Exception::argument("path", "Null character in path."))?;
+            let c_path =
+                std::ffi::CString::new(path).map_err(|_| Exception::argument("path", "Null character in path."))?;
             // SAFETY: valid NUL-terminated path.
             if unsafe { libc::chflags(c_path.as_ptr(), new_flags) } != 0 {
                 return Err(error::map(std::io::Error::last_os_error(), path, Target::File));
@@ -473,7 +477,7 @@ mod tests {
     fn flags_format_like_dotnet() {
         assert_eq!((FileAttributes::HIDDEN | FileAttributes::READ_ONLY).to_string(), "ReadOnly, Hidden");
         assert_eq!(FileAttributes::NORMAL.to_string(), "Normal");
-        assert_eq!(FileAttributes::from_bits(0x1_0000_0).to_string(), "1048576");
+        assert_eq!(FileAttributes::from_bits(0x0010_0000).to_string(), "1048576");
         assert!((FileAttributes::DIRECTORY | FileAttributes::HIDDEN).has_flag(FileAttributes::DIRECTORY));
     }
 }

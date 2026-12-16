@@ -8,11 +8,13 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["collections", "linq"]
+default = ["collections", "linq", "io"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
+## `System.IO`
+io = ["dep:rustnet-io"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -20,6 +22,7 @@ wasm_js = ["rustnet-system/wasm_js"]
 rustnet-system.workspace = true
 rustnet-collections = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
+rustnet-io = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -28,6 +31,11 @@ criterion = { version = "0.5", default-features = false, features = ["cargo_benc
 name = "collections_linq"
 harness = false
 required-features = ["linq"]
+
+[[bench]]
+name = "io"
+harness = false
+required-features = ["io"]
 
 [[example]]
 name = "hello_world"

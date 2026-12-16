@@ -1,12 +1,14 @@
 //! `System.IO.File`: static operations on files.
 
+use crate::Path;
 use crate::error::{self, Target};
-use crate::file_stream::{FileAccess, FileMode, FileOptions, FileShare, FileStream, FileStreamOptions, UnixFileMode, open_file};
+use crate::file_stream::{
+    FileAccess, FileMode, FileOptions, FileShare, FileStream, FileStreamOptions, UnixFileMode, open_file,
+};
 use crate::file_system::{self, FileAttributes, TimeKind};
 use crate::file_system_info::FileSystemInfo;
 use crate::text_reader::{StreamReader, TextReader};
 use crate::text_writer::{NEW_LINE, StreamWriter, TextWriter};
-use crate::Path;
 use rustnet_system::{DateTime, Encoding, Exception, Result};
 use std::fs;
 use std::io::{Read, Write};
@@ -302,7 +304,8 @@ impl File {
         match fs::remove_file(&full) {
             Ok(()) => Ok(()),
             Err(e) if file_system::is_not_found(&e) => {
-                let parent_missing = Path::get_directory_name(&full).is_some_and(|d| !fs::metadata(d).is_ok_and(|m| m.is_dir()));
+                let parent_missing =
+                    Path::get_directory_name(&full).is_some_and(|d| !fs::metadata(d).is_ok_and(|m| m.is_dir()));
                 if parent_missing { Err(error::directory_not_found(&full)) } else { Ok(()) }
             }
             Err(e) => {

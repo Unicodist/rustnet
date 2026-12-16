@@ -1,11 +1,11 @@
 //! `System.IO.Directory`: static operations on directories.
 
+use crate::Path;
 use crate::enumeration::{EnumerationOptions, Enumerator, Kind, SearchOption};
 use crate::error::{self, Target};
 use crate::file_stream::UnixFileMode;
 use crate::file_system::{self, TimeKind};
 use crate::file_system_info::{DirectoryInfo, FileSystemInfo};
-use crate::Path;
 use rustnet_system::{DateTime, Exception, Result};
 use std::fs;
 
@@ -96,20 +96,44 @@ macro_rules! enumerate_family {
 }
 
 impl Directory {
-    enumerate_family!(Kind::Files, "Files",
-        get_files, get_files_with_pattern, get_files_with_search_option, get_files_with_options,
-        enumerate_files, enumerate_files_with_pattern, enumerate_files_with_search_option, enumerate_files_with_options);
+    enumerate_family!(
+        Kind::Files,
+        "Files",
+        get_files,
+        get_files_with_pattern,
+        get_files_with_search_option,
+        get_files_with_options,
+        enumerate_files,
+        enumerate_files_with_pattern,
+        enumerate_files_with_search_option,
+        enumerate_files_with_options
+    );
 
-    enumerate_family!(Kind::Directories, "Directories",
-        get_directories, get_directories_with_pattern, get_directories_with_search_option, get_directories_with_options,
-        enumerate_directories, enumerate_directories_with_pattern, enumerate_directories_with_search_option,
-        enumerate_directories_with_options);
+    enumerate_family!(
+        Kind::Directories,
+        "Directories",
+        get_directories,
+        get_directories_with_pattern,
+        get_directories_with_search_option,
+        get_directories_with_options,
+        enumerate_directories,
+        enumerate_directories_with_pattern,
+        enumerate_directories_with_search_option,
+        enumerate_directories_with_options
+    );
 
-    enumerate_family!(Kind::Both, "FileSystemEntries",
-        get_file_system_entries, get_file_system_entries_with_pattern, get_file_system_entries_with_search_option,
+    enumerate_family!(
+        Kind::Both,
+        "FileSystemEntries",
+        get_file_system_entries,
+        get_file_system_entries_with_pattern,
+        get_file_system_entries_with_search_option,
         get_file_system_entries_with_options,
-        enumerate_file_system_entries, enumerate_file_system_entries_with_pattern,
-        enumerate_file_system_entries_with_search_option, enumerate_file_system_entries_with_options);
+        enumerate_file_system_entries,
+        enumerate_file_system_entries_with_pattern,
+        enumerate_file_system_entries_with_search_option,
+        enumerate_file_system_entries_with_options
+    );
 
     /// `Directory.CreateDirectory(path)`: creates the directory and any
     /// missing parents. An existing directory is fine; an existing file is
@@ -195,7 +219,9 @@ impl Directory {
         let full = checked_full_path(path)?;
         match fs::symlink_metadata(&full) {
             Err(e) => Err(error::map(e, &full, Target::Directory)),
-            Ok(m) if m.file_type().is_symlink() => remove_link(&full).map_err(|e| error::map(e, &full, Target::Directory)),
+            Ok(m) if m.file_type().is_symlink() => {
+                remove_link(&full).map_err(|e| error::map(e, &full, Target::Directory))
+            }
             Ok(m) if !m.is_dir() => Err(invalid_directory_name(&full)),
             Ok(_) => fs::remove_dir_all(&full).map_err(|e| error::map(e, &full, Target::Directory)),
         }

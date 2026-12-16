@@ -24,7 +24,17 @@ impl<T: Read + Write + Seek> Buffered<T> {
     pub(crate) fn new(inner: T, capacity: usize, seekable: bool, pos: u64) -> Self {
         // A buffer of 0 or 1 byte means "unbuffered", as in .NET.
         let capacity = if capacity <= 1 { 0 } else { capacity };
-        Self { inner, buf: Vec::new(), capacity, read_pos: 0, read_len: 0, write_pos: 0, pos, seekable, append_start: None }
+        Self {
+            inner,
+            buf: Vec::new(),
+            capacity,
+            read_pos: 0,
+            read_len: 0,
+            write_pos: 0,
+            pos,
+            seekable,
+            append_start: None,
+        }
     }
 
     pub(crate) fn buffer_size(&self) -> usize {
@@ -172,7 +182,8 @@ impl<T: Read + Write + Seek> Buffered<T> {
             if abs < 0 {
                 return Err(error::seek_before_begin());
             }
-            let abs = u64::try_from(abs).map_err(|_| Exception::argument_out_of_range("offset", "Offset too large."))?;
+            let abs =
+                u64::try_from(abs).map_err(|_| Exception::argument_out_of_range("offset", "Offset too large."))?;
             if let Some(start) = self.append_start {
                 if abs < start {
                     return Err(append_overwrite());

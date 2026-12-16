@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(Encoding::UNICODE.get_string(&[0x00, 0xD8, b'a', 0]), "\u{FFFD}a");
         assert_eq!(Encoding::UNICODE.get_string(&[0x00, 0xDC]), "\u{FFFD}");
         assert_eq!(Encoding::UNICODE.get_string(&[0x00, 0xD8]), "\u{FFFD}");
-        assert_eq!(Encoding::UNICODE.get_string(&[b'a']), "\u{FFFD}");
+        assert_eq!(Encoding::UNICODE.get_string(b"a"), "\u{FFFD}");
         // Out-of-range UTF-32.
         assert_eq!(Encoding::UTF32.get_string(&0x110000u32.to_le_bytes()), "\u{FFFD}");
         assert_eq!(Encoding::UTF32.get_string(&[1, 2]), "\u{FFFD}");
@@ -627,7 +627,7 @@ mod tests {
         let mut decoder = Encoding::UTF8.get_decoder();
         let mut out = String::new();
         decoder.get_chars(&[0xE2], &mut out, false);
-        decoder.get_chars(&[b'x'], &mut out, false);
+        decoder.get_chars(b"x", &mut out, false);
         assert_eq!(out, "\u{FFFD}x");
         decoder.get_chars(&[0xF0, 0x9F], &mut out, false);
         decoder.get_chars(&[], &mut out, true);

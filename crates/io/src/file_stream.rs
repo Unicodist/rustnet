@@ -1,10 +1,10 @@
 //! `System.IO.FileStream` and the enums that control how files are opened.
 
+use crate::Path;
 use crate::buffered::Buffered;
 use crate::error::{self, Target};
 use crate::flags::dotnet_flags;
 use crate::stream::Stream;
-use crate::Path;
 use rustnet_system::{Exception, IDisposable, Result};
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -217,20 +217,15 @@ impl FileStreamOptions {
         }
         if self.preallocation_size > 0 {
             if !access.can_write() {
-                return Err(Exception::argument(
-                    "value",
-                    "Preallocation size can be requested only in write mode.",
-                ));
+                return Err(Exception::argument("value", "Preallocation size can be requested only in write mode."));
             }
             if !matches!(mode, FileMode::Create | FileMode::CreateNew) {
-                return Err(Exception::argument(
-                    "value",
-                    "Preallocation size can be requested only for new files.",
-                ));
+                return Err(Exception::argument("value", "Preallocation size can be requested only for new files."));
             }
         }
         if let Some(mode) = self.unix_create_mode {
-            if !matches!(self.mode, FileMode::Create | FileMode::CreateNew | FileMode::OpenOrCreate | FileMode::Append) {
+            if !matches!(self.mode, FileMode::Create | FileMode::CreateNew | FileMode::OpenOrCreate | FileMode::Append)
+            {
                 return Err(Exception::argument(
                     "UnixCreateMode",
                     "UnixCreateMode can only be used with file modes that can create a new file.",
@@ -647,15 +642,12 @@ mod platform {
             let rc = unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, len) };
             if rc != 0 {
                 let err = io::Error::last_os_error();
-                match err.raw_os_error() {
-                    Some(libc::ENOSPC | libc::EFBIG) => {
-                        let _ = std::fs::remove_file(path);
-                        return Err(Exception::io(format!(
-                            "Failed to create '{path}' with allocation size '{size}' because the disk was full."
-                        )));
-                    }
-                    // Not supported by this file system: a hint only.
-                    _ => {}
+                // Other errors mean the file system cannot preallocate: it is only a hint.
+                if let Some(libc::ENOSPC | libc::EFBIG) = err.raw_os_error() {
+                    let _ = std::fs::remove_file(path);
+                    return Err(Exception::io(format!(
+                        "Failed to create '{path}' with allocation size '{size}' because the disk was full."
+                    )));
                 }
             }
         }
@@ -713,7 +705,9 @@ mod platform {
 
     pub(super) fn preallocate(file: &std::fs::File, size: u64, path: &str) -> Result<()> {
         use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_ALLOCATION_INFO, FileAllocationInfo, SetFileInformationByHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ALLOCATION_INFO, FileAllocationInfo, SetFileInformationByHandle,
+        };
         let info = FILE_ALLOCATION_INFO { AllocationSize: size as i64 };
         // SAFETY: valid handle and a correctly sized info struct.
         let ok = unsafe {

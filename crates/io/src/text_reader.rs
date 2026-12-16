@@ -373,7 +373,10 @@ impl<R: Read> IDisposable for StreamReader<R> {
 
 impl<R: Read> std::fmt::Debug for StreamReader<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StreamReader").field("encoding", &self.encoding).field("buffered", &(self.text.len() - self.pos)).finish()
+        f.debug_struct("StreamReader")
+            .field("encoding", &self.encoding)
+            .field("buffered", &(self.text.len() - self.pos))
+            .finish()
     }
 }
 
@@ -429,7 +432,8 @@ impl<S: AsRef<str>> TextReader for StringReader<S> {
         match memchr::memchr2(b'\r', b'\n', rest.as_bytes()) {
             Some(i) => {
                 line.push_str(&rest[..i]);
-                let skip = if rest.as_bytes()[i] == b'\r' && rest.as_bytes().get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+                let skip =
+                    if rest.as_bytes()[i] == b'\r' && rest.as_bytes().get(i + 1) == Some(&b'\n') { 2 } else { 1 };
                 self.pos += i + skip;
             }
             None => {
@@ -500,7 +504,7 @@ mod tests {
 
     #[test]
     fn peek_read_and_end() {
-        let mut reader = StreamReader::new(&"a😀".as_bytes()[..]);
+        let mut reader = StreamReader::new("a😀".as_bytes());
         assert!(!reader.end_of_stream().unwrap());
         assert_eq!(reader.peek().unwrap(), Some('a'));
         assert_eq!(reader.read().unwrap(), Some('a'));

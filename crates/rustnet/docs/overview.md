@@ -24,3 +24,4 @@ assert_eq!(sb.to_string(), "games, books");
 | `System.Text`                 | [`system::text`]                        |
 | `System.Collections.Generic`  | [`system::collections::generic`]        |
 | `System.Linq`                 | [`system::linq`]                        |
+| `System.IO`                   | `system::io` (feature `io`)             |

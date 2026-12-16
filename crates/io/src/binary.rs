@@ -181,8 +181,9 @@ impl<R: Read> BinaryReader<R> {
     /// encoded integer.
     pub fn read_string(&mut self) -> Result<String> {
         let len = self.read_7bit_encoded_int()?;
-        let len = usize::try_from(len)
-            .map_err(|_| Exception::io(format!("BinaryReader encountered an invalid string length of {len} characters.")))?;
+        let len = usize::try_from(len).map_err(|_| {
+            Exception::io(format!("BinaryReader encountered an invalid string length of {len} characters."))
+        })?;
         let mut bytes = vec![0u8; len];
         self.fill(&mut bytes)?;
         Ok(self.encoding.get_string_from_vec(bytes))
@@ -442,11 +443,11 @@ mod tests {
 
     #[test]
     fn matches_dotnet_wire_format() {
-        assert_eq!(written(|w| w.write(&0x0102_0304i32).unwrap()), [4, 3, 2, 1]);
-        assert_eq!(written(|w| w.write(&true).unwrap()), [1]);
+        assert_eq!(written(|w| w.write(0x0102_0304i32).unwrap()), [4, 3, 2, 1]);
+        assert_eq!(written(|w| w.write(true).unwrap()), [1]);
         assert_eq!(written(|w| w.write("ab").unwrap()), [2, b'a', b'b']);
         assert_eq!(written(|w| w.write(&[9u8, 8][..]).unwrap()), [9, 8]);
-        assert_eq!(written(|w| w.write(&'é').unwrap()), [0xC3, 0xA9]);
+        assert_eq!(written(|w| w.write('é').unwrap()), [0xC3, 0xA9]);
         assert_eq!(written(|w| w.write_7bit_encoded_int(300).unwrap()), [0xAC, 0x02]);
         assert_eq!(written(|w| w.write_7bit_encoded_int(-1).unwrap()), [0xFF, 0xFF, 0xFF, 0xFF, 0x0F]);
         let long = "x".repeat(200);
@@ -457,14 +458,14 @@ mod tests {
     #[test]
     fn round_trips_everything() {
         let bytes = written(|w| {
-            w.write(&-5i8).unwrap();
-            w.write(&u16::MAX).unwrap();
-            w.write(&i64::MIN).unwrap();
-            w.write(&u128::MAX).unwrap();
-            w.write(&1.25f32).unwrap();
+            w.write(-5i8).unwrap();
+            w.write(u16::MAX).unwrap();
+            w.write(i64::MIN).unwrap();
+            w.write(u128::MAX).unwrap();
+            w.write(1.25f32).unwrap();
             w.write("").unwrap();
-            w.write(&String::from("😀")).unwrap();
-            w.write(&'z').unwrap();
+            w.write(String::from("😀")).unwrap();
+            w.write('z').unwrap();
             w.write_7bit_encoded_int(i32::MIN).unwrap();
             w.write_7bit_encoded_int64(i64::MAX).unwrap();
         });
@@ -493,7 +494,7 @@ mod tests {
     #[test]
     fn chars_in_other_encodings() {
         let mut w = BinaryWriter::with_encoding(MemoryStream::new(), Encoding::UNICODE);
-        w.write(&'é').unwrap();
+        w.write('é').unwrap();
         w.write("hi").unwrap();
         let bytes = w.into_inner().unwrap().to_array();
         assert_eq!(bytes, [0xE9, 0, 4, b'h', 0, b'i', 0]);

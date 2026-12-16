@@ -100,9 +100,9 @@ pub trait TextWriter {
         let mut adapter = Adapter { writer: self, error: None };
         match fmt::write(&mut adapter, args) {
             Ok(()) => Ok(()),
-            Err(_) => Err(adapter
-                .error
-                .unwrap_or_else(|| Exception::format("A Display implementation returned an error."))),
+            Err(_) => {
+                Err(adapter.error.unwrap_or_else(|| Exception::format("A Display implementation returned an error.")))
+            }
         }
     }
 }

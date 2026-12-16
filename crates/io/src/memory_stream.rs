@@ -57,7 +57,14 @@ impl MemoryStream {
     /// `new MemoryStream(byte[] buffer, bool writable)`
     pub fn from_buffer_writable(buffer: Vec<u8>, writable: bool) -> MemoryStream {
         let capacity = buffer.len();
-        MemoryStream { buf: buffer, position: 0, fixed_capacity: Some(capacity), writable, exposable: false, open: true }
+        MemoryStream {
+            buf: buffer,
+            position: 0,
+            fixed_capacity: Some(capacity),
+            writable,
+            exposable: false,
+            open: true,
+        }
     }
 
     /// `new MemoryStream(byte[], int, int, bool writable, bool publiclyVisible)`
@@ -102,9 +109,8 @@ impl MemoryStream {
     /// `UnauthorizedAccessException` for a stream over a caller's buffer
     /// that was not created publicly visible.
     pub fn get_buffer(&self) -> Result<&[u8]> {
-        self.try_get_buffer().ok_or_else(|| {
-            Exception::unauthorized_access("MemoryStream's internal buffer cannot be accessed.")
-        })
+        self.try_get_buffer()
+            .ok_or_else(|| Exception::unauthorized_access("MemoryStream's internal buffer cannot be accessed."))
     }
 
     /// `TryGetBuffer(out ArraySegment<byte>)`

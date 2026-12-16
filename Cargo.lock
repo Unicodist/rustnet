@@ -304,6 +304,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "rustnet-collections",
+ "rustnet-io",
  "rustnet-linq",
  "rustnet-system",
 ]

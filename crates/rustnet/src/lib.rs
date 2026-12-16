@@ -4,8 +4,8 @@
 //! type names match .NET, and methods use the .NET names in `snake_case`.
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
-//! umbrella crate re-exports them behind Cargo features (`collections` and
-//! `linq` are on by default), so an app compiles only what it uses. See
+//! umbrella crate re-exports them behind Cargo features (`collections`, `linq`
+//! and `io` are on by default), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -33,6 +33,12 @@ pub mod system {
         }
     }
 
+    /// `System.IO`
+    #[cfg(feature = "io")]
+    pub mod io {
+        pub use rustnet_io::*;
+    }
+
     /// `System.Linq`
     #[cfg(feature = "linq")]
     pub mod linq {
@@ -43,10 +49,17 @@ pub mod system {
 }
 
 /// The equivalent of the default global usings of a .NET project
-/// (`System`, `System.Collections.Generic`, `System.Linq`, `System.Text`).
+/// (`System`, `System.Collections.Generic`, `System.IO`, `System.Linq`,
+/// `System.Text`).
+///
+/// `System.IO` brings `File`, `Path` and `Directory`, which share names
+/// with `std::fs::File` and `std::path::Path`; an explicit `use` of the std
+/// type takes precedence over the prelude's glob import.
 pub mod prelude {
     #[cfg(feature = "collections")]
     pub use crate::system::collections::generic::*;
+    #[cfg(feature = "io")]
+    pub use crate::system::io::*;
     #[cfg(feature = "linq")]
     pub use crate::system::linq::*;
     pub use crate::system::text::*;

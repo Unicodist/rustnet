@@ -124,7 +124,12 @@ pub trait Stream: Read + Write + Seek + IDisposable {
     /// least `minimum_bytes` bytes are in `buffer` and returns how many were
     /// read. At the end of the stream it throws `EndOfStreamException`, or
     /// returns the shorter count when `throw_on_end_of_stream` is false.
-    fn read_at_least(&mut self, buffer: &mut [u8], minimum_bytes: usize, throw_on_end_of_stream: bool) -> Result<usize> {
+    fn read_at_least(
+        &mut self,
+        buffer: &mut [u8],
+        minimum_bytes: usize,
+        throw_on_end_of_stream: bool,
+    ) -> Result<usize> {
         if minimum_bytes > buffer.len() {
             return Err(Exception::argument_out_of_range(
                 "minimumBytes",

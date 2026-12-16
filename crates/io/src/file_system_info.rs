@@ -1,5 +1,6 @@
 //! `System.IO.FileSystemInfo`, `FileInfo` and `DirectoryInfo`.
 
+use crate::Path;
 use crate::directory::{self, Directory};
 use crate::enumeration::{EntryEnumerator, EnumerationOptions, Enumerator, Kind, SearchOption};
 use crate::error::{self, Target};
@@ -8,7 +9,6 @@ use crate::file_stream::{FileAccess, FileMode, FileShare, FileStream, FileStream
 use crate::file_system::{self, FileAttributes, Status, TimeKind};
 use crate::text_reader::StreamReader;
 use crate::text_writer::StreamWriter;
-use crate::Path;
 use rustnet_system::{DateTime, Exception, Result};
 use std::fmt;
 use std::sync::OnceLock;
@@ -457,20 +457,50 @@ impl DirectoryInfo {
         Directory::create_symbolic_link(&self.info.full, path_to_target).map(drop)
     }
 
-    info_enumeration!(FileInfo, Kind::Files, "Files", FileInfoEnumerator,
-        get_files, get_files_with_pattern, get_files_with_search_option, get_files_with_options,
-        enumerate_files, enumerate_files_with_pattern, enumerate_files_with_search_option, enumerate_files_with_options);
+    info_enumeration!(
+        FileInfo,
+        Kind::Files,
+        "Files",
+        FileInfoEnumerator,
+        get_files,
+        get_files_with_pattern,
+        get_files_with_search_option,
+        get_files_with_options,
+        enumerate_files,
+        enumerate_files_with_pattern,
+        enumerate_files_with_search_option,
+        enumerate_files_with_options
+    );
 
-    info_enumeration!(DirectoryInfo, Kind::Directories, "Directories", DirectoryInfoEnumerator,
-        get_directories, get_directories_with_pattern, get_directories_with_search_option, get_directories_with_options,
-        enumerate_directories, enumerate_directories_with_pattern, enumerate_directories_with_search_option,
-        enumerate_directories_with_options);
+    info_enumeration!(
+        DirectoryInfo,
+        Kind::Directories,
+        "Directories",
+        DirectoryInfoEnumerator,
+        get_directories,
+        get_directories_with_pattern,
+        get_directories_with_search_option,
+        get_directories_with_options,
+        enumerate_directories,
+        enumerate_directories_with_pattern,
+        enumerate_directories_with_search_option,
+        enumerate_directories_with_options
+    );
 
-    info_enumeration!(FileSystemInfo, Kind::Both, "FileSystemInfos", FileSystemInfoEnumerator,
-        get_file_system_infos, get_file_system_infos_with_pattern, get_file_system_infos_with_search_option,
+    info_enumeration!(
+        FileSystemInfo,
+        Kind::Both,
+        "FileSystemInfos",
+        FileSystemInfoEnumerator,
+        get_file_system_infos,
+        get_file_system_infos_with_pattern,
+        get_file_system_infos_with_search_option,
         get_file_system_infos_with_options,
-        enumerate_file_system_infos, enumerate_file_system_infos_with_pattern,
-        enumerate_file_system_infos_with_search_option, enumerate_file_system_infos_with_options);
+        enumerate_file_system_infos,
+        enumerate_file_system_infos_with_pattern,
+        enumerate_file_system_infos_with_search_option,
+        enumerate_file_system_infos_with_options
+    );
 }
 
 macro_rules! info_iterator {

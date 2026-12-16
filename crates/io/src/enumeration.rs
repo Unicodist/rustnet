@@ -1,10 +1,10 @@
 //! Directory enumeration: `SearchOption`, `EnumerationOptions`, wildcard
 //! matching and the lazy enumerator behind `Directory.Enumerate*`.
 
+use crate::Path;
 use crate::error::{self, Target};
 use crate::file_system::FileAttributes;
 use crate::path::{IGNORE_CASE, eq_ignore_case_char};
-use crate::Path;
 use rustnet_system::{Exception, Result};
 use std::collections::VecDeque;
 use std::fs;
@@ -374,7 +374,8 @@ impl Enumerator {
             }
             if skip.intersects(FileAttributes::READ_ONLY | FileAttributes::REPARSE_POINT) {
                 let path = entry.path();
-                let attributes = crate::file_system::status(&path.to_string_lossy()).ok().flatten().map(|s| s.attributes);
+                let attributes =
+                    crate::file_system::status(&path.to_string_lossy()).ok().flatten().map(|s| s.attributes);
                 return attributes.is_some_and(|a| a.intersects(skip));
             }
             false
@@ -428,13 +429,18 @@ impl Enumerator {
                 Err(_) => continue,
             };
             let is_symlink = file_type.is_symlink();
-            let is_directory = file_type.is_dir() || (is_symlink && fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()));
+            let is_directory =
+                file_type.is_dir() || (is_symlink && fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()));
             if Self::skip_by_attributes(&self.options, &entry, &name) {
                 continue;
             }
             let path = Path::join(directory, &name);
             let depth = *depth;
-            if is_directory && !is_symlink && self.options.recurse_subdirectories && depth < self.options.max_recursion_depth {
+            if is_directory
+                && !is_symlink
+                && self.options.recurse_subdirectories
+                && depth < self.options.max_recursion_depth
+            {
                 self.pending.push_back((path.clone(), depth + 1));
             }
             let wanted = match self.kind {
