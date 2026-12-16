@@ -1,6 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/system", "crates/collections", "crates/linq", "crates/io", "crates/rustnet"]
+members = [
+    "crates/system",
+    "crates/collections",
+    "crates/linq",
+    "crates/io",
+    "crates/extensions/dependency-injection-abstractions",
+    "crates/extensions/dependency-injection",
+    "crates/extensions/dependency-injection-macros",
+    "crates/rustnet",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,3 +24,6 @@ rustnet-system = { path = "crates/system", version = "0.1.0" }
 rustnet-collections = { path = "crates/collections", version = "0.1.0" }
 rustnet-linq = { path = "crates/linq", version = "0.1.0" }
 rustnet-io = { path = "crates/io", version = "0.1.0" }
+rustnet-extensions-dependency-injection-abstractions = { path = "crates/extensions/dependency-injection-abstractions", version = "0.1.0" }
+rustnet-extensions-dependency-injection = { path = "crates/extensions/dependency-injection", version = "0.1.0" }
+rustnet-extensions-dependency-injection-macros = { path = "crates/extensions/dependency-injection-macros", version = "0.1.0" }
