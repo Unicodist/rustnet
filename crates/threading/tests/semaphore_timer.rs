@@ -270,3 +270,29 @@ async fn using_async_disposes_after_body() {
 }
 
 use std::future::Future;
+
+#[test]
+fn timer_callbacks_never_overlap_across_change() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let overlaps = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (a, o, c) = (active.clone(), overlaps.clone(), calls.clone());
+    let timer = Timer::new(
+        move || {
+            if a.fetch_add(1, Ordering::SeqCst) > 0 {
+                o.fetch_add(1, Ordering::SeqCst);
+            }
+            std::thread::sleep(ms(20));
+            a.fetch_sub(1, Ordering::SeqCst);
+            c.fetch_add(1, Ordering::SeqCst);
+        },
+        TimeSpan::ZERO,
+        TimeSpan::ZERO,
+    )
+    .unwrap();
+    std::thread::sleep(ms(5)); // first callback running
+    timer.change(TimeSpan::ZERO, TimeSpan::ZERO).unwrap();
+    std::thread::sleep(ms(80));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+}

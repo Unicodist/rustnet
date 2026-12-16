@@ -78,9 +78,17 @@ impl Inner {
     /// A panicking callback does not stop the others; the first panic is
     /// resumed once all have run.
     fn cancel(&self) {
-        if self.state.compare_exchange(NOT_CANCELED, NOTIFYING, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return;
+        if self.try_begin_cancel() {
+            self.notify();
         }
+    }
+
+    /// Moves to NOTIFYING; `true` for the one caller that should run the callbacks.
+    fn try_begin_cancel(&self) -> bool {
+        self.state.compare_exchange(NOT_CANCELED, NOTIFYING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    fn notify(&self) {
         let timer = lock(&self.source).timer.take();
         if let Some(timer) = timer {
             timer.abort();
@@ -262,9 +270,14 @@ impl CancellationTokenSource {
                 source.timer = Some(runtime::spawn(async move {
                     tokio::time::sleep(d).await;
                     if let Some(inner) = weak.upgrade() {
-                        // A later `cancel_after` or `try_reset` replaced this timer.
-                        if lock(&inner.source).timer_generation == generation {
-                            inner.cancel();
+                        // Check the schedule and start canceling under one lock, so a
+                        // concurrent `cancel_after` or `try_reset` either wins or sees us.
+                        let won = {
+                            let source = lock(&inner.source);
+                            source.timer_generation == generation && inner.try_begin_cancel()
+                        };
+                        if won {
+                            inner.notify();
                         }
                     }
                 }));

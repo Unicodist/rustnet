@@ -189,9 +189,9 @@ impl SemaphoreSlim {
         Ok(previous)
     }
 
-    /// Gives `count` slots to the oldest waiters and keeps the rest free.
-    /// Wakes the waiters after unlocking.
-    fn hand_out<'a>(&'a self, mut waiters: MutexGuard<'a, WaiterList<Waker>>, mut count: usize) {
+    /// Gives `count` slots to the oldest waiters and keeps the rest free,
+    /// all under the lock; wakes the waiters after unlocking.
+    fn hand_out(&self, mut waiters: MutexGuard<'_, WaiterList<Waker>>, mut count: usize) {
         let mut wake = WakeList::new();
         while count > 0 {
             match waiters.pop_front() {
@@ -199,11 +199,6 @@ impl SemaphoreSlim {
                 None => break,
             }
             count -= 1;
-            if wake.is_full() {
-                drop(waiters);
-                wake.wake_all();
-                waiters = self.lock();
-            }
         }
         if count > 0 {
             self.permits.fetch_add(count, Ordering::AcqRel);

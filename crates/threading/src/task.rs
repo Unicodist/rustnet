@@ -114,10 +114,10 @@ unsafe impl<T: Send> Send for Promise<T> {}
 unsafe impl<T: Send> Sync for Promise<T> {}
 
 impl<T> Promise<T> {
-    fn new(status: TaskStatus) -> Self {
+    fn new() -> Self {
         Self {
             state: AtomicU8::new(PENDING),
-            status: AtomicU8::new(status as u8),
+            status: AtomicU8::new(TaskStatus::WaitingForActivation as u8),
             result: UnsafeCell::new(None),
             waker: AtomicWaker::new(),
             task_taken: AtomicBool::new(false),
@@ -137,8 +137,14 @@ impl<T> Promise<T> {
         true
     }
 
+    /// The final status once complete; until then, the initial one. Derived
+    /// from `state` so it never runs ahead of `poll_ready`.
     fn status(&self) -> TaskStatus {
-        TaskStatus::from_u8(self.status.load(Ordering::Acquire))
+        if self.is_complete() {
+            TaskStatus::from_u8(self.status.load(Ordering::Acquire))
+        } else {
+            TaskStatus::WaitingForActivation
+        }
     }
 
     fn is_complete(&self) -> bool {
@@ -935,7 +941,7 @@ pub struct TaskCompletionSource<T> {
 impl<T> TaskCompletionSource<T> {
     /// `new TaskCompletionSource<TResult>()`
     pub fn new() -> Self {
-        Self { promise: Arc::new(Promise::new(TaskStatus::WaitingForActivation)) }
+        Self { promise: Arc::new(Promise::new()) }
     }
 
     /// The `Task` property.

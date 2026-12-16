@@ -358,3 +358,30 @@ fn debug_formats() {
 }
 
 use std::future::Future;
+
+#[test]
+fn blocking_on_a_task_from_inside_a_pool_task_does_not_hang() {
+    let outer = Task::run(async {
+        let inner = Task::run(async { Ok(1) });
+        // Sync-over-async on a pool worker: the freshly spawned task must still run.
+        let v = inner.result()?;
+        let mut more = Task::run(async { Ok(2) });
+        more.wait()?;
+        Ok(v + more.result()?)
+    });
+    assert_eq!(outer.wait_async(Duration::from_secs(10)).result().unwrap(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn blocking_after_exhausting_the_coop_budget_returns() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for i in 0..1000 {
+        tx.send(i).unwrap();
+    }
+    for _ in 0..1000 {
+        rx.recv().await.unwrap();
+    }
+    let done = Task::run(async { Ok(5) });
+    std::thread::sleep(ms(10));
+    assert_eq!(done.result().unwrap(), 5);
+}

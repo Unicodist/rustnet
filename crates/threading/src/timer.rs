@@ -31,7 +31,8 @@ struct TimerState {
 /// due time, then optionally every period.
 ///
 /// Callbacks of one timer never overlap: if a callback outlasts the period,
-/// the next one starts as soon as it returns. Dropping the timer stops it.
+/// the next one starts as soon as it returns. A callback that panics stops
+/// the timer. Dropping the timer stops it.
 ///
 /// ```
 /// use rustnet_threading::{Task, Timer, Timeout};
@@ -52,7 +53,9 @@ struct TimerState {
 /// # Ok::<(), rustnet_system::Exception>(())
 /// ```
 pub struct Timer {
+    /// Called with `running` held, so callbacks never overlap, even across `change`.
     callback: Callback,
+    running: Arc<Mutex<()>>,
     state: Mutex<TimerState>,
 }
 
@@ -70,8 +73,11 @@ impl Timer {
         due_time: impl Into<TimeSpan>,
         period: impl Into<TimeSpan>,
     ) -> Result<Self> {
-        let timer =
-            Self { callback: Arc::new(callback), state: Mutex::new(TimerState { task: None, disposed: false }) };
+        let timer = Self {
+            callback: Arc::new(callback),
+            running: Arc::default(),
+            state: Mutex::new(TimerState { task: None, disposed: false }),
+        };
         timer.change(due_time, period)?;
         Ok(timer)
     }
@@ -93,15 +99,19 @@ impl Timer {
             old.abort();
         }
         if let Some(due) = due {
-            let callback = self.callback.clone();
+            let (callback, running) = (self.callback.clone(), self.running.clone());
+            let fire = move || {
+                let _running = running.lock().unwrap_or_else(|e| e.into_inner());
+                callback();
+            };
             state.task = Some(runtime::spawn(async move {
                 tokio::time::sleep(due).await;
-                callback();
+                fire();
                 if let Some(period) = period {
                     let mut ticks = interval(period, MissedTickBehavior::Delay);
                     loop {
                         ticks.tick().await;
-                        callback();
+                        fire();
                     }
                 }
             }));

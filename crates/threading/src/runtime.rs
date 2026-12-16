@@ -80,12 +80,28 @@ thread_local! {
 
 /// Blocks the current thread until `future` completes or `timeout` elapses.
 /// Returns `None` on timeout; the future is left as it is and can be polled again.
+///
+/// On a worker of a multi-threaded Tokio runtime, the worker hands its queued
+/// tasks to another thread first (`block_in_place`), so a task spawned just
+/// before blocking still runs. Tokio's cooperative budget is lifted while
+/// blocking, so a caller that used up its budget cannot spin forever.
 pub(crate) fn block_on_timeout<F: Future + Unpin>(future: &mut F, timeout: Option<Duration>) -> Option<F::Output> {
+    let on_multi_thread_runtime =
+        Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if on_multi_thread_runtime {
+        tokio::task::block_in_place(|| park_until(future, timeout))
+    } else {
+        park_until(future, timeout)
+    }
+}
+
+fn park_until<F: Future + Unpin>(future: &mut F, timeout: Option<Duration>) -> Option<F::Output> {
+    let mut future = tokio::task::unconstrained(future);
     let deadline = timeout.map(|t| Instant::now().checked_add(t));
     THREAD_WAKER.with(|waker| {
         let mut cx = Context::from_waker(waker);
         loop {
-            if let Poll::Ready(output) = std::pin::Pin::new(&mut *future).poll(&mut cx) {
+            if let Poll::Ready(output) = std::pin::Pin::new(&mut future).poll(&mut cx) {
                 return Some(output);
             }
             match deadline {
