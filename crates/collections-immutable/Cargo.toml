@@ -1,0 +1,12 @@
+[package]
+name = "rustnet-collections-immutable"
+description = "System.Collections.Immutable: persistent ImmutableList, ImmutableDictionary, ImmutableHashSet, ImmutableSortedSet, ImmutableStack, ImmutableQueue, ImmutableArray and builders."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+imbl.workspace = true
+rustnet-system.workspace = true
