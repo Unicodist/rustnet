@@ -251,8 +251,8 @@ impl Directory {
             return Err(error::directory_not_found(&source));
         }
         if fs::symlink_metadata(dest_cmp).is_ok() {
-            // Renaming to another spelling of the same entry (e.g. only the
-            // case, on a case-insensitive volume) is allowed.
+            // Changing only the case of the name on a case-insensitive
+            // volume is allowed.
             if !file_system::is_respelling(source_cmp, dest_cmp) {
                 return Err(Exception::io(format!(
                     "Cannot create '{dest}' because a file or directory with the same name already exists."

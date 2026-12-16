@@ -488,14 +488,13 @@ fn move_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
     if source == dest {
         return Ok(());
     }
-    // Another spelling of the source's own name (e.g. changing only the case
-    // on a case-insensitive volume): just rename. Hard links are not this.
+    // Changing only the case of the name on a case-insensitive volume:
+    // `dest` is the source itself, so just rename.
     if file_system::is_respelling(source, dest) {
         return fs::rename(source, dest).map_err(|e| error::map(e, dest, Target::File));
     }
-    let same_entry = file_system::same_entry(source, dest);
     if !overwrite {
-        if same_entry || fs::symlink_metadata(dest).is_ok() {
+        if fs::symlink_metadata(dest).is_ok() {
             return Err(error::already_exists(dest));
         }
         #[cfg(unix)]
@@ -512,16 +511,10 @@ fn move_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
             }
         }
     }
-    if same_entry {
-        // `dest` is the source itself (e.g. through a symlinked parent).
-        return Ok(());
-    }
-    // rename() between two hard links to one file does nothing; the move
-    // still has to leave only `dest`.
-    #[cfg(unix)]
-    if file_system::same_file(source, dest) {
-        return fs::remove_file(source).map_err(|e| error::map(e, source, Target::File));
-    }
+    // As in .NET, overwriting a hard link to the source is rename(), which
+    // POSIX defines as doing nothing: both names stay. Unlinking the source
+    // instead would risk deleting a file's only name when `dest` is merely
+    // another path to it (a symlinked parent, another Unicode form).
     match fs::rename(source, dest) {
         Ok(()) => Ok(()),
         Err(e) if is_cross_device(&e) => {

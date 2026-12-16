@@ -511,8 +511,8 @@ fn moving_between_hard_links() -> Result<()> {
     // Two names of one file are still two files for Move.
     assert_eq!(File::move_(&a, &b).unwrap_err().kind(), &ExceptionKind::IOException);
     assert!(Directory::move_(&a, &b).is_err());
+    // Overwriting is rename(), which leaves both links (as in .NET).
     File::move_with_overwrite(&a, &b, true)?;
-    assert!(!File::exists(&a));
     assert_eq!(File::read_all_text(&b)?, "x");
     Ok(())
 }
