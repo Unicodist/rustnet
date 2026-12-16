@@ -1,7 +1,6 @@
 //! Structured log values: what a message template hole holds.
 
-use crate::numeric;
-use rustnet_system::{DateTime, Exception, Guid, TimeSpan};
+use rustnet_system::{DateTime, Exception, Guid, IFormattable, TimeSpan};
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
@@ -95,54 +94,54 @@ impl<'a> LogValue<'a> {
         })
     }
 
-    /// The bit width of an integer variant (for two's complement in `X`).
-    fn integer_bits(&self) -> u32 {
-        match self {
-            LogValue::I8(_) | LogValue::U8(_) => 8,
-            LogValue::I16(_) | LogValue::U16(_) => 16,
-            LogValue::I32(_) | LogValue::U32(_) => 32,
-            LogValue::I64(_) | LogValue::U64(_) => 64,
-            _ => 128,
-        }
-    }
-
     /// Whether this is [`LogValue::Null`].
     pub fn is_null(&self) -> bool {
         matches!(self, LogValue::Null)
     }
 
+    /// The value as `IFormattable`, for the variants that have .NET format strings.
+    fn as_formattable(&self) -> Option<&dyn IFormattable> {
+        Some(match self {
+            LogValue::I8(v) => v,
+            LogValue::I16(v) => v,
+            LogValue::I32(v) => v,
+            LogValue::I64(v) => v,
+            LogValue::I128(v) => v,
+            LogValue::U8(v) => v,
+            LogValue::U16(v) => v,
+            LogValue::U32(v) => v,
+            LogValue::U64(v) => v,
+            LogValue::U128(v) => v,
+            LogValue::F32(v) => v,
+            LogValue::F64(v) => v,
+            LogValue::DateTime(v) => v,
+            LogValue::Guid(v) => v,
+            _ => return None,
+        })
+    }
+
     /// Writes the value with an optional .NET format string (the part after
-    /// `:` in `{Amount:N2}`). Numbers support the standard numeric formats
-    /// `C`, `D`, `E`, `F`, `G`, `N`, `P`, `R` and `X` with a precision;
-    /// `DateTime`, `TimeSpan` and `Guid` support their own format strings.
-    /// Other values, and formats a value does not understand, fall back to
-    /// the default formatting, as `string.Format` does for types that are
-    /// not `IFormattable`.
+    /// `:` in `{Amount:N2}`), in the invariant culture. Numbers, `DateTime`
+    /// and `Guid` support every standard and custom format through
+    /// [`IFormattable`]. Other values, and invalid formats, fall back to the
+    /// default formatting, as `string.Format` does for types that are not
+    /// `IFormattable`.
     pub fn write_formatted(&self, out: &mut dyn fmt::Write, format: Option<&str>) -> fmt::Result {
-        let format = format.filter(|f| !f.is_empty());
-        if let Some(format) = format {
-            let handled = match *self {
-                _ if self.as_i128().is_some() => {
-                    numeric::write_integer(out, self.as_i128().unwrap_or_default(), self.integer_bits(), format)?
-                }
-                LogValue::F64(v) => numeric::write_float(out, v, false, format)?,
-                LogValue::F32(v) => numeric::write_float(out, v as f64, true, format)?,
-                LogValue::DateTime(v) => match v.to_string_format(format) {
-                    Ok(s) => out.write_str(&s).map(|_| true)?,
-                    Err(_) => false,
-                },
-                LogValue::Guid(v) => match v.to_string_format(format) {
-                    Ok(s) => out.write_str(&s).map(|_| true)?,
-                    Err(_) => false,
-                },
-                _ => false,
-            };
-            if handled {
-                return Ok(());
+        if let (Some(format), Some(formattable)) = (format.filter(|f| !f.is_empty()), self.as_formattable()) {
+            let mut text = String::new();
+            if formattable.format_to(&mut text, format, None).is_ok() {
+                return out.write_str(&text);
             }
         }
         write!(out, "{self}")
     }
+}
+
+/// `double.ToString()`: .NET's shortest round-trip form (`1E+15`, `∞`).
+fn write_float(f: &mut fmt::Formatter<'_>, value: &dyn IFormattable) -> fmt::Result {
+    let mut text = String::new();
+    value.format_to(&mut text, "", None).map_err(|_| fmt::Error)?;
+    f.write_str(&text)
 }
 
 impl fmt::Display for LogValue<'_> {
@@ -161,8 +160,8 @@ impl fmt::Display for LogValue<'_> {
             LogValue::U32(v) => fmt::Display::fmt(&v, f),
             LogValue::U64(v) => fmt::Display::fmt(&v, f),
             LogValue::U128(v) => fmt::Display::fmt(&v, f),
-            LogValue::F32(v) => numeric::write_round_trip(f, v as f64, true),
-            LogValue::F64(v) => numeric::write_round_trip(f, v, false),
+            LogValue::F32(v) => write_float(f, &v),
+            LogValue::F64(v) => write_float(f, &v),
             LogValue::Str(v) => f.write_str(v),
             LogValue::DateTime(v) => fmt::Display::fmt(&v, f),
             LogValue::TimeSpan(v) => fmt::Display::fmt(&v, f),
@@ -515,5 +514,33 @@ pub mod capture {
         fn __log_value(&self) -> LogValue<'a> {
             LogValue::Debug(self.0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fmt(value: LogValue<'_>, format: &str) -> String {
+        let mut s = String::new();
+        value.write_formatted(&mut s, Some(format)).unwrap();
+        s
+    }
+
+    #[test]
+    fn dotnet_formatting() {
+        assert_eq!(LogValue::F64(1e20).to_string(), "1E+20");
+        assert_eq!(LogValue::F64(0.1).to_string(), "0.1");
+        assert_eq!(LogValue::F32(0.1).to_string(), "0.1");
+        assert_eq!(LogValue::F64(f64::INFINITY).to_string(), "Infinity");
+        assert_eq!(LogValue::Bool(true).to_string(), "True");
+        assert_eq!(LogValue::Null.to_string(), "(null)");
+        assert_eq!(fmt(LogValue::F64(1234.5678), "N2"), "1,234.57");
+        assert_eq!(fmt(LogValue::F64(0.5), "0.00"), "0.50");
+        assert_eq!(fmt(LogValue::I32(-1), "X"), "FFFFFFFF");
+        assert_eq!(fmt(LogValue::I8(-1), "X"), "FF");
+        assert_eq!(fmt(LogValue::I32(42), "D5"), "00042");
+        assert_eq!(fmt(LogValue::Str("x"), "N2"), "x", "non-formattable values ignore the format");
+        assert_eq!(fmt(LogValue::F64(1.5), "Q"), "1.5", "invalid formats fall back");
     }
 }

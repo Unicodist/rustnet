@@ -63,7 +63,6 @@ extern crate self as rustnet_extensions_logging_abstractions;
 mod event_id;
 mod log_level;
 mod logger;
-mod numeric;
 mod scope;
 mod state;
 mod template;
