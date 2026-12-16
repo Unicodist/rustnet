@@ -499,6 +499,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-extensions-logging-console"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging",
+ "rustnet-extensions-options",
+ "rustnet-system",
+]
+
+[[package]]
 name = "rustnet-extensions-logging-macros"
 version = "0.1.0"
 dependencies = [

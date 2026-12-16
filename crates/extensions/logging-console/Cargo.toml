@@ -1,0 +1,18 @@
+[package]
+name = "rustnet-extensions-logging-console"
+description = "Microsoft.Extensions.Logging.Console for Rust: the console logger with simple, systemd and JSON formatters."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-logging.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
+arc-swap = "1.7"
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
