@@ -375,6 +375,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-extensions-options"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-primitives",
+ "rustnet-system",
+]
+
+[[package]]
+name = "rustnet-extensions-primitives"
+version = "0.1.0"
+dependencies = [
+ "rustnet-system",
+]
+
+[[package]]
 name = "rustnet-linq"
 version = "0.1.0"
 dependencies = [

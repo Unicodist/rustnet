@@ -7,6 +7,8 @@ members = [
     "crates/extensions/dependency-injection-abstractions",
     "crates/extensions/dependency-injection",
     "crates/extensions/dependency-injection-macros",
+    "crates/extensions/primitives",
+    "crates/extensions/options",
     "crates/rustnet",
 ]
 
@@ -25,3 +27,5 @@ rustnet-linq = { path = "crates/linq", version = "0.1.0" }
 rustnet-extensions-dependency-injection-abstractions = { path = "crates/extensions/dependency-injection-abstractions", version = "0.1.0" }
 rustnet-extensions-dependency-injection = { path = "crates/extensions/dependency-injection", version = "0.1.0" }
 rustnet-extensions-dependency-injection-macros = { path = "crates/extensions/dependency-injection-macros", version = "0.1.0" }
+rustnet-extensions-primitives = { path = "crates/extensions/primitives", version = "0.1.0" }
+rustnet-extensions-options = { path = "crates/extensions/options", version = "0.1.0" }
