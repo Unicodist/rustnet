@@ -256,7 +256,9 @@ impl File {
         Self::move_with_overwrite(source_file_name, dest_file_name, false)
     }
 
-    /// `File.Move(source, dest, overwrite)`
+    /// `File.Move(source, dest, overwrite)`. As in .NET, when `dest` is a
+    /// hard link to the source the move is a plain rename: on Unix that
+    /// does nothing and both names remain; on Windows only `dest` remains.
     pub fn move_with_overwrite(source_file_name: &str, dest_file_name: &str, overwrite: bool) -> Result<()> {
         error::validate_path(source_file_name, "sourceFileName")?;
         error::validate_path(dest_file_name, "destFileName")?;

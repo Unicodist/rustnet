@@ -1,7 +1,6 @@
 //! Attributes, timestamps and permissions shared by `File`, `Directory`,
 //! `FileInfo` and `DirectoryInfo`.
 
-use crate::Path;
 use crate::UnixFileMode;
 use crate::error::{self, Target};
 use crate::flags::dotnet_flags;
@@ -279,13 +278,12 @@ pub(crate) fn same_file(a: &str, b: &str) -> bool {
     }
 }
 
-/// Whether moving `a` to `b` only changes the case of the file name of one
-/// entry on a case-insensitive platform (Windows, macOS), as .NET allows in
-/// `File.Move`/`Directory.Move`: the names differ only in case and both
-/// paths reach the same file.
+/// Whether moving `a` to `b` only changes the case of its path on a
+/// case-insensitive platform (Windows, macOS), which .NET's
+/// `File.Move`/`Directory.Move` allow: the full paths differ only in case
+/// and reach the same file.
 pub(crate) fn is_respelling(a: &str, b: &str) -> bool {
-    let (name_a, name_b) = (Path::get_file_name(a), Path::get_file_name(b));
-    crate::path::IGNORE_CASE && name_a != name_b && crate::path::eq_ignore_case(name_a, name_b) && same_file(a, b)
+    crate::path::IGNORE_CASE && a != b && crate::path::eq_ignore_case(a, b) && same_file(a, b)
 }
 
 #[cfg(windows)]

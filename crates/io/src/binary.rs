@@ -66,12 +66,18 @@ impl<R: Read> BinaryReader<R> {
         &self.inner
     }
 
-    /// `BaseStream`, mutably. Bytes the reader held read ahead (see
-    /// [`base_stream`](Self::base_stream)) are dropped, so seeking the
-    /// stream works as in .NET.
+    /// `BaseStream`, mutably. Bytes the reader holds read ahead (see
+    /// [`base_stream`](Self::base_stream)) are kept, so reading the position
+    /// loses nothing; after seeking the stream, call
+    /// [`discard_read_ahead`](Self::discard_read_ahead).
     pub fn base_stream_mut(&mut self) -> &mut R {
-        self.pushback.clear();
         &mut self.inner
+    }
+
+    /// Drops the bytes the reader holds read ahead, like
+    /// `StreamReader.DiscardBufferedData`. Call it after seeking the stream.
+    pub fn discard_read_ahead(&mut self) {
+        self.pushback.clear();
     }
 
     /// The underlying stream. Bytes the reader held read ahead (see
@@ -611,7 +617,13 @@ mod tests {
         let mut r = BinaryReader::new(MemoryStream::from(vec![b'x', 0xE2, 0x82]));
         assert_eq!(r.read_byte().unwrap(), b'x');
         assert!(r.read_char().is_err());
+        // Held bytes survive plain access to the stream...
+        assert_eq!(r.base_stream_mut().position().unwrap(), 3);
+        assert_eq!(r.read_bytes(2).unwrap(), [0xE2, 0x82]);
+        // ...and are dropped on request after a seek.
+        assert!(r.read_char().is_err());
         r.base_stream_mut().set_position(0).unwrap();
+        r.discard_read_ahead();
         assert_eq!(r.read_byte().unwrap(), b'x');
     }
 
