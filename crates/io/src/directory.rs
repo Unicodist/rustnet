@@ -177,6 +177,7 @@ impl Directory {
             const ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
             let suffix: String = bytes.iter().map(|b| char::from(ALPHABET[usize::from(*b) % 36])).collect();
             let path = format!("{temp}{prefix}{suffix}");
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {

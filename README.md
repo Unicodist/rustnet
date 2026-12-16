@@ -34,9 +34,10 @@ fn main() -> rustnet::system::Result<()> {
 | Crate | .NET namespace | Contents |
 |-------|----------------|----------|
 | [`rustnet`](crates/rustnet) | all | Umbrella crate laid out by namespace, plus `prelude` |
-| [`rustnet-system`](crates/system) | `System`, `System.Text` | `Exception`, `Guid`, `DateTime`, `TimeSpan`, `StringBuilder`, `IDisposable` |
+| [`rustnet-system`](crates/system) | `System`, `System.Text` | `Exception`, `Guid`, `DateTime`, `TimeSpan`, `StringBuilder`, `Encoding`, `IDisposable` |
 | [`rustnet-collections`](crates/collections) | `System.Collections.Generic` | `List`, `Dictionary`, `SortedDictionary`, `HashSet`, `SortedSet`, `Queue`, `Stack` |
 | [`rustnet-linq`](crates/linq) | `System.Linq` | `IEnumerable` operators, `Enumerable`, `Lookup`, `Grouping` |
+| [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter` |
 
 ## Coming from C#
 
@@ -52,6 +53,9 @@ fn main() -> rustnet::system::Result<()> {
 | `try { … } catch (FormatException e) { … }` | `match f() { Err(e) if e.is(&ExceptionKind::FormatException) => … }` |
 | `dict.TryGetValue(k, out var v)` | `if let Some(v) = dict.try_get_value(&k)` |
 | `using var conn = Open();` | `let conn = Using::new(open());` |
+| `File.ReadAllText(path)` | `File::read_all_text(path)?` |
+| `foreach (var line in File.ReadLines(p))` | `for line in File::read_lines(p)? { let line = line?; … }` |
+| `using var w = new StreamWriter(path); w.WriteLine(x);` | `let mut w = StreamWriter::from_path(path)?; w.write_line(x)?;` |
 
 The full set of conventions and the plan for DI, configuration, logging,
 hosting, async and ASP.NET-style web are in [ROADMAP.md](ROADMAP.md).

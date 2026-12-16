@@ -44,6 +44,7 @@ jobs:
         run: |
           cargo clippy -p rustnet --no-default-features -- -D warnings
           cargo clippy -p rustnet --no-default-features --features collections -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features io -- -D warnings
           cargo test -p rustnet --no-default-features --doc
           RUSTDOCFLAGS="-D warnings" cargo doc -p rustnet --no-default-features --no-deps
       - run: cargo doc --workspace --no-deps

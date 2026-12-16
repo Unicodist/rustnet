@@ -122,6 +122,7 @@ fn disposed(message: &str) -> Exception {
     Exception::of_kind(ExceptionKind::ObjectDisposedException, message)
 }
 
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
 enum Class {
     NotFound,
     PathNotFound,
