@@ -5,7 +5,7 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`,
-//! `linq` and `dependency-injection` are on by default), so an app compiles only what it uses. See
+//! `linq`, `dependency-injection` and `options` are on by default), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -54,6 +54,20 @@ pub mod microsoft {
         pub mod dependency_injection {
             pub use rustnet_extensions_dependency_injection::*;
         }
+
+        /// `Microsoft.Extensions.Primitives`: change tokens.
+        #[cfg(feature = "primitives")]
+        pub mod primitives {
+            pub use rustnet_extensions_primitives::*;
+        }
+
+        /// `Microsoft.Extensions.Options`: `IOptions<T>`,
+        /// `IOptionsSnapshot<T>`, `IOptionsMonitor<T>` and the
+        /// `services.configure::<T>(...)` extensions.
+        #[cfg(feature = "options")]
+        pub mod options {
+            pub use rustnet_extensions_options::*;
+        }
     }
 }
 
@@ -65,6 +79,10 @@ pub mod prelude {
         FromServiceProvider, IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
         ServiceCollectionContainerBuilderExtensions, ServiceDescriptor, ServiceLifetime, ServiceProvider,
         ServiceProviderExt, ServiceProviderOptions, ServiceScope,
+    };
+    #[cfg(feature = "options")]
+    pub use crate::microsoft::extensions::options::{
+        IOptions, IOptionsMonitor, IOptionsSnapshot, OptionsServiceCollectionExtensions,
     };
     #[cfg(feature = "collections")]
     pub use crate::system::collections::generic::*;

@@ -16,6 +16,7 @@
 //! | `class Greeter : IGreeter` | [`ServiceCast`] / [`implements!`] |
 //! | open generics such as `ILogger<T>` | [`FromServiceProvider`] fields |
 //! | `ActivatorUtilities.CreateInstance<T>` | [`ActivatorUtilities::create_instance`] |
+//! | extra `TDep` type parameters, `[FromServices]` | [`FromServices`] |
 //!
 //! ## `#[derive(Injectable)]` errors
 //!
@@ -62,11 +63,13 @@ extern crate self as rustnet_extensions_dependency_injection_abstractions;
 
 mod collection;
 mod descriptor;
+mod from_services;
 mod key;
 mod provider;
 
 pub use collection::ServiceCollection;
 pub use descriptor::{ServiceDescriptor, ServiceFactory, ServiceImplementation, ServiceLifetime};
+pub use from_services::FromServices;
 pub use key::{ServiceIdentifier, ServiceKey, ServiceType};
 pub use provider::{
     Dependency, DependencyKind, FromServiceProvider, IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCast,
