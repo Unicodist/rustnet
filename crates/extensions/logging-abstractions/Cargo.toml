@@ -1,0 +1,29 @@
+[package]
+name = "rustnet-extensions-logging-abstractions"
+description = "Microsoft.Extensions.Logging.Abstractions for Rust: ILogger, ILogger<T>, LogLevel, scopes and structured log macros."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["dependency-injection"]
+## `Logger<T>` injection through `#[derive(Injectable)]` (implements `FromServiceProvider`).
+dependency-injection = ["dep:rustnet-extensions-dependency-injection-abstractions"]
+## Compile-time maximum level, like the `log` crate's `max_level_*` features:
+## log macros above the level compile to nothing. The lowest enabled feature wins.
+max_level_off = []
+max_level_critical = []
+max_level_error = []
+max_level_warning = []
+max_level_information = []
+max_level_debug = []
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-logging-macros.workspace = true
+rustnet-extensions-dependency-injection-abstractions = { workspace = true, optional = true }
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
