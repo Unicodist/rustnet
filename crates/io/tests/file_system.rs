@@ -265,7 +265,7 @@ fn directories_and_enumeration() -> Result<()> {
 
     let mut dirs = Directory::get_directories_with_search_option(&src, "*", SearchOption::AllDirectories)?;
     dirs.sort();
-    assert_eq!(dirs, [Path::combine(&src, "nested"), Path::combine(&src, "nested/deep")]);
+    assert_eq!(dirs, [Path::combine(&src, "nested"), Path::combine_all(&[src.as_str(), "nested", "deep"])]);
     assert_eq!(Directory::get_file_system_entries(&src)?.len(), 5);
 
     let specials = EnumerationOptions { return_special_directories: true, ..EnumerationOptions::new() };
