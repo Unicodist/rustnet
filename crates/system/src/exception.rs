@@ -34,16 +34,26 @@ pub enum ExceptionKind {
     KeyNotFoundException,
     /// `System.IndexOutOfRangeException`
     IndexOutOfRangeException,
+    /// `System.ArithmeticException`
+    ArithmeticException,
     /// `System.OverflowException`
     OverflowException,
     /// `System.DivideByZeroException`
     DivideByZeroException,
+    /// `System.InvalidCastException`
+    InvalidCastException,
     /// `System.ObjectDisposedException`
     ObjectDisposedException,
     /// `System.TimeoutException`
     TimeoutException,
     /// `System.OperationCanceledException`
     OperationCanceledException,
+    /// `System.Threading.Tasks.TaskCanceledException`
+    TaskCanceledException,
+    /// `System.Threading.SemaphoreFullException`
+    SemaphoreFullException,
+    /// `System.Threading.Channels.ChannelClosedException`
+    ChannelClosedException,
     /// `System.IO.IOException`
     IOException,
     /// `System.IO.FileNotFoundException`
@@ -68,11 +78,16 @@ impl ExceptionKind {
             Self::FormatException => "System.FormatException",
             Self::KeyNotFoundException => "System.Collections.Generic.KeyNotFoundException",
             Self::IndexOutOfRangeException => "System.IndexOutOfRangeException",
+            Self::ArithmeticException => "System.ArithmeticException",
             Self::OverflowException => "System.OverflowException",
             Self::DivideByZeroException => "System.DivideByZeroException",
+            Self::InvalidCastException => "System.InvalidCastException",
             Self::ObjectDisposedException => "System.ObjectDisposedException",
             Self::TimeoutException => "System.TimeoutException",
             Self::OperationCanceledException => "System.OperationCanceledException",
+            Self::TaskCanceledException => "System.Threading.Tasks.TaskCanceledException",
+            Self::SemaphoreFullException => "System.Threading.SemaphoreFullException",
+            Self::ChannelClosedException => "System.Threading.Channels.ChannelClosedException",
             Self::IOException => "System.IO.IOException",
             Self::FileNotFoundException => "System.IO.FileNotFoundException",
             Self::Custom(name) => name,
@@ -97,11 +112,18 @@ impl ExceptionKind {
             Self::FormatException => "One of the identified items was in an invalid format.",
             Self::KeyNotFoundException => "The given key was not present in the dictionary.",
             Self::IndexOutOfRangeException => "Index was outside the bounds of the array.",
+            Self::ArithmeticException => "Overflow or underflow in the arithmetic operation.",
             Self::OverflowException => "Arithmetic operation resulted in an overflow.",
             Self::DivideByZeroException => "Attempted to divide by zero.",
+            Self::InvalidCastException => "Specified cast is not valid.",
             Self::ObjectDisposedException => "Cannot access a disposed object.",
             Self::TimeoutException => "The operation has timed out.",
             Self::OperationCanceledException => "The operation was canceled.",
+            Self::TaskCanceledException => "A task was canceled.",
+            Self::SemaphoreFullException => {
+                "Adding the specified count to the semaphore would cause it to exceed its maximum count."
+            }
+            Self::ChannelClosedException => "The channel has been closed.",
             Self::IOException => "I/O error occurred.",
             Self::FileNotFoundException => "Unable to find the specified file.",
             Self::SystemException => "System error.",
@@ -119,6 +141,9 @@ impl ExceptionKind {
             (Self::ArgumentNullException | Self::ArgumentOutOfRangeException, Self::ArgumentException) => true,
             (Self::FileNotFoundException, Self::IOException) => true,
             (Self::ObjectDisposedException, Self::InvalidOperationException) => true,
+            (Self::OverflowException | Self::DivideByZeroException, Self::ArithmeticException) => true,
+            (Self::TaskCanceledException, Self::OperationCanceledException) => true,
+            (Self::ChannelClosedException, Self::InvalidOperationException) => true,
             (Self::Custom(_), _) | (_, Self::Custom(_)) => false,
             (Self::Exception, _) => false,
             (_, Self::SystemException) => true,
@@ -263,6 +288,26 @@ impl Exception {
         Self::with_default_message(ExceptionKind::OverflowException)
     }
 
+    /// `new OverflowException(message)`
+    pub fn overflow_with_message(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::OverflowException, message)
+    }
+
+    /// `new ArithmeticException(message)`
+    pub fn arithmetic(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::ArithmeticException, message)
+    }
+
+    /// `new DivideByZeroException()`
+    pub fn divide_by_zero() -> Self {
+        Self::with_default_message(ExceptionKind::DivideByZeroException)
+    }
+
+    /// `new InvalidCastException(message)`
+    pub fn invalid_cast(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::InvalidCastException, message)
+    }
+
     /// `new ObjectDisposedException(objectName)`
     pub fn object_disposed(object_name: impl Into<String>) -> Self {
         let name = object_name.into();
@@ -270,6 +315,31 @@ impl Exception {
             ExceptionKind::ObjectDisposedException,
             format!("Cannot access a disposed object.\nObject name: '{name}'."),
         )
+    }
+
+    /// `new OperationCanceledException()`
+    pub fn operation_canceled() -> Self {
+        Self::with_default_message(ExceptionKind::OperationCanceledException)
+    }
+
+    /// `new TaskCanceledException()`
+    pub fn task_canceled() -> Self {
+        Self::with_default_message(ExceptionKind::TaskCanceledException)
+    }
+
+    /// `new TimeoutException()`
+    pub fn timeout() -> Self {
+        Self::with_default_message(ExceptionKind::TimeoutException)
+    }
+
+    /// `new SemaphoreFullException()`
+    pub fn semaphore_full() -> Self {
+        Self::with_default_message(ExceptionKind::SemaphoreFullException)
+    }
+
+    /// `new ChannelClosedException()`
+    pub fn channel_closed() -> Self {
+        Self::with_default_message(ExceptionKind::ChannelClosedException)
     }
 
     /// Sets the `ParamName` property.
@@ -450,6 +520,12 @@ mod tests {
         assert!(c.is(&ExceptionKind::Exception));
         assert!(!c.is(&ExceptionKind::SystemException));
         assert_eq!(c.kind().name(), "OrderException");
+        let t = Exception::task_canceled();
+        assert!(t.is(&ExceptionKind::OperationCanceledException));
+        assert!(t.is(&ExceptionKind::SystemException));
+        assert!(!Exception::operation_canceled().is(&ExceptionKind::TaskCanceledException));
+        assert!(Exception::channel_closed().is(&ExceptionKind::InvalidOperationException));
+        assert_eq!(t.to_string(), "System.Threading.Tasks.TaskCanceledException: A task was canceled.");
     }
 
     #[test]

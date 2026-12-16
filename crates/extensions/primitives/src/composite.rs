@@ -3,6 +3,7 @@
 use crate::{CallbackRegistration, ChangeCallback, IChangeToken, TriggerChangeToken};
 use rustnet_system::IDisposable;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// `CompositeChangeToken`: changes when any of its tokens changes.
@@ -30,15 +31,30 @@ struct Inner {
     // registration (as .NET does lazily) and disposed once any child fires.
     children: OnceLock<()>,
     registrations: Mutex<Vec<CallbackRegistration>>,
+    // Set when the composite is dropped: from then on, the child
+    // registrations are released as soon as no callback is waiting on it.
+    dropped: AtomicBool,
 }
 
 impl Inner {
-    fn fire(&self) {
+    fn release_children(&self) {
         let registrations = std::mem::take(&mut *self.registrations.lock().unwrap_or_else(PoisonError::into_inner));
         for mut r in registrations {
             r.dispose();
         }
+    }
+
+    fn fire(&self) {
+        self.release_children();
         self.trigger.trigger();
+    }
+
+    /// Releases the child registrations of a dropped composite that nobody
+    /// is listening to any more, so a long-lived child does not keep it alive.
+    fn release_if_unobserved(&self) {
+        if self.dropped.load(Ordering::Acquire) && self.trigger.pending_callbacks() == 0 {
+            self.release_children();
+        }
     }
 }
 
@@ -58,6 +74,7 @@ impl CompositeChangeToken {
                 trigger: TriggerChangeToken::new(),
                 children: OnceLock::new(),
                 registrations: Mutex::new(Vec::new()),
+                dropped: AtomicBool::new(false),
             }),
         }
     }
@@ -71,12 +88,10 @@ impl CompositeChangeToken {
         self.inner.children.get_or_init(|| {
             let mut registrations = Vec::new();
             for token in self.tokens.iter().filter(|t| t.active_change_callbacks()) {
-                let inner = Arc::downgrade(&self.inner);
-                let r = token.register_change_callback(Box::new(move || {
-                    if let Some(inner) = inner.upgrade() {
-                        inner.fire();
-                    }
-                }));
+                // A strong reference, as in .NET: registrations on the
+                // composite keep working after the caller drops it.
+                let inner = self.inner.clone();
+                let r = token.register_change_callback(Box::new(move || inner.fire()));
                 registrations.push(r);
             }
             let mut slot = self.inner.registrations.lock().unwrap_or_else(PoisonError::into_inner);
@@ -104,17 +119,25 @@ impl IChangeToken for CompositeChangeToken {
 
     fn register_change_callback(&self, callback: ChangeCallback) -> CallbackRegistration {
         self.ensure_callbacks_initialized();
-        self.inner.trigger.register_change_callback(callback)
+        let mut registration = self.inner.trigger.register_change_callback(callback);
+        if !registration.is_active() {
+            return registration;
+        }
+        let inner = self.inner.clone();
+        CallbackRegistration::new(move || {
+            registration.dispose();
+            inner.release_if_unobserved();
+        })
     }
 }
 
 impl Drop for CompositeChangeToken {
+    /// Registrations made on the composite keep it alive (as in .NET), but
+    /// once it is dropped and has no live callbacks, its registrations on
+    /// the child tokens are released.
     fn drop(&mut self) {
-        let registrations =
-            std::mem::take(&mut *self.inner.registrations.lock().unwrap_or_else(PoisonError::into_inner));
-        for mut r in registrations {
-            r.dispose();
-        }
+        self.inner.dropped.store(true, Ordering::Release);
+        self.inner.release_if_unobserved();
     }
 }
 
@@ -182,11 +205,55 @@ mod tests {
     }
 
     #[test]
-    fn dropping_composite_unregisters_from_children() {
+    fn registrations_outlive_the_composite() {
         let a = Arc::new(TriggerChangeToken::new());
         let composite = CompositeChangeToken::new(vec![a.clone()]);
-        composite.register_change_callback(Box::new(|| {}));
+        let n = Arc::new(AtomicUsize::new(0));
+        let c = n.clone();
+        composite.register_change_callback(Box::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        }));
         drop(composite);
         a.trigger();
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn dropped_unobserved_composite_releases_children() {
+        let a = Arc::new(TriggerChangeToken::new());
+        let composite = CompositeChangeToken::new(vec![a.clone()]);
+        let mut r = composite.register_change_callback(Box::new(|| unreachable!()));
+        drop(composite);
+        assert_eq!(a.pending_callbacks(), 1, "a live callback keeps the composite registered");
+        r.dispose();
+        assert_eq!(a.pending_callbacks(), 0);
+
+        let composite = CompositeChangeToken::new(vec![a.clone()]);
+        let mut r = composite.register_change_callback(Box::new(|| unreachable!()));
+        r.dispose();
+        assert_eq!(a.pending_callbacks(), 1, "still owned by the caller");
+        drop(composite);
+        assert_eq!(a.pending_callbacks(), 0);
+    }
+
+    #[test]
+    fn on_change_with_fresh_composites() {
+        let a = Arc::new(std::sync::Mutex::new(Arc::new(TriggerChangeToken::new())));
+        let n = Arc::new(AtomicUsize::new(0));
+        let (p, c) = (a.clone(), n.clone());
+        crate::ChangeToken::on_change(
+            move || {
+                let child = p.lock().unwrap().clone();
+                Some(Arc::new(CompositeChangeToken::new(vec![child])) as Arc<dyn IChangeToken>)
+            },
+            move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        for _ in 0..2 {
+            let old = std::mem::replace(&mut *a.lock().unwrap(), Arc::new(TriggerChangeToken::new()));
+            old.trigger();
+        }
+        assert_eq!(n.load(Ordering::SeqCst), 2);
     }
 }

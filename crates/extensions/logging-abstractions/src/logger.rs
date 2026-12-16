@@ -300,7 +300,7 @@ mod injection {
     /// `ILogger<T>` is registered as an open generic in .NET; here a
     /// `Logger<T>` field resolves `ILoggerFactory` and asks it for `T`'s
     /// category, so `add_logging` is all that needs registering.
-    impl<T: ?Sized> FromServiceProvider for Logger<T> {
+    impl<T: ?Sized + 'static> FromServiceProvider for Logger<T> {
         fn from_service_provider(services: &dyn IServiceProvider) -> rustnet_system::Result<Self> {
             Ok(Logger::new(&*services.get_required_service::<dyn ILoggerFactory>()?))
         }

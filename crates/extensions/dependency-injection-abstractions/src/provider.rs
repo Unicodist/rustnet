@@ -198,54 +198,6 @@ pub trait Injectable: Sized + Send + Sync + 'static {
     }
 }
 
-/// A constructor field that is built from the provider rather than resolved
-/// as a registered `Arc<T>`: the extension point for services that .NET
-/// registers as open generics, which Rust cannot register once for every `T`.
-///
-/// `#[derive(Injectable)]` uses it for any field that is not `Arc<T>`,
-/// `Option<Arc<T>>` or `Vec<Arc<T>>`. Logging implements it for `Logger<T>`
-/// (.NET's `ILogger<T>`), so a service declares `logger: Logger<OrderService>`.
-///
-/// ```
-/// use rustnet_extensions_dependency_injection_abstractions::*;
-/// use std::marker::PhantomData;
-/// use std::sync::Arc;
-///
-/// pub struct Clock;
-///
-/// /// `IClockFor<T>`: a per-type view over the shared clock.
-/// pub struct ClockFor<T> { clock: Arc<Clock>, _of: PhantomData<fn() -> T> }
-///
-/// impl<T> FromServiceProvider for ClockFor<T> {
-///     fn from_service_provider(services: &dyn IServiceProvider) -> rustnet_system::Result<Self> {
-///         Ok(ClockFor { clock: services.get_required_service::<Clock>()?, _of: PhantomData })
-///     }
-///     fn dependencies() -> Vec<Dependency> {
-///         vec![Dependency::of::<Clock>(DependencyKind::Required, None)]
-///     }
-/// }
-///
-/// #[derive(Injectable)]
-/// struct OrderService { clock: ClockFor<OrderService> }
-/// assert_eq!(OrderService::dependencies().len(), 1);
-/// ```
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be injected",
-    label = "injected fields must be Arc<T>, Option<Arc<T>>, Vec<Arc<T>> or a FromServiceProvider type",
-    note = "mark fields that are not dependencies #[inject(default)]"
-)]
-pub trait FromServiceProvider: Sized {
-    /// Builds the value from `services`.
-    fn from_service_provider(services: &dyn IServiceProvider) -> Result<Self>;
-
-    /// The services `from_service_provider` resolves, so `validate_on_build`
-    /// can report a missing registration (for example a missing
-    /// `add_logging`) before anything is resolved. Defaults to none.
-    fn dependencies() -> Vec<Dependency> {
-        Vec::new()
-    }
-}
-
 /// Converts an implementation into the service type it is registered as:
 /// `Arc<Greeter>` into `Arc<dyn IGreeter>`. Every type casts to itself;
 /// casts to trait objects come from `#[injectable(implements(dyn IGreeter))]`

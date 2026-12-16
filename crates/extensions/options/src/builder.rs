@@ -5,7 +5,9 @@ use crate::{
     IValidateOptions, OptionsServiceCollectionExtensions, PostConfigureOptions, StartupValidator,
     StartupValidatorOptions, ValidateOptions,
 };
-use rustnet_extensions_dependency_injection_abstractions::{FromServices, ServiceCollection, ServiceProviderExt};
+use rustnet_extensions_dependency_injection_abstractions::{
+    FromServiceProvider, ServiceCollection, ServiceProviderExt,
+};
 use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
@@ -98,13 +100,13 @@ impl<'a, T: Default + Send + Sync + 'static> OptionsBuilder<'a, T> {
     /// ```
     pub fn configure_with_services<D, F>(self, configure: F) -> Self
     where
-        D: FromServices,
+        D: FromServiceProvider,
         F: Fn(&mut T, &D) + Send + Sync + 'static,
     {
         let name = self.named();
         let configure = Arc::new(configure);
         self.services.add_transient_factory::<dyn IConfigureOptions<T>, _>(move |sp| {
-            let deps = D::from_services(sp)?;
+            let deps = D::from_service_provider(sp)?;
             let configure = configure.clone();
             let setup: Arc<dyn IConfigureOptions<T>> =
                 Arc::new(ConfigureNamedOptions::new(name.clone(), move |o: &mut T| configure(o, &deps)));
@@ -126,13 +128,13 @@ impl<'a, T: Default + Send + Sync + 'static> OptionsBuilder<'a, T> {
     /// `PostConfigure<TDep...>(Action<TOptions, TDep...>)`
     pub fn post_configure_with_services<D, F>(self, configure: F) -> Self
     where
-        D: FromServices,
+        D: FromServiceProvider,
         F: Fn(&mut T, &D) + Send + Sync + 'static,
     {
         let name = self.named();
         let configure = Arc::new(configure);
         self.services.add_transient_factory::<dyn IPostConfigureOptions<T>, _>(move |sp| {
-            let deps = D::from_services(sp)?;
+            let deps = D::from_service_provider(sp)?;
             let configure = configure.clone();
             let post: Arc<dyn IPostConfigureOptions<T>> =
                 Arc::new(PostConfigureOptions::new(name.clone(), move |o: &mut T| configure(o, &deps)));
@@ -164,7 +166,7 @@ impl<'a, T: Default + Send + Sync + 'static> OptionsBuilder<'a, T> {
     /// `Validate<TDep...>(Func<TOptions, TDep..., bool>)`
     pub fn validate_with_services<D, F>(self, validation: F) -> Self
     where
-        D: FromServices,
+        D: FromServiceProvider,
         F: Fn(&T, &D) -> bool + Send + Sync + 'static,
     {
         self.validate_with_services_and_message(validation, DEFAULT_VALIDATION_FAILURE_MESSAGE)
@@ -173,14 +175,14 @@ impl<'a, T: Default + Send + Sync + 'static> OptionsBuilder<'a, T> {
     /// `Validate<TDep...>(Func<TOptions, TDep..., bool>, failureMessage)`
     pub fn validate_with_services_and_message<D, F>(self, validation: F, failure_message: impl Into<String>) -> Self
     where
-        D: FromServices,
+        D: FromServiceProvider,
         F: Fn(&T, &D) -> bool + Send + Sync + 'static,
     {
         let name = self.named();
         let validation = Arc::new(validation);
         let failure_message = failure_message.into();
         self.services.add_transient_factory::<dyn IValidateOptions<T>, _>(move |sp| {
-            let deps = D::from_services(sp)?;
+            let deps = D::from_service_provider(sp)?;
             let validation = validation.clone();
             let validate: Arc<dyn IValidateOptions<T>> = Arc::new(ValidateOptions::new(
                 name.clone(),

@@ -548,7 +548,7 @@ struct Tagged<T> {
     _of: std::marker::PhantomData<fn() -> T>,
 }
 
-impl<T> FromServiceProvider for Tagged<T> {
+impl<T: 'static> FromServiceProvider for Tagged<T> {
     fn from_service_provider(services: &dyn IServiceProvider) -> Result<Self> {
         Ok(Tagged { greeter: services.get_required_service::<dyn IGreeter>()?, _of: std::marker::PhantomData })
     }

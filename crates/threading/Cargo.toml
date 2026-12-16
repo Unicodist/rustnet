@@ -1,0 +1,17 @@
+[package]
+name = "rustnet-threading"
+description = "System.Threading and System.Threading.Tasks: Task, ValueTask, CancellationToken, SemaphoreSlim, Timer, IAsyncDisposable."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
+atomic-waker.workspace = true
+pin-project-lite.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros", "sync"] }

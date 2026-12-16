@@ -81,6 +81,13 @@ impl TriggerChangeToken {
     }
 }
 
+impl TriggerChangeToken {
+    /// How many callbacks are registered and waiting for the token to fire.
+    pub fn pending_callbacks(&self) -> usize {
+        self.state.callbacks().pending.len()
+    }
+}
+
 impl Default for TriggerChangeToken {
     fn default() -> Self {
         Self::new()
