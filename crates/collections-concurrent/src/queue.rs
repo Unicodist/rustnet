@@ -2,36 +2,37 @@
 
 use crate::IProducerConsumerCollection;
 use crate::sync::{Arc, AtomicUsize, Mutex, Ordering, UnsafeCell};
+use crossbeam_utils::CachePadded;
 use std::fmt;
 use std::mem::MaybeUninit;
 
-/// Items per segment: one allocation per 32 enqueues.
+/// Slots in the first segment; each new segment doubles, up to
+/// [`MAX_SEGMENT`], like .NET's queue segments.
 #[cfg(not(loom))]
-const SEGMENT_SIZE: usize = 32;
+const FIRST_SEGMENT: usize = 32;
+#[cfg(not(loom))]
+const MAX_SEGMENT: usize = 1024;
 /// Tiny segments under loom, so models cross segment boundaries.
 #[cfg(loom)]
-const SEGMENT_SIZE: usize = 2;
+const FIRST_SEGMENT: usize = 2;
+#[cfg(loom)]
+const MAX_SEGMENT: usize = 2;
 
-/// A fixed block of slots. Slots `[read, written)` hold initialized items.
-///
-/// `written` is advanced only by the holder of the tail lock and `read`
-/// only by the holder of the head lock. A slot is written once, published
-/// by the `Release` store to `written`, and read once after an `Acquire`
-/// load observes it, so an enqueuer and a dequeuer never touch the same slot
-/// at the same time.
+type Slot<T> = UnsafeCell<MaybeUninit<T>>;
+
+/// A fixed block of slots. Which slots hold items is tracked by the queue's
+/// cursors, not by the segment: the segment never drops items itself.
 struct Segment<T> {
-    slots: [UnsafeCell<MaybeUninit<T>>; SEGMENT_SIZE],
-    written: AtomicUsize,
-    read: AtomicUsize,
+    slots: Box<[Slot<T>]>,
+    /// Set (by the tail-lock holder) before any item of the next segment is
+    /// published, so a reader that saw the item also sees the link.
     next: Mutex<Option<Arc<Segment<T>>>>,
 }
 
 impl<T> Segment<T> {
-    fn new() -> Arc<Self> {
+    fn with_capacity(capacity: usize) -> Arc<Self> {
         Arc::new(Self {
-            slots: std::array::from_fn(|_| UnsafeCell::new(MaybeUninit::uninit())),
-            written: AtomicUsize::new(0),
-            read: AtomicUsize::new(0),
+            slots: (0..capacity).map(|_| UnsafeCell::new(MaybeUninit::uninit())).collect(),
             next: Mutex::new(None),
         })
     }
@@ -39,14 +40,7 @@ impl<T> Segment<T> {
 
 impl<T> Drop for Segment<T> {
     fn drop(&mut self) {
-        // No other reference exists, so plain loads are exact.
-        let read = self.read.load(Ordering::Relaxed);
-        let written = self.written.load(Ordering::Relaxed);
-        for slot in &self.slots[read..written] {
-            // SAFETY: slots in `[read, written)` are initialized and owned.
-            slot.with_mut(|p| unsafe { (*p).assume_init_drop() });
-        }
-        // Unlink the rest of the chain iteratively: dropping a long queue
+        // Unlink the rest of the chain iteratively: dropping a long chain
         // recursively would overflow the stack.
         let mut next = self.next.get_mut().take();
         while let Some(segment) = next {
@@ -55,16 +49,43 @@ impl<T> Drop for Segment<T> {
     }
 }
 
+/// One end of the queue: a segment, the next slot in it, and the item's
+/// position counted from the queue's creation (wrapping).
 struct Cursor<T> {
     segment: Arc<Segment<T>>,
     index: usize,
+    position: usize,
+}
+
+impl<T> Cursor<T> {
+    /// The slot at the cursor, stepping into the next segment when this one
+    /// is used up. The caller guarantees the next segment exists (an item
+    /// at this position was published, or the tail is about to link one).
+    fn slot(&mut self) -> &Slot<T> {
+        if self.index == self.segment.slots.len() {
+            let next = self.segment.next.lock().clone();
+            self.segment = next.expect("a published item's segment is linked");
+            self.index = 0;
+        }
+        &self.segment.slots[self.index]
+    }
+
+    fn advance(&mut self) {
+        self.index += 1;
+        self.position = self.position.wrapping_add(1);
+    }
 }
 
 /// `ConcurrentQueue<T>`: a thread-safe FIFO queue.
 ///
 /// Producers and consumers take separate locks (the two-lock queue of
-/// Michael and Scott) over a chain of 32-slot segments, so enqueuers never
-/// wait for dequeuers and the hot paths allocate once per 32 items. Every
+/// Michael and Scott) over a chain of segments that grow from 32 to 1024
+/// slots, so enqueuers never wait for dequeuers or snapshots, and the hot
+/// paths do no atomic read-modify-write beyond the lock itself.
+///
+/// The locks are what make `try_peek`, `to_array` and `clear` exact. If you
+/// never need those and many threads enqueue and dequeue in tight loops, a
+/// lock-free queue such as crossbeam's `SegQueue` scales further. Every
 /// method takes `&self`: share the queue through an `Arc` or a reference.
 ///
 /// ```
@@ -87,17 +108,19 @@ struct Cursor<T> {
 /// assert_eq!(sum, (0..400).sum());
 /// ```
 pub struct ConcurrentQueue<T> {
-    head: Mutex<Cursor<T>>,
-    tail: Mutex<Cursor<T>>,
-    /// Incremented under the tail lock before an item is published, and
-    /// `dequeued` after an item is taken, so `enqueued >= dequeued` always
-    /// holds for loads in the order `dequeued` then `enqueued`.
-    enqueued: AtomicUsize,
-    dequeued: AtomicUsize,
+    head: CachePadded<Mutex<Cursor<T>>>,
+    tail: CachePadded<Mutex<Cursor<T>>>,
+    /// The cursors' positions, published for lock-free readers. Positions
+    /// `[head_position, tail_position)` hold items: `tail_position` is
+    /// stored (Release) after its item is written and `head_position` after
+    /// its item is taken.
+    head_position: CachePadded<AtomicUsize>,
+    tail_position: CachePadded<AtomicUsize>,
 }
 
 // SAFETY: the queue owns its items and hands each to exactly one thread;
-// slot access is synchronized as described on `Segment`.
+// a slot is written by the tail-lock holder before its position is
+// published, and read or taken only by the head-lock holder after.
 unsafe impl<T: Send> Send for ConcurrentQueue<T> {}
 // SAFETY: like `Mutex<T>`, a shared queue only moves items between threads
 // or lends `&T` to one thread at a time (`try_peek`/`to_array` clone under
@@ -113,20 +136,24 @@ impl<T> Default for ConcurrentQueue<T> {
 impl<T> ConcurrentQueue<T> {
     /// `new ConcurrentQueue<T>()`
     pub fn new() -> Self {
-        let segment = Segment::new();
+        let segment = Segment::with_capacity(FIRST_SEGMENT);
+        let cursor = |segment| CachePadded::new(Mutex::new(Cursor { segment, index: 0, position: 0 }));
         Self {
-            head: Mutex::new(Cursor { segment: Arc::clone(&segment), index: 0 }),
-            tail: Mutex::new(Cursor { segment, index: 0 }),
-            enqueued: AtomicUsize::new(0),
-            dequeued: AtomicUsize::new(0),
+            head: cursor(Arc::clone(&segment)),
+            tail: cursor(segment),
+            head_position: CachePadded::new(AtomicUsize::new(0)),
+            tail_position: CachePadded::new(AtomicUsize::new(0)),
         }
     }
 
     /// `Count`: a moment-in-time count.
     pub fn count(&self) -> usize {
-        let dequeued = self.dequeued.load(Ordering::Acquire);
-        let enqueued = self.enqueued.load(Ordering::Acquire);
-        enqueued.saturating_sub(dequeued)
+        // Head first: the head never passes the tail, and a tail load that
+        // follows an Acquire of the head sees at least the position the
+        // dequeuer saw.
+        let head = self.head_position.load(Ordering::Acquire);
+        let tail = self.tail_position.load(Ordering::Acquire);
+        tail.wrapping_sub(head)
     }
 
     /// `IsEmpty`
@@ -137,47 +164,33 @@ impl<T> ConcurrentQueue<T> {
     /// `Enqueue(item)`
     pub fn enqueue(&self, item: T) {
         let mut tail = self.tail.lock();
-        if tail.index == SEGMENT_SIZE {
-            let next = Segment::new();
-            *tail.segment.next.lock() = Some(Arc::clone(&next));
-            tail.segment = next;
-            tail.index = 0;
+        let len = tail.segment.slots.len();
+        if tail.index == len {
+            let next = Segment::with_capacity((len * 2).min(MAX_SEGMENT));
+            *tail.segment.next.lock() = Some(next);
         }
-        let index = tail.index;
-        // SAFETY: only the tail-lock holder writes, slot `index` is past
-        // `written`, so no reader can see it yet.
-        tail.segment.slots[index].with_mut(|p| unsafe { (*p).write(item) });
-        tail.index = index + 1;
-        self.enqueued.fetch_add(1, Ordering::AcqRel);
-        tail.segment.written.store(index + 1, Ordering::Release);
+        // SAFETY: only the tail-lock holder writes, and this position is not
+        // published yet, so no reader touches the slot.
+        tail.slot().with_mut(|p| unsafe { (*p).write(item) });
+        tail.advance();
+        self.tail_position.store(tail.position, Ordering::Release);
     }
 
-    /// Runs `f` on the head item (advancing past exhausted segments) with
-    /// the head lock held; `take` decides whether the item is consumed.
+    /// Runs `f` on the head item with the head lock held, if there is one.
     fn with_head<R>(&self, f: impl FnOnce(&mut Cursor<T>) -> R) -> Option<R> {
         let mut head = self.head.lock();
-        loop {
-            if head.index < SEGMENT_SIZE {
-                let written = head.segment.written.load(Ordering::Acquire);
-                return (head.index < written).then(|| f(&mut head));
-            }
-            let next = head.segment.next.lock().clone()?;
-            head.segment = next;
-            head.index = 0;
-        }
+        (head.position != self.tail_position.load(Ordering::Acquire)).then(|| f(&mut head))
     }
 
     /// `TryDequeue(out result)`
     pub fn try_dequeue(&self) -> Option<T> {
         self.with_head(|head| {
-            let index = head.index;
-            // SAFETY: `index < written` (checked by `with_head` with an
-            // Acquire load), the slot is initialized and only the head-lock
-            // holder reads it; bumping `read` hands ownership to us.
-            let item = head.segment.slots[index].with(|p| unsafe { (*p).assume_init_read() });
-            head.index = index + 1;
-            head.segment.read.store(index + 1, Ordering::Relaxed);
-            self.dequeued.fetch_add(1, Ordering::AcqRel);
+            // SAFETY: the position is published (checked by `with_head`
+            // with an Acquire load), so the slot is initialized; only the
+            // head-lock holder reads it, and advancing hands ownership to us.
+            let item = head.slot().with(|p| unsafe { (*p).assume_init_read() });
+            head.advance();
+            self.head_position.store(head.position, Ordering::Release);
             item
         })
     }
@@ -187,44 +200,52 @@ impl<T> ConcurrentQueue<T> {
     where
         T: Clone,
     {
-        self.with_head(|head| {
-            // SAFETY: as in `try_dequeue`; the item is only borrowed.
-            head.segment.slots[head.index].with(|p| unsafe { (*p).assume_init_ref().clone() })
-        })
+        // SAFETY: as in `try_dequeue`; the item is only borrowed.
+        self.with_head(|head| head.slot().with(|p| unsafe { (*p).assume_init_ref().clone() }))
     }
 
-    /// `Clear()`
+    /// `Clear()`: removes the items present when it starts. Items enqueued
+    /// meanwhile stay.
     pub fn clear(&self) {
-        while self.try_dequeue().is_some() {}
+        let mut head = self.head.lock();
+        let end = self.tail_position.load(Ordering::Acquire);
+        while head.position != end {
+            // SAFETY: as in `try_dequeue`.
+            let item = head.slot().with(|p| unsafe { (*p).assume_init_read() });
+            head.advance();
+            self.head_position.store(head.position, Ordering::Release);
+            drop(item);
+        }
     }
 
-    /// `ToArray()`: a moment-in-time copy, front first. Briefly blocks both
-    /// enqueuers and dequeuers.
+    /// `ToArray()`: a moment-in-time copy, front first. Blocks dequeuers
+    /// while it copies; enqueuers carry on.
     pub fn to_array(&self) -> Vec<T>
     where
         T: Clone,
     {
-        // Lock order everywhere: head, then tail.
         let head = self.head.lock();
-        let _tail = self.tail.lock();
-        let mut items = Vec::with_capacity(self.count());
-        let mut segment = Arc::clone(&head.segment);
-        let mut start = head.index;
-        loop {
-            let written = segment.written.load(Ordering::Acquire);
-            for slot in &segment.slots[start.min(written)..written] {
-                // SAFETY: with both locks held nothing is written or taken;
-                // `[read, written)` is initialized.
-                items.push(slot.with(|p| unsafe { (*p).assume_init_ref().clone() }));
-            }
-            let next = segment.next.lock().clone();
-            match next {
-                Some(next) => {
-                    segment = next;
-                    start = 0;
-                }
-                None => return items,
-            }
+        let end = self.tail_position.load(Ordering::Acquire);
+        let mut items = Vec::with_capacity(end.wrapping_sub(head.position));
+        let mut cursor = Cursor { segment: Arc::clone(&head.segment), index: head.index, position: head.position };
+        while cursor.position != end {
+            // SAFETY: positions before `end` are published and, with the
+            // head lock held, nobody takes them.
+            items.push(cursor.slot().with(|p| unsafe { (*p).assume_init_ref().clone() }));
+            cursor.advance();
+        }
+        items
+    }
+}
+
+impl<T> Drop for ConcurrentQueue<T> {
+    fn drop(&mut self) {
+        let end = self.tail_position.load(Ordering::Relaxed);
+        let head = self.head.get_mut();
+        while head.position != end {
+            // SAFETY: `&mut self`: the published, untaken items are ours.
+            head.slot().with_mut(|p| unsafe { (*p).assume_init_drop() });
+            head.advance();
         }
     }
 }

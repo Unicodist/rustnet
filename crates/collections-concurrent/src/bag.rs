@@ -51,7 +51,10 @@ fn home_index() -> usize {
 /// ```
 pub struct ConcurrentBag<T> {
     stripes: Box<[CachePadded<Mutex<VecDeque<T>>>]>,
-    count: AtomicUsize,
+    /// Bumped whenever a stripe goes from empty to non-empty, so a scan that
+    /// found every stripe empty can tell whether it raced an add (.NET's
+    /// `_emptyToNonEmptyListTransitionCount`).
+    transitions: CachePadded<AtomicUsize>,
 }
 
 impl<T> Default for ConcurrentBag<T> {
@@ -68,7 +71,7 @@ impl<T> ConcurrentBag<T> {
         let stripes = if cfg!(loom) { 2 } else { threads.next_power_of_two().max(4) };
         Self {
             stripes: (0..stripes).map(|_| CachePadded::new(Mutex::new(VecDeque::new()))).collect(),
-            count: AtomicUsize::new(0),
+            transitions: CachePadded::new(AtomicUsize::new(0)),
         }
     }
 
@@ -77,54 +80,55 @@ impl<T> ConcurrentBag<T> {
         home_index() & (self.stripes.len() - 1)
     }
 
-    /// `Count`
+    /// `Count`: a moment-in-time count. Like .NET's, it briefly locks
+    /// every stripe, so prefer `is_empty` or `try_take` in hot loops.
     pub fn count(&self) -> usize {
-        self.count.load(Ordering::Acquire)
+        self.with_all(|stripes| stripes.iter().map(|s| s.len()).sum())
     }
 
-    /// `IsEmpty`
+    /// `IsEmpty`: true only if the bag was empty at some instant during the
+    /// call. Needs no more than one lock at a time.
     pub fn is_empty(&self) -> bool {
-        self.count() == 0
+        self.find_in_stripes(0, |stripe| (!stripe.is_empty()).then_some(())).is_none()
     }
 
     /// `Add(item)`
     pub fn add(&self, item: T) {
         let mut stripe = self.stripes[self.home()].lock();
+        if stripe.is_empty() {
+            // Before the item becomes visible (still under the lock), so a
+            // scan that misses the item sees the bump.
+            self.transitions.fetch_add(1, Ordering::AcqRel);
+        }
         stripe.push_back(item);
-        // Counted while the item is visible under the lock, so `count`
-        // never trails a successful take of this item below zero.
-        self.count.fetch_add(1, Ordering::AcqRel);
     }
 
     /// `TryTake(out result)`: the newest item of this thread's stripe, or
     /// the oldest item stolen from another stripe.
     pub fn try_take(&self) -> Option<T> {
         let home = self.home();
-        let taken = self.stripes[home].lock().pop_back().or_else(|| self.steal(home));
-        if taken.is_some() {
-            self.count.fetch_sub(1, Ordering::AcqRel);
-        }
-        taken
+        let local = self.stripes[home].lock().pop_back();
+        local.or_else(|| self.find_in_stripes(home, VecDeque::pop_front))
     }
 
-    /// Steals the oldest item of another stripe. One stripe at a time is
-    /// cheap but can miss an item that moves stripes mid-scan (taken from a
-    /// later stripe, re-added to an earlier one), so when the scan finds
-    /// nothing while `count` says items exist, every stripe is locked for an
-    /// exact answer. Like .NET's bag, this never fails while the bag stays
-    /// non-empty for the whole call.
-    fn steal(&self, home: usize) -> Option<T> {
+    /// Applies `f` to each stripe in turn, starting after `home` and ending
+    /// with it, until one yields a value. One stripe at a time is cheap but
+    /// can miss an item that moves mid-scan (taken from a later stripe and
+    /// re-added to an earlier one), so a scan that finds nothing is retried
+    /// while stripes went from empty to non-empty during it. Like .NET's
+    /// bag, this never fails while the bag stays non-empty for the whole
+    /// call.
+    fn find_in_stripes<R>(&self, home: usize, mut f: impl FnMut(&mut VecDeque<T>) -> Option<R>) -> Option<R> {
         let n = self.stripes.len();
-        let others = |offset| (home + offset) & (n - 1);
-        if let Some(item) = (1..n).find_map(|offset| self.stripes[others(offset)].lock().pop_front()) {
-            return Some(item);
+        loop {
+            let before = self.transitions.load(Ordering::Acquire);
+            if let Some(found) = (1..=n).find_map(|offset| f(&mut self.stripes[(home + offset) & (n - 1)].lock())) {
+                return Some(found);
+            }
+            if self.transitions.load(Ordering::Acquire) == before {
+                return None;
+            }
         }
-        if self.count() == 0 {
-            return None;
-        }
-        self.with_all(|stripes| {
-            stripes[home].pop_back().or_else(|| (1..n).find_map(|offset| stripes[others(offset)].pop_front()))
-        })
     }
 
     /// `TryPeek(out result)`: a clone of the item `try_take` would return.
@@ -134,10 +138,7 @@ impl<T> ConcurrentBag<T> {
     {
         let home = self.home();
         let local = self.stripes[home].lock().back().cloned();
-        local.or_else(|| {
-            let n = self.stripes.len();
-            (1..n).find_map(|offset| self.stripes[(home + offset) & (n - 1)].lock().front().cloned())
-        })
+        local.or_else(|| self.find_in_stripes(home, |stripe| stripe.front().cloned()))
     }
 
     /// Locks every stripe in order (the only multi-lock path, so it cannot
@@ -150,12 +151,8 @@ impl<T> ConcurrentBag<T> {
 
     /// `Clear()`: removes every item atomically.
     pub fn clear(&self) {
-        let removed: Vec<VecDeque<T>> = self.with_all(|stripes| {
-            let removed: Vec<_> = stripes.iter_mut().map(|s| std::mem::take(&mut **s)).collect();
-            let n: usize = removed.iter().map(VecDeque::len).sum();
-            self.count.fetch_sub(n, Ordering::AcqRel);
-            removed
-        });
+        let removed: Vec<VecDeque<T>> =
+            self.with_all(|stripes| stripes.iter_mut().map(|s| std::mem::take(&mut **s)).collect());
         // Items drop outside the locks.
         drop(removed);
     }
