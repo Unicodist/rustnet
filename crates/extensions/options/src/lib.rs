@@ -66,7 +66,7 @@
 //!   [`Result`](rustnet_system::Result), since they throw
 //!   `OptionsValidationException` in .NET. Failures are not cached.
 //! - Configure callbacks with dependencies (`Configure<TDep>`) take a
-//!   [`FromServices`](rustnet_extensions_dependency_injection_abstractions::FromServices)
+//!   [`FromServiceProvider`](rustnet_extensions_dependency_injection_abstractions::FromServiceProvider)
 //!   value: `.configure_with_services(|o, clock: &Arc<dyn IClock>| ...)`.
 
 mod builder;

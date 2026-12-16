@@ -71,12 +71,10 @@ impl CompositeChangeToken {
         self.inner.children.get_or_init(|| {
             let mut registrations = Vec::new();
             for token in self.tokens.iter().filter(|t| t.active_change_callbacks()) {
-                let inner = Arc::downgrade(&self.inner);
-                let r = token.register_change_callback(Box::new(move || {
-                    if let Some(inner) = inner.upgrade() {
-                        inner.fire();
-                    }
-                }));
+                // A strong reference, as in .NET: registrations on the
+                // composite keep working after the caller drops it.
+                let inner = self.inner.clone();
+                let r = token.register_change_callback(Box::new(move || inner.fire()));
                 registrations.push(r);
             }
             let mut slot = self.inner.registrations.lock().unwrap_or_else(PoisonError::into_inner);
@@ -105,16 +103,6 @@ impl IChangeToken for CompositeChangeToken {
     fn register_change_callback(&self, callback: ChangeCallback) -> CallbackRegistration {
         self.ensure_callbacks_initialized();
         self.inner.trigger.register_change_callback(callback)
-    }
-}
-
-impl Drop for CompositeChangeToken {
-    fn drop(&mut self) {
-        let registrations =
-            std::mem::take(&mut *self.inner.registrations.lock().unwrap_or_else(PoisonError::into_inner));
-        for mut r in registrations {
-            r.dispose();
-        }
     }
 }
 
@@ -182,11 +170,37 @@ mod tests {
     }
 
     #[test]
-    fn dropping_composite_unregisters_from_children() {
+    fn registrations_outlive_the_composite() {
         let a = Arc::new(TriggerChangeToken::new());
         let composite = CompositeChangeToken::new(vec![a.clone()]);
-        composite.register_change_callback(Box::new(|| {}));
+        let n = Arc::new(AtomicUsize::new(0));
+        let c = n.clone();
+        composite.register_change_callback(Box::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        }));
         drop(composite);
         a.trigger();
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn on_change_with_fresh_composites() {
+        let a = Arc::new(std::sync::Mutex::new(Arc::new(TriggerChangeToken::new())));
+        let n = Arc::new(AtomicUsize::new(0));
+        let (p, c) = (a.clone(), n.clone());
+        crate::ChangeToken::on_change(
+            move || {
+                let child = p.lock().unwrap().clone();
+                Some(Arc::new(CompositeChangeToken::new(vec![child])) as Arc<dyn IChangeToken>)
+            },
+            move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        for _ in 0..2 {
+            let old = std::mem::replace(&mut *a.lock().unwrap(), Arc::new(TriggerChangeToken::new()));
+            old.trigger();
+        }
+        assert_eq!(n.load(Ordering::SeqCst), 2);
     }
 }

@@ -113,6 +113,14 @@ where
         }
         let state = this.clone();
         let mut registration = token.register_change_callback(Box::new(move || state.fired()));
+        if token.has_changed() && token.active_change_callbacks() {
+            // The callback already ran (or is running on the thread that
+            // fired the token) and registered on the next token: this
+            // registration is spent, and storing it would overwrite the
+            // live one.
+            registration.dispose();
+            return;
+        }
         let mut current = this.current.lock().unwrap_or_else(PoisonError::into_inner);
         if this.disposed.load(Ordering::Acquire) {
             drop(current);
@@ -252,6 +260,30 @@ mod tests {
         );
         source.change();
         assert_eq!(n.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn already_changed_token_does_not_hide_the_live_registration() {
+        let fired = Arc::new(TriggerChangeToken::new());
+        fired.trigger();
+        let next = Arc::new(TriggerChangeToken::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let n = Arc::new(AtomicUsize::new(0));
+        let (f, x, k, c) = (fired.clone(), next.clone(), calls.clone(), n.clone());
+        let mut r = ChangeToken::on_change(
+            move || {
+                let t: Arc<dyn IChangeToken> =
+                    if k.fetch_add(1, Ordering::SeqCst) == 0 { f.clone() } else { x.clone() };
+                Some(t)
+            },
+            move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        r.dispose();
+        next.trigger();
+        assert_eq!(n.load(Ordering::SeqCst), 1, "disposed registration must not fire");
     }
 
     #[test]
