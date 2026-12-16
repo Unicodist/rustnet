@@ -25,7 +25,12 @@ pub trait ConsoleFormatter: Send + Sync {
 
     /// `Write(in LogEntry<TState>, IExternalScopeProvider?, TextWriter)`:
     /// appends the entry, including its final newline, to `text_writer`.
-    fn write(&self, entry: &LogEntry<'_>, scope_provider: Option<&dyn IExternalScopeProvider>, text_writer: &mut String);
+    fn write(
+        &self,
+        entry: &LogEntry<'_>,
+        scope_provider: Option<&dyn IExternalScopeProvider>,
+        text_writer: &mut String,
+    );
 }
 
 /// `Environment.NewLine`

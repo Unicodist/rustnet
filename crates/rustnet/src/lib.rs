@@ -5,7 +5,7 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`,
-//! `linq`, `dependency-injection` and `options` are on by default; `threading` adds
+//! `linq`, `dependency-injection`, `options` and `logging` are on by default; `threading` adds
 //! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
 //!
@@ -119,6 +119,41 @@ pub mod microsoft {
         pub mod options {
             pub use rustnet_extensions_options::*;
         }
+
+        /// `Microsoft.Extensions.Logging`: `ILogger`, `Logger<T>`,
+        /// `LoggerFactory`, filter rules, the log macros and
+        /// `services.add_logging(...)`. Providers are features:
+        /// `logging-console`, `logging-debug`, `logging-log`; their
+        /// `add_*` builder methods are re-exported here, as .NET puts
+        /// `AddConsole` in this namespace.
+        #[cfg(feature = "logging")]
+        pub mod logging {
+            pub use rustnet_extensions_logging::*;
+            #[cfg(feature = "logging-console")]
+            pub use rustnet_extensions_logging_console::ConsoleLoggerExtensions;
+            #[cfg(feature = "logging-debug")]
+            pub use rustnet_extensions_logging_debug::DebugLoggerExtensions;
+            #[cfg(feature = "logging-log")]
+            pub use rustnet_extensions_logging_log::LogCrateLoggerExtensions;
+
+            /// `Microsoft.Extensions.Logging.Console`
+            #[cfg(feature = "logging-console")]
+            pub mod console {
+                pub use rustnet_extensions_logging_console::*;
+            }
+
+            /// `Microsoft.Extensions.Logging.Debug`
+            #[cfg(feature = "logging-debug")]
+            pub mod debug {
+                pub use rustnet_extensions_logging_debug::*;
+            }
+
+            /// The bridge to and from the `log` crate.
+            #[cfg(feature = "logging-log")]
+            pub mod log_bridge {
+                pub use rustnet_extensions_logging_log::*;
+            }
+        }
     }
 }
 
@@ -131,6 +166,14 @@ pub mod prelude {
         FromServiceProvider, IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
         ServiceCollectionContainerBuilderExtensions, ServiceDescriptor, ServiceLifetime, ServiceProvider,
         ServiceProviderExt, ServiceProviderOptions, ServiceScope,
+    };
+    #[cfg(feature = "logging-console")]
+    pub use crate::microsoft::extensions::logging::ConsoleLoggerExtensions;
+    #[cfg(feature = "logging")]
+    pub use crate::microsoft::extensions::logging::{
+        EventId, ILogger, ILoggerFactory, LogLevel, Logger, LoggerFactory, LoggingBuilderExtensions,
+        LoggingServiceCollectionExtensions, begin_scope, log_critical, log_debug, log_error, log_information,
+        log_trace, log_warning,
     };
     #[cfg(feature = "options")]
     pub use crate::microsoft::extensions::options::{

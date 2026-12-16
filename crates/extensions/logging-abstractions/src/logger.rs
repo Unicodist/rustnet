@@ -102,7 +102,12 @@ pub trait LoggerExtensions: ILogger {
         }
         if args.is_empty() {
             // No arguments: .NET writes the template verbatim, no parse needed.
-            self.log(log_level, event_id, &FormattedLogValues::new(MessageTemplate::from_parts(message, &[], &[]), &[]), exception);
+            self.log(
+                log_level,
+                event_id,
+                &FormattedLogValues::new(MessageTemplate::from_parts(message, &[], &[]), &[]),
+                exception,
+            );
         } else {
             let template = ParsedTemplate::cached(message);
             self.log(log_level, event_id, &FormattedLogValues::new(template.as_template(), args), exception);
@@ -393,7 +398,10 @@ mod tests {
     #[test]
     fn category_names_strip_generic_arguments() {
         assert_eq!(category_name_of::<inner::Generic<u8>>(), concat!(module_path!(), "::inner::Generic"));
-        assert_eq!(Logger::<NullLogger>::category_name(), "rustnet_extensions_logging_abstractions::logger::NullLogger");
+        assert_eq!(
+            Logger::<NullLogger>::category_name(),
+            "rustnet_extensions_logging_abstractions::logger::NullLogger"
+        );
     }
 
     #[test]

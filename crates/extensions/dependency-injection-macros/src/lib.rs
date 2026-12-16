@@ -241,8 +241,10 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     };
     let direct: Vec<&TokenStream2> =
         plans.iter().filter_map(|p| if let DependencyPlan::One(d) = &p.dependency { Some(d) } else { None }).collect();
-    let extended: Vec<&Type> =
-        plans.iter().filter_map(|p| if let DependencyPlan::Extend(t) = &p.dependency { Some(t) } else { None }).collect();
+    let extended: Vec<&Type> = plans
+        .iter()
+        .filter_map(|p| if let DependencyPlan::Extend(t) = &p.dependency { Some(t) } else { None })
+        .collect();
     let dependencies = if extended.is_empty() {
         quote!(::std::vec![#(#direct),*])
     } else {

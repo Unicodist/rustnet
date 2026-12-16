@@ -457,9 +457,7 @@ impl From<LogValue<'_>> for OwnedLogValue {
             LogValue::DateTime(v) => OwnedLogValue::DateTime(v),
             LogValue::TimeSpan(v) => OwnedLogValue::TimeSpan(v),
             LogValue::Guid(v) => OwnedLogValue::Guid(v),
-            LogValue::Seq(seq) => {
-                OwnedLogValue::Seq(seq.iter().map(OwnedLogValue::from).collect())
-            }
+            LogValue::Seq(seq) => OwnedLogValue::Seq(seq.iter().map(OwnedLogValue::from).collect()),
             LogValue::Display(_) | LogValue::Debug(_) => OwnedLogValue::String(value.to_string().into()),
         }
     }

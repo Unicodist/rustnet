@@ -232,7 +232,8 @@ mod tests {
         assert_eq!(level(&options, "p", None, "App.Orders.Web"), Some(LogLevel::Critical));
         assert_eq!(level(&options, "p", None, "ABC"), Some(LogLevel::Trace), "invalid rule is skipped");
         assert!(options.validate().is_err());
-        let overlap = LoggerFilterOptions { rules: vec![rule(None, Some("ab*ba"), LogLevel::Error)], ..Default::default() };
+        let overlap =
+            LoggerFilterOptions { rules: vec![rule(None, Some("ab*ba"), LogLevel::Error)], ..Default::default() };
         assert_eq!(level(&overlap, "p", None, "aba"), Some(LogLevel::Error), ".NET matches overlapping prefix/suffix");
         assert_eq!(level(&overlap, "p", None, "abc"), Some(LogLevel::Trace));
         assert_eq!(level(&overlap, "p", None, "abba"), Some(LogLevel::Error));

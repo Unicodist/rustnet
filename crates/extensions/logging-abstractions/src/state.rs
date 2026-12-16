@@ -241,7 +241,11 @@ mod tests {
         let props: Vec<_> = state.properties().map(|(n, v)| (n.to_owned(), v.to_string())).collect();
         assert_eq!(
             props,
-            [("Name".into(), "ann".into()), ("Age".into(), "30".into()), (ORIGINAL_FORMAT.into(), "User {Name} is {Age}".into())]
+            [
+                ("Name".into(), "ann".into()),
+                ("Age".into(), "30".into()),
+                (ORIGINAL_FORMAT.into(), "User {Name} is {Age}".into())
+            ]
         );
         assert_eq!(state.get("Age").and_then(|v| v.as_i128()), Some(30));
     }

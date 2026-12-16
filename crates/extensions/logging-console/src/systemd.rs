@@ -1,6 +1,8 @@
 //! `SystemdConsoleFormatter`.
 
-use crate::formatter::{ConsoleFormatter, ConsoleFormatterNames, NEW_LINE, message_of, timestamp, write_replacing_new_lines};
+use crate::formatter::{
+    ConsoleFormatter, ConsoleFormatterNames, NEW_LINE, message_of, timestamp, write_replacing_new_lines,
+};
 use crate::options::{ConsoleFormatterOptions, OptionsSource};
 use rustnet_extensions_logging::{IExternalScopeProvider, LogEntry, LogLevel};
 use std::fmt::Write;

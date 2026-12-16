@@ -1,7 +1,7 @@
 //! `ILoggingBuilder`, its extension methods and `services.add_logging(...)`.
 
-use crate::filter::{LogFilter, LoggerFilterOptions, LoggerFilterRule};
 use crate::LoggerFactory;
+use crate::filter::{LogFilter, LoggerFilterOptions, LoggerFilterRule};
 use rustnet_extensions_dependency_injection_abstractions::{
     Injectable, ServiceCast, ServiceCollection, ServiceDescriptor, ServiceProviderExt,
 };
@@ -115,7 +115,11 @@ pub trait LoggingBuilderExtensions: ILoggingBuilder {
     }
 
     /// `AddFilter<TProvider>(category, level)`: a rule for one provider type.
-    fn add_provider_filter<P: ILoggerProvider + ?Sized>(&mut self, category: Option<&str>, level: LogLevel) -> &mut Self {
+    fn add_provider_filter<P: ILoggerProvider + ?Sized>(
+        &mut self,
+        category: Option<&str>,
+        level: LogLevel,
+    ) -> &mut Self {
         self.add_filter_rule(LoggerFilterRule::new(Some(std::any::type_name::<P>()), category, Some(level), None))
     }
 
@@ -125,7 +129,12 @@ pub trait LoggingBuilderExtensions: ILoggingBuilder {
         filter: impl Fn(Option<&str>, LogLevel) -> bool + Send + Sync + 'static,
     ) -> &mut Self {
         let filter: LogFilter = Arc::new(move |_, category, level| filter(category, level));
-        self.add_filter_rule(LoggerFilterRule::new(Some(std::any::type_name::<P>()), None::<String>, None, Some(filter)))
+        self.add_filter_rule(LoggerFilterRule::new(
+            Some(std::any::type_name::<P>()),
+            None::<String>,
+            None,
+            Some(filter),
+        ))
     }
 
     /// `Services.Configure<LoggerFilterOptions>(...)`: edits the filter

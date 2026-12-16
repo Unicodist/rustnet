@@ -49,8 +49,8 @@ pub use extensions::ConsoleLoggerExtensions;
 pub use formatter::{ConsoleFormatter, ConsoleFormatterNames};
 pub use json::JsonConsoleFormatter;
 pub use options::{
-    ConsoleFormatterOptions, ConsoleLoggerOptions, ConsoleLoggerQueueFullMode, JsonConsoleFormatterOptions, JsonEncoder,
-    JsonWriterOptions, LoggerColorBehavior, OptionsSource, SimpleConsoleFormatterOptions,
+    ConsoleFormatterOptions, ConsoleLoggerOptions, ConsoleLoggerQueueFullMode, JsonConsoleFormatterOptions,
+    JsonEncoder, JsonWriterOptions, LoggerColorBehavior, OptionsSource, SimpleConsoleFormatterOptions,
 };
 pub use provider::ConsoleLoggerProvider;
 pub use simple::SimpleConsoleFormatter;

@@ -90,9 +90,11 @@ fn simple_single_line() {
 
 #[test]
 fn simple_colors_when_enabled() {
-    let formatter: Arc<dyn ConsoleFormatter> = Arc::new(SimpleConsoleFormatter::new(OptionsSource::fixed(
-        SimpleConsoleFormatterOptions { color_behavior: LoggerColorBehavior::Enabled, ..Default::default() },
-    )));
+    let formatter: Arc<dyn ConsoleFormatter> =
+        Arc::new(SimpleConsoleFormatter::new(OptionsSource::fixed(SimpleConsoleFormatterOptions {
+            color_behavior: LoggerColorBehavior::Enabled,
+            ..Default::default()
+        })));
     let (out, _) = run(ConsoleLoggerOptions::default(), formatter, |factory| {
         let logger = factory.create_logger("C");
         log_information!(logger, "i");
@@ -106,9 +108,11 @@ fn simple_colors_when_enabled() {
 
 #[test]
 fn systemd_format() {
-    let formatter: Arc<dyn ConsoleFormatter> = Arc::new(SystemdConsoleFormatter::new(OptionsSource::fixed(
-        ConsoleFormatterOptions { include_scopes: true, ..Default::default() },
-    )));
+    let formatter: Arc<dyn ConsoleFormatter> =
+        Arc::new(SystemdConsoleFormatter::new(OptionsSource::fixed(ConsoleFormatterOptions {
+            include_scopes: true,
+            ..Default::default()
+        })));
     let options = ConsoleLoggerOptions { formatter_name: Some("systemd".into()), ..Default::default() };
     let (out, _) = run(options, formatter, |factory| {
         let logger = factory.create_logger("App");
@@ -121,9 +125,11 @@ fn systemd_format() {
 
 #[test]
 fn json_format() {
-    let formatter: Arc<dyn ConsoleFormatter> = Arc::new(JsonConsoleFormatter::new(OptionsSource::fixed(
-        JsonConsoleFormatterOptions { include_scopes: true, ..Default::default() },
-    )));
+    let formatter: Arc<dyn ConsoleFormatter> =
+        Arc::new(JsonConsoleFormatter::new(OptionsSource::fixed(JsonConsoleFormatterOptions {
+            include_scopes: true,
+            ..Default::default()
+        })));
     let options = ConsoleLoggerOptions { formatter_name: Some("JSON".into()), ..Default::default() };
     let (out, _) = run(options, formatter, |factory| {
         let logger = factory.create_logger("App");

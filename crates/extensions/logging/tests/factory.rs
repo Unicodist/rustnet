@@ -41,7 +41,14 @@ impl ILogger for RecordingLogger {
             Some(external) => external.for_each_scope(&mut collect),
             None => self.own_scopes.for_each_scope(&mut collect),
         }
-        self.lines.lock().unwrap().push(format!("{}|{}|{}|{}|{}", self.name, self.category, level, state, scopes.join(">")));
+        self.lines.lock().unwrap().push(format!(
+            "{}|{}|{}|{}|{}",
+            self.name,
+            self.category,
+            level,
+            state,
+            scopes.join(">")
+        ));
     }
     fn is_enabled(&self, _: LogLevel) -> bool {
         true
@@ -167,12 +174,9 @@ fn invalid_rules_fail_construction() {
 fn filter_functions() -> Result<()> {
     let (a, lines) = Recording::new("A", false);
     let factory = LoggerFactory::create(|logging| {
-        logging
-            .add_provider_instance(Arc::new(ProviderHandle(a)))
-            .set_minimum_level(LogLevel::Trace)
-            .add_filter_fn(|provider, category, level| {
-                provider == Some("A") && category != Some("Hidden") && level != LogLevel::Debug
-            })
+        logging.add_provider_instance(Arc::new(ProviderHandle(a))).set_minimum_level(LogLevel::Trace).add_filter_fn(
+            |provider, category, level| provider == Some("A") && category != Some("Hidden") && level != LogLevel::Debug,
+        )
     })?;
     let shown = factory.create_logger("Shown");
     let hidden = factory.create_logger("Hidden");
@@ -193,7 +197,9 @@ fn add_logging_registers_the_factory_and_typed_loggers() -> Result<()> {
     let (a, lines) = Recording::new("A", false);
     let mut services = ServiceCollection::new();
     services
-        .add_logging(|logging| logging.add_provider_instance(Arc::new(ProviderHandle(a))).add_filter("noisy", LogLevel::None))
+        .add_logging(|logging| {
+            logging.add_provider_instance(Arc::new(ProviderHandle(a))).add_filter("noisy", LogLevel::None)
+        })
         .add_logging(|logging| logging.add_filter("factory::", LogLevel::Warning))
         .add_singleton::<OrderService, OrderService>();
     let provider = services.build_service_provider_with_options(ServiceProviderOptions::STRICT)?;

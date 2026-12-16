@@ -54,6 +54,9 @@ fn log_records_reach_rustnet_without_looping() {
 
     assert_eq!(
         *recorder.0.lock().unwrap(),
-        ["my_crate::db|Information|connected in 12 ms|attempt=2", "app|Warning|from rustnet 1|N=1,{OriginalFormat}=from rustnet {N}"]
+        [
+            "my_crate::db|Information|connected in 12 ms|attempt=2",
+            "app|Warning|from rustnet 1|N=1,{OriginalFormat}=from rustnet {N}"
+        ]
     );
 }

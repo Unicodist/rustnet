@@ -24,7 +24,13 @@ impl log::Log for Capture {
     fn log(&self, record: &log::Record<'_>) {
         let mut kvs = Kvs(Vec::new());
         record.key_values().visit(&mut kvs).unwrap();
-        RECORDS.lock().unwrap().push(format!("{}|{}|{}|{}", record.target(), record.level(), record.args(), kvs.0.join(",")));
+        RECORDS.lock().unwrap().push(format!(
+            "{}|{}|{}|{}",
+            record.target(),
+            record.level(),
+            record.args(),
+            kvs.0.join(",")
+        ));
     }
     fn flush(&self) {}
 }
@@ -37,7 +43,15 @@ fn entries_become_log_records() {
     let logger = factory.create_logger("app::orders");
     assert!(!logger.is_enabled(LogLevel::Debug), "the log logger's own filter applies");
     log_debug!(logger, "dropped");
-    log_critical!(logger, exception = rustnet_system::Exception::new("boom"), "Order {Id} for {Who} ({Big}, {Ok})", 7, "ann", u128::MAX, true);
+    log_critical!(
+        logger,
+        exception = rustnet_system::Exception::new("boom"),
+        "Order {Id} for {Who} ({Big}, {Ok})",
+        7,
+        "ann",
+        u128::MAX,
+        true
+    );
     assert_eq!(
         *RECORDS.lock().unwrap(),
         [format!(

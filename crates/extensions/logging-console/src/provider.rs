@@ -189,7 +189,11 @@ impl ILogger for ConsoleLogger {
             return;
         }
         let options = &selection.options;
-        self.shared.processor.enqueue(text, log_level >= options.log_to_standard_error_threshold, options.queue_full_mode);
+        self.shared.processor.enqueue(
+            text,
+            log_level >= options.log_to_standard_error_threshold,
+            options.queue_full_mode,
+        );
     }
 
     #[inline]

@@ -1,9 +1,9 @@
 //! Console logger and formatter options.
 
+use arc_swap::ArcSwap;
 use rustnet_extensions_logging::LogLevel;
 use rustnet_extensions_options::{IOptionsMonitor, primitives::CallbackRegistration};
 use rustnet_system::{IDisposable, Result};
-use arc_swap::ArcSwap;
 use std::sync::Arc;
 
 /// `ConsoleLoggerQueueFullMode`: what happens when the output queue is full.

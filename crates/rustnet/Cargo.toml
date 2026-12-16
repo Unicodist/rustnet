@@ -8,7 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["collections", "immutable", "linq", "dependency-injection", "options"]
+default = ["collections", "immutable", "linq", "dependency-injection", "options", "logging"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
 ## `System.Collections.Immutable` (persistent collections)
@@ -24,6 +24,15 @@ threading = ["dep:rustnet-threading"]
 primitives = ["dep:rustnet-extensions-primitives"]
 ## `Microsoft.Extensions.Options` (implies `dependency-injection` and `primitives`)
 options = ["dependency-injection", "primitives", "dep:rustnet-extensions-options"]
+## `Microsoft.Extensions.Logging`: `ILogger`, `Logger<T>`, `LoggerFactory`, the log
+## macros and `services.add_logging(...)` (implies `options`)
+logging = ["options", "dep:rustnet-extensions-logging"]
+## `Microsoft.Extensions.Logging.Console`: `add_console()`, simple/systemd/JSON formatters
+logging-console = ["logging", "dep:rustnet-extensions-logging-console"]
+## `Microsoft.Extensions.Logging.Debug`: `add_debug()`
+logging-debug = ["logging", "dep:rustnet-extensions-logging-debug"]
+## Bridges rustnet logging and the `log` crate both ways (`add_log_crate()`, `install`)
+logging-log = ["logging", "dep:rustnet-extensions-logging-log"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -36,11 +45,17 @@ rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
 rustnet-extensions-primitives = { workspace = true, optional = true }
 rustnet-extensions-options = { workspace = true, optional = true }
+rustnet-extensions-logging = { workspace = true, optional = true }
+rustnet-extensions-logging-console = { workspace = true, optional = true }
+rustnet-extensions-logging-debug = { workspace = true, optional = true }
+rustnet-extensions-logging-log = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", default-features = false }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+log = { version = "0.4.21", features = ["std"] }
 
 [[bench]]
 name = "collections_linq"
@@ -85,3 +100,12 @@ required-features = ["threading"]
 [[example]]
 name = "dependency_injection"
 required-features = ["dependency-injection"]
+
+[[example]]
+name = "logging"
+required-features = ["logging-console"]
+
+[[bench]]
+name = "logging"
+harness = false
+required-features = ["logging"]

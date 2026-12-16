@@ -78,7 +78,11 @@ impl AggregateLogger {
     }
 
     /// Re-applies filters (after a filter change or a new provider).
-    pub(crate) fn refresh(&self, options: &LoggerFilterOptions, scope_provider: Option<&Arc<dyn IExternalScopeProvider>>) {
+    pub(crate) fn refresh(
+        &self,
+        options: &LoggerFilterOptions,
+        scope_provider: Option<&Arc<dyn IExternalScopeProvider>>,
+    ) {
         let providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
         let (snapshot, min) = build_snapshot(&self.category, &providers, options, scope_provider);
         self.snapshot.store(Arc::new(snapshot));

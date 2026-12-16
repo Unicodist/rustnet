@@ -252,13 +252,16 @@ impl ILogger for LogCrateLogger {
             let source = StateSource::new(state);
             let logger = log::logger();
             let message = format_args!("{}", MessageWithException { state, exception });
-            logger.log(&log::Record::builder().level(level).target(&self.target).args(message).key_values(&source).build());
+            logger.log(
+                &log::Record::builder().level(level).target(&self.target).args(message).key_values(&source).build(),
+            );
         });
     }
 
     fn is_enabled(&self, log_level: LogLevel) -> bool {
         to_log_level(log_level).is_some_and(|level| {
-            level <= log::max_level() && log::logger().enabled(&log::Metadata::builder().level(level).target(&self.target).build())
+            level <= log::max_level()
+                && log::logger().enabled(&log::Metadata::builder().level(level).target(&self.target).build())
         })
     }
 

@@ -99,7 +99,8 @@ struct CompiledTemplate {
 
 fn compile_template(krate: &TokenStream2, lit: &LitStr, args: Vec<Expr>) -> syn::Result<CompiledTemplate> {
     let text = lit.value();
-    let parsed = template::parse(&text).map_err(|e| syn::Error::new(lit.span(), format!("invalid message template: {e}")))?;
+    let parsed =
+        template::parse(&text).map_err(|e| syn::Error::new(lit.span(), format!("invalid message template: {e}")))?;
     let args = if args.is_empty() && !parsed.holes.is_empty() {
         // Like `format!`, capture variables named by the holes.
         parsed
@@ -163,9 +164,7 @@ fn compile_template(krate: &TokenStream2, lit: &LitStr, args: Vec<Expr>) -> syn:
 /// for the whole call, then builds the value array.
 fn capture_values(krate: &TokenStream2, args: &[Expr], body: TokenStream2) -> TokenStream2 {
     let names: Vec<Ident> = (0..args.len()).map(|i| format_ident!("__rustnet_arg{}", i)).collect();
-    let values = names.iter().map(|n| {
-        quote_spanned!(n.span()=> (&&&#krate::__private::Wrap(#n)).__log_value())
-    });
+    let values = names.iter().map(|n| quote_spanned!(n.span()=> (&&&#krate::__private::Wrap(#n)).__log_value()));
     quote! {
         match (#(&(#args),)*) {
             (#(#names,)*) => {
@@ -283,8 +282,14 @@ struct LoggerMessageArgs {
 
 impl Parse for LoggerMessageArgs {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let mut args =
-            LoggerMessageArgs { krate: None, event_id: None, event_name: None, level: None, message: None, skip_enabled_check: false };
+        let mut args = LoggerMessageArgs {
+            krate: None,
+            event_id: None,
+            event_name: None,
+            level: None,
+            message: None,
+            skip_enabled_check: false,
+        };
         // `crate = path` overrides the path to the logging abstractions.
         if input.peek(Token![crate]) {
             input.parse::<Token![crate]>()?;
@@ -377,19 +382,22 @@ fn expand_logger_message(args: LoggerMessageArgs, func: syn::ForeignItemFn) -> s
         Some(p) => quote!(#p),
         None => default_crate_path()?,
     };
-    let message = args.message.clone().ok_or_else(|| {
-        syn::Error::new(func.sig.ident.span(), "#[logger_message] needs `message = \"...\"`")
-    })?;
+    let message = args
+        .message
+        .clone()
+        .ok_or_else(|| syn::Error::new(func.sig.ident.span(), "#[logger_message] needs `message = \"...\"`"))?;
     let mut params = func.sig.inputs.iter().map(|arg| match arg {
         FnArg::Typed(pt) => match &*pt.pat {
             Pat::Ident(pi) => Ok((pi.ident.clone(), (*pt.ty).clone())),
             other => Err(syn::Error::new(other.span(), "parameters must be plain names")),
         },
-        FnArg::Receiver(r) => Err(syn::Error::new(r.span(), "#[logger_message] functions take the logger as their first parameter, not self")),
+        FnArg::Receiver(r) => Err(syn::Error::new(
+            r.span(),
+            "#[logger_message] functions take the logger as their first parameter, not self",
+        )),
     });
-    let (logger, _) = params
-        .next()
-        .ok_or_else(|| syn::Error::new(func.sig.span(), "the first parameter must be the logger"))??;
+    let (logger, _) =
+        params.next().ok_or_else(|| syn::Error::new(func.sig.span(), "the first parameter must be the logger"))??;
     let mut level = args.level.clone();
     let mut exception: Option<Ident> = None;
     let mut template_params: Vec<Ident> = Vec::new();
@@ -403,9 +411,8 @@ fn expand_logger_message(args: LoggerMessageArgs, func: syn::ForeignItemFn) -> s
             template_params.push(name);
         }
     }
-    let level = level.ok_or_else(|| {
-        syn::Error::new(func.sig.span(), "give `level = LogLevel::...` or a `LogLevel` parameter")
-    })?;
+    let level = level
+        .ok_or_else(|| syn::Error::new(func.sig.span(), "give `level = LogLevel::...` or a `LogLevel` parameter"))?;
     let parsed = template::parse(&message.value())
         .map_err(|e| syn::Error::new(message.span(), format!("invalid message template: {e}")))?;
     // .NET matches holes to parameters by name, ignoring case.
@@ -415,7 +422,10 @@ fn expand_logger_message(args: LoggerMessageArgs, func: syn::ForeignItemFn) -> s
         let found = template_params.iter().find(|p| normalize(&p.to_string()) == wanted).ok_or_else(|| {
             syn::Error::new(
                 message.span(),
-                format!("hole `{{{}}}` matches no parameter (names match ignoring case and underscores)", hole.name_text),
+                format!(
+                    "hole `{{{}}}` matches no parameter (names match ignoring case and underscores)",
+                    hole.name_text
+                ),
             )
         })?;
         ordered.push(syn::parse_quote!(#found));

@@ -98,7 +98,10 @@ impl ConsoleFormatter for SimpleConsoleFormatter {
         out.push_str(LOG_LEVEL_PADDING);
         out.push_str(entry.category);
         out.push('[');
-        { use std::fmt::Write; let _ = write!(out, "{}", entry.event_id.id()); }
+        {
+            use std::fmt::Write;
+            let _ = write!(out, "{}", entry.event_id.id());
+        }
         out.push(']');
         if !single_line {
             out.push_str(NEW_LINE);

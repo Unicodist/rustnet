@@ -96,7 +96,9 @@ pub trait ConsoleLoggerExtensions: ILoggingBuilder {
     {
         self.add_console();
         let services = self.services();
-        services.try_add_enumerable(ServiceDescriptor::singleton::<dyn ConsoleFormatter, F>()).expect("type descriptors");
+        services
+            .try_add_enumerable(ServiceDescriptor::singleton::<dyn ConsoleFormatter, F>())
+            .expect("type descriptors");
         services.add_options::<O>();
         services.configure::<O>(configure);
         self

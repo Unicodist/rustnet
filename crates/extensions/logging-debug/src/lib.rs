@@ -54,7 +54,12 @@ struct DebugLogger {
 
 /// The text .NET writes: `Debug.WriteLine($"{logLevel}: {message}", category)`,
 /// followed by the exception after a blank line.
-fn format_entry(category: &str, level: LogLevel, state: &dyn LogState, exception: Option<&Exception>) -> Option<String> {
+fn format_entry(
+    category: &str,
+    level: LogLevel,
+    state: &dyn LogState,
+    exception: Option<&Exception>,
+) -> Option<String> {
     let mut message = String::new();
     let _ = write!(message, "{state}");
     if message.is_empty() && exception.is_none() {
@@ -129,10 +134,7 @@ pub mod debugger {
             return cached >> 63 == 1;
         }
         let attached = std::fs::read_to_string("/proc/self/status").ok().is_some_and(|status| {
-            status
-                .lines()
-                .find_map(|l| l.strip_prefix("TracerPid:"))
-                .is_some_and(|pid| pid.trim() != "0")
+            status.lines().find_map(|l| l.strip_prefix("TracerPid:")).is_some_and(|pid| pid.trim() != "0")
         });
         CACHE.store(now.max(1) | (u64::from(attached) << 63), Ordering::Relaxed);
         attached
