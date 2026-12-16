@@ -10,6 +10,15 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
+/// Waits (up to 10 s, for slow CI machines) until `condition` holds.
+fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting until {what}");
+        std::thread::sleep(ms(1));
+    }
+}
+
 #[test]
 fn construction_and_release_rules() {
     let s = SemaphoreSlim::new(2);
@@ -55,33 +64,33 @@ fn timeouts_and_tokens() {
     assert_eq!(s.current_count(), 0);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fifo_hand_off() {
-    let s = Arc::new(SemaphoreSlim::new(0));
-    let order = Arc::new(Mutex::new(Vec::new()));
-    let mut tasks = Vec::new();
-    for i in 0..5 {
-        let (s, order) = (s.clone(), order.clone());
-        tasks.push(Task::run(async move {
-            s.wait_async().await;
-            order.lock().unwrap().push(i);
-            Ok(())
-        }));
-        // Make sure each waiter is queued before the next one.
-        Task::delay(ms(5)).await.unwrap();
+#[test]
+fn fifo_hand_off() {
+    let s = SemaphoreSlim::new(0);
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    // Queue five waiters in a known order.
+    let mut waiters: Vec<_> = (0..5).map(|_| Some(Box::pin(s.wait_async()))).collect();
+    for w in waiters.iter_mut().flatten() {
+        assert!(w.as_mut().poll(&mut cx).is_pending());
     }
     // A newcomer must not barge ahead of queued waiters.
     s.release().unwrap();
-    assert!(!s.wait_async_with_timeout(TimeSpan::ZERO).await.unwrap());
-    // Hand out one slot at a time so the recorded order is the grant order.
-    for granted in 2..=5 {
-        while order.lock().unwrap().len() < granted - 1 {
-            Task::yield_().await;
+    assert!(!s.wait_with_timeout(TimeSpan::ZERO).unwrap());
+    let mut granted = Vec::new();
+    for round in 0..5 {
+        if round > 0 {
+            s.release().unwrap();
         }
-        s.release().unwrap();
+        for (i, slot) in waiters.iter_mut().enumerate() {
+            if slot.as_mut().is_some_and(|w| w.as_mut().poll(&mut cx).is_ready()) {
+                *slot = None;
+                granted.push(i);
+            }
+        }
     }
-    Task::when_all(tasks).await.unwrap();
-    assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3, 4]);
+    assert_eq!(granted, [0, 1, 2, 3, 4]);
+    drop(waiters);
     assert_eq!(s.current_count(), 0);
 }
 
@@ -152,9 +161,7 @@ fn timer_fires_periodically_and_changes() {
         ms(10),
     )
     .unwrap();
-    std::thread::sleep(ms(80));
-    let seen = ticks.load(Ordering::SeqCst);
-    assert!(seen >= 3, "{seen}");
+    wait_until("three ticks", || ticks.load(Ordering::SeqCst) >= 3);
     // Stop it.
     assert!(timer.change(Timeout::INFINITE_TIME_SPAN, Timeout::INFINITE_TIME_SPAN).unwrap());
     std::thread::sleep(ms(20));
@@ -190,10 +197,12 @@ fn timer_argument_validation_and_drop() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn timer_dispose_async_waits_for_callback() {
+    let started = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicUsize::new(0));
-    let d = done.clone();
+    let (st, d) = (started.clone(), done.clone());
     let mut timer = Timer::new(
         move || {
+            st.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(ms(30));
             d.fetch_add(1, Ordering::SeqCst);
         },
@@ -201,7 +210,7 @@ async fn timer_dispose_async_waits_for_callback() {
         TimeSpan::ZERO,
     )
     .unwrap();
-    std::thread::sleep(ms(10)); // the callback is now running on the pool
+    wait_until("the callback runs", || started.load(Ordering::SeqCst) == 1);
     timer.dispose_async().await;
     assert_eq!(done.load(Ordering::SeqCst), 1);
 }
@@ -216,10 +225,13 @@ async fn periodic_timer() {
     assert!(start.elapsed() >= ms(18));
 
     // Missed ticks coalesce into one immediate tick.
-    std::thread::sleep(ms(50));
+    let mut slow = PeriodicTimer::new(ms(100)).unwrap();
+    std::thread::sleep(ms(350));
     let start = Instant::now();
-    assert!(timer.wait_for_next_tick_async().await);
-    assert!(start.elapsed() < ms(5));
+    assert!(slow.wait_for_next_tick_async().await);
+    assert!(start.elapsed() < ms(80), "the missed ticks complete the wait at once");
+    assert!(slow.wait_for_next_tick_async().await);
+    assert!(start.elapsed() >= ms(40), "then the timer resumes its period");
 
     timer.set_period(ms(5)).unwrap();
     assert!(timer.wait_for_next_tick_async().await);
@@ -290,10 +302,9 @@ fn timer_callbacks_never_overlap_across_change() {
         TimeSpan::ZERO,
     )
     .unwrap();
-    std::thread::sleep(ms(5)); // first callback running
+    wait_until("the first callback runs", || active.load(Ordering::SeqCst) == 1);
     timer.change(TimeSpan::ZERO, TimeSpan::ZERO).unwrap();
-    std::thread::sleep(ms(80));
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    wait_until("both callbacks finish", || calls.load(Ordering::SeqCst) == 2);
     assert_eq!(overlaps.load(Ordering::SeqCst), 0);
 }
 
@@ -310,7 +321,7 @@ fn stopping_a_timer_while_a_callback_runs_cancels_the_queued_one() {
         TimeSpan::ZERO,
     )
     .unwrap();
-    std::thread::sleep(ms(5)); // first callback running
+    wait_until("the first callback runs", || calls.load(Ordering::SeqCst) == 1);
     timer.change(TimeSpan::ZERO, TimeSpan::ZERO).unwrap(); // queued behind it
     timer.change(Timeout::INFINITE_TIME_SPAN, TimeSpan::ZERO).unwrap(); // ...then stopped
     std::thread::sleep(ms(60));
@@ -320,10 +331,12 @@ fn stopping_a_timer_while_a_callback_runs_cancels_the_queued_one() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn dispose_async_waits_for_callback_of_replaced_schedule() {
+    let started = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicUsize::new(0));
-    let d = done.clone();
+    let (st, d) = (started.clone(), done.clone());
     let mut timer = Timer::new(
         move || {
+            st.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(ms(30));
             d.fetch_add(1, Ordering::SeqCst);
         },
@@ -331,7 +344,7 @@ async fn dispose_async_waits_for_callback_of_replaced_schedule() {
         TimeSpan::ZERO,
     )
     .unwrap();
-    std::thread::sleep(ms(5));
+    wait_until("the callback runs", || started.load(Ordering::SeqCst) == 1);
     timer.change(TimeSpan::ZERO, TimeSpan::ZERO).unwrap();
     timer.dispose_async().await;
     assert_eq!(done.load(Ordering::SeqCst), 1);

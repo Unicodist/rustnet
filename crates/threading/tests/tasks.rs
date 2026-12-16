@@ -58,11 +58,18 @@ async fn run_on_current_thread_runtime() {
 fn statuses_follow_lifecycle() {
     let tcs = TaskCompletionSource::<()>::new();
     let gate = tcs.task();
+    let started = Arc::new(AtomicUsize::new(0));
+    let s = started.clone();
     let mut t = Task::run(async move {
+        s.store(1, Ordering::SeqCst);
         gate.await?;
         Ok(1)
     });
-    std::thread::sleep(ms(20));
+    let begin = Instant::now();
+    while started.load(Ordering::SeqCst) == 0 {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(ms(1));
+    }
     assert_eq!(t.status(), TaskStatus::Running);
     assert!(!t.is_completed());
     assert!(t.exception().is_none());
