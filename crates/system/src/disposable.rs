@@ -8,7 +8,9 @@
 //! `using var x = ...;`.
 
 use crate::{Exception, Result};
+use std::future::Future;
 use std::ops::{Deref, DerefMut};
+use std::pin::Pin;
 
 /// `System.IDisposable`
 pub trait IDisposable {
@@ -84,6 +86,53 @@ impl<T: IDisposable> Drop for Using<T> {
 pub fn using<T: IDisposable, R>(value: T, body: impl FnOnce(&mut T) -> R) -> R {
     let mut guard = Using::new(value);
     body(&mut guard)
+}
+
+/// The future returned by [`IAsyncDisposable::dispose_async`].
+pub type DisposeAsyncFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// `System.IAsyncDisposable`: a resource released asynchronously (flushing a
+/// stream, closing a connection gracefully).
+///
+/// The method returns a boxed future so the trait stays usable as
+/// `dyn IAsyncDisposable`, which a service container needs to dispose
+/// services it knows only by interface.
+///
+/// ```
+/// use rustnet_system::{DisposeAsyncFuture, IAsyncDisposable, using_async};
+///
+/// struct Connection { log: Vec<&'static str> }
+/// impl IAsyncDisposable for Connection {
+///     fn dispose_async(&mut self) -> DisposeAsyncFuture<'_> {
+///         Box::pin(async move { self.log.push("closed"); })
+///     }
+/// }
+///
+/// # let waker = std::task::Waker::noop();
+/// # let mut cx = std::task::Context::from_waker(&waker);
+/// let fut = using_async(Connection { log: vec![] }, async |c| {
+///     c.log.push("queried");
+///     c.log.len()
+/// });
+/// # let mut fut = std::pin::pin!(fut);
+/// # assert_eq!(fut.as_mut().poll(&mut cx), std::task::Poll::Ready(1));
+/// ```
+pub trait IAsyncDisposable {
+    /// `DisposeAsync()`. Implementations should be safe to call more than once.
+    fn dispose_async(&mut self) -> DisposeAsyncFuture<'_>;
+}
+
+/// `await using (var x = value) { body }`: runs `body`, then awaits
+/// `value.dispose_async()`, and returns the body's result.
+///
+/// Rust has no async drop, so if the returned future is itself dropped
+/// before it completes (or `body` panics), `value` is dropped normally
+/// without `dispose_async`. Implement `Drop` as a synchronous fallback when
+/// that matters.
+pub async fn using_async<T: IAsyncDisposable, R>(mut value: T, body: impl AsyncFnOnce(&mut T) -> R) -> R {
+    let result = body(&mut value).await;
+    value.dispose_async().await;
+    result
 }
 
 /// A reusable flag for implementing the dispose pattern and

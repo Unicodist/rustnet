@@ -650,9 +650,32 @@ impl Sub for DateTime {
     }
 }
 
+impl crate::IFormattable for DateTime {
+    /// `ToString(format, provider)`. Formats with the invariant culture; `provider` is currently ignored because culture-specific date patterns arrive with `CultureInfo`.
+    fn format_to(
+        &self,
+        destination: &mut String,
+        format: &str,
+        _provider: Option<&dyn crate::globalization::IFormatProvider>,
+    ) -> Result<()> {
+        destination.push_str(&DateTime::to_string_format(self, format)?);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iformattable_appends() {
+        use crate::IFormattable;
+        let dt = DateTime::new(2024, 2, 29).unwrap();
+        let mut s = String::from("on ");
+        IFormattable::format_to(&dt, &mut s, "yyyy-MM-dd", None).unwrap();
+        assert_eq!(s, "on 2024-02-29");
+        assert!(IFormattable::to_string_format_provider(&dt, "%", None).is_err());
+    }
 
     #[test]
     fn calendar_roundtrip_every_day_for_years() {
