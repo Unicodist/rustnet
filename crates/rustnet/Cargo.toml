@@ -52,6 +52,10 @@ name = "namespaces"
 required-features = ["linq"]
 
 [[bench]]
+name = "system_numbers"
+harness = false
+
+[[bench]]
 name = "threading"
 harness = false
 required-features = ["threading"]
