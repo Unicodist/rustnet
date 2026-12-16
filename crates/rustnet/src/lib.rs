@@ -4,7 +4,7 @@
 //! type names match .NET, and methods use the .NET names in `snake_case`.
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
-//! umbrella crate re-exports them behind Cargo features (`collections`,
+//! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
 //! `linq`, `dependency-injection`, `options` and `logging` are on by default; `threading` adds
 //! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
