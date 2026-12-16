@@ -11,6 +11,8 @@ members = [
     "crates/threading",
     "crates/extensions/primitives",
     "crates/extensions/options",
+    "crates/extensions/configuration-abstractions",
+    "crates/extensions/configuration",
     "crates/rustnet",
 ]
 
@@ -37,3 +39,11 @@ rustnet-extensions-dependency-injection-macros = { path = "crates/extensions/dep
 rustnet-threading = { path = "crates/threading", version = "0.1.0" }
 rustnet-extensions-primitives = { path = "crates/extensions/primitives", version = "0.1.0" }
 rustnet-extensions-options = { path = "crates/extensions/options", version = "0.1.0" }
+rustnet-extensions-configuration-abstractions = { path = "crates/extensions/configuration-abstractions", version = "0.1.0" }
+rustnet-extensions-configuration = { path = "crates/extensions/configuration", version = "0.1.0" }
+rustnet-extensions-configuration-binder = { path = "crates/extensions/configuration-binder", version = "0.1.0" }
+rustnet-extensions-configuration-json = { path = "crates/extensions/configuration-json", version = "0.1.0" }
+rustnet-extensions-configuration-environment-variables = { path = "crates/extensions/configuration-environment-variables", version = "0.1.0" }
+rustnet-extensions-configuration-command-line = { path = "crates/extensions/configuration-command-line", version = "0.1.0" }
+rustnet-extensions-options-configuration-extensions = { path = "crates/extensions/options-configuration-extensions", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }

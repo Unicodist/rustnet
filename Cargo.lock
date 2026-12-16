@@ -440,6 +440,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-extensions-configuration"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "rustnet-extensions-configuration-abstractions",
+ "rustnet-extensions-primitives",
+ "rustnet-system",
+]
+
+[[package]]
+name = "rustnet-extensions-configuration-abstractions"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-primitives",
+ "rustnet-system",
+]
+
+[[package]]
 name = "rustnet-extensions-dependency-injection"
 version = "0.1.0"
 dependencies = [
