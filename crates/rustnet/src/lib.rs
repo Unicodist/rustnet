@@ -5,7 +5,7 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`,
-//! `linq` and `dependency-injection` are on by default; `threading` adds
+//! `immutable`, `concurrent`, `linq` and `dependency-injection` are on by default; `threading` adds
 //! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
 //!
@@ -32,7 +32,7 @@ pub mod system {
     }
 
     /// `System.Collections`
-    #[cfg(any(feature = "collections", feature = "immutable"))]
+    #[cfg(any(feature = "collections", feature = "immutable", feature = "concurrent"))]
     pub mod collections {
         /// `System.Collections.Generic`
         #[cfg(feature = "collections")]
@@ -47,6 +47,12 @@ pub mod system {
         #[cfg(feature = "collections")]
         pub mod object_model {
             pub use rustnet_collections::{ObservableCollection, ReadOnlyCollection, ReadOnlyDictionary};
+        }
+
+        /// `System.Collections.Concurrent`
+        #[cfg(feature = "concurrent")]
+        pub mod concurrent {
+            pub use rustnet_collections_concurrent::*;
         }
 
         /// `System.Collections.Immutable`
