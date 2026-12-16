@@ -238,7 +238,7 @@ where
 ///
 /// `status` must agree with `poll_ready`: once it reports a final status,
 /// `poll_ready` returns `Ready` without registering the waker.
-trait TaskSource<T>: Send {
+pub(crate) trait TaskSource<T>: Send {
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()>;
     fn status(&self) -> TaskStatus;
     /// Called once, after `poll_ready` returned `Ready`.
@@ -470,7 +470,7 @@ impl<T> Task<T> {
         Self { repr: Repr::Done { status, result: Some(result) } }
     }
 
-    fn from_source(source: impl TaskSource<T> + 'static) -> Self {
+    pub(crate) fn from_source(source: impl TaskSource<T> + 'static) -> Self {
         Self { repr: Repr::Source(Box::pin(source)) }
     }
 

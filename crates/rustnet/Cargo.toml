@@ -15,8 +15,8 @@ collections = ["dep:rustnet-collections"]
 linq = ["collections", "dep:rustnet-linq"]
 ## `Microsoft.Extensions.DependencyInjection` (container + abstractions + `#[derive(Injectable)]`)
 dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
-## `System.Threading` and `System.Threading.Tasks`: `Task`, `CancellationToken`,
-## `SemaphoreSlim`, timers (pulls in Tokio).
+## `System.Threading`, `System.Threading.Tasks` and `System.Threading.Channels`:
+## `Task`, `CancellationToken`, `SemaphoreSlim`, timers, `Channel` (pulls in Tokio).
 threading = ["dep:rustnet-threading"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]

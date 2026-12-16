@@ -62,6 +62,14 @@ pub mod system {
             SemaphoreWaitAsync, Timeout, Timer, WhenCanceled,
         };
 
+        /// `System.Threading.Channels`
+        pub mod channels {
+            pub use rustnet_threading::{
+                BoundedChannelFullMode, BoundedChannelOptions, Channel, ChannelReader, ChannelWriter, ReadAllAsync,
+                ReadAsync, UnboundedChannelOptions, WaitToReadAsync, WaitToWriteAsync, WriteAsync,
+            };
+        }
+
         /// `System.Threading.Tasks`
         pub mod tasks {
             pub use rustnet_threading::{Task, TaskCompletionSource, TaskStatus, ValueTask, WhenAny, YieldAwaitable};

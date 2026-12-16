@@ -39,7 +39,7 @@ fn main() -> rustnet::system::Result<()> {
 | [`rustnet-linq`](crates/linq) | `System.Linq` | `IEnumerable` operators, `Enumerable`, `Lookup`, `Grouping` |
 | [`rustnet-extensions-dependency-injection-abstractions`](crates/extensions/dependency-injection-abstractions) | `Microsoft.Extensions.DependencyInjection.Abstractions` | `ServiceCollection`, `ServiceDescriptor`, `IServiceProvider`, `Injectable`, `#[derive(Injectable)]` |
 | [`rustnet-extensions-dependency-injection`](crates/extensions/dependency-injection) | `Microsoft.Extensions.DependencyInjection` | `ServiceProvider`, scopes, validation |
-| [`rustnet-threading`](crates/threading) | `System.Threading`, `System.Threading.Tasks` | `Task`, `ValueTask`, `TaskCompletionSource`, `CancellationToken`, `SemaphoreSlim`, `Timer`, `PeriodicTimer` (feature `threading`) |
+| [`rustnet-threading`](crates/threading) | `System.Threading`, `System.Threading.Tasks`, `System.Threading.Channels` | `Task`, `ValueTask`, `TaskCompletionSource`, `CancellationToken`, `SemaphoreSlim`, `Timer`, `PeriodicTimer`, `Channel` (feature `threading`) |
 
 ## Coming from C#
 
@@ -64,6 +64,8 @@ fn main() -> rustnet::system::Result<()> {
 | `await Task.WhenAll(a, b)` | `Task::when_all([a, b]).await?` |
 | `await Task.Delay(500, token)` | `Task::delay_with_token(Duration::from_millis(500), &token).await?` |
 | `token.ThrowIfCancellationRequested()` | `token.throw_if_cancellation_requested()?` |
+| `Channel.CreateBounded<int>(100)` | `Channel::<i32>::create_bounded(100)?` |
+| `await writer.WriteAsync(x)` | `writer.write_async(x).await?` |
 | `await using var conn = …;` | `using_async(conn, async \|c\| …).await` |
 
 The full set of conventions and the plan for DI, configuration, logging,

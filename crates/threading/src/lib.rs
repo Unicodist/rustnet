@@ -1,6 +1,7 @@
 //! # rustnet-threading
 //!
-//! `System.Threading` and `System.Threading.Tasks` for Rust: hot [`Task`]s
+//! `System.Threading`, `System.Threading.Tasks` and
+//! `System.Threading.Channels` for Rust: hot [`Task`]s
 //! you can `.await` or block on, cooperative cancellation, async-aware
 //! semaphores and timers.
 //!
@@ -13,6 +14,7 @@
 //! | `CancellationTokenSource`, `CancellationToken`, `CancellationTokenRegistration` | [`CancellationTokenSource`], [`CancellationToken`], [`CancellationTokenRegistration`] |
 //! | `SemaphoreSlim` | [`SemaphoreSlim`] |
 //! | `Timer`, `PeriodicTimer`, `Timeout` | [`Timer`], [`PeriodicTimer`], [`Timeout`] |
+//! | `System.Threading.Channels`: `Channel`, `ChannelReader`, `ChannelWriter`, `BoundedChannelOptions` | [`Channel`], [`ChannelReader`], [`ChannelWriter`], [`BoundedChannelOptions`] |
 //!
 //! ```
 //! use rustnet_threading::{CancellationTokenSource, Task};
@@ -61,6 +63,7 @@
 #![warn(missing_docs)]
 
 mod cancellation;
+mod channels;
 mod race;
 mod runtime;
 mod semaphore;
@@ -71,6 +74,10 @@ mod value_task;
 mod waiters;
 
 pub use cancellation::{CancellationToken, CancellationTokenRegistration, CancellationTokenSource, WhenCanceled};
+pub use channels::{
+    BoundedChannelFullMode, BoundedChannelOptions, Channel, ChannelReader, ChannelWriter, ReadAllAsync, ReadAsync,
+    UnboundedChannelOptions, WaitToReadAsync, WaitToWriteAsync, WriteAsync,
+};
 pub use semaphore::{SemaphoreSlim, SemaphoreWaitAsync};
 pub use task::{Task, TaskCompletionSource, TaskStatus, WhenAny, YieldAwaitable};
 pub use timeout::Timeout;

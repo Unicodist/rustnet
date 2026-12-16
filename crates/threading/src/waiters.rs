@@ -153,37 +153,31 @@ impl<T> WaiterList<T> {
 
 /// Wakers collected under a lock and woken after it is released, so a waker
 /// that does real work (or polls synchronously) cannot deadlock on the lock.
-/// Holds a few inline and spills to the heap beyond that.
+/// Holds one inline and spills to the heap beyond that.
 pub(crate) struct WakeList {
-    wakers: [Option<std::task::Waker>; WakeList::CAPACITY],
-    len: usize,
-    overflow: Vec<std::task::Waker>,
+    // Usually zero or one waker: keep the first inline, spill the rest.
+    first: Option<std::task::Waker>,
+    rest: Vec<std::task::Waker>,
 }
 
 impl WakeList {
-    const CAPACITY: usize = 16;
-
     pub(crate) const fn new() -> Self {
-        Self { wakers: [const { None }; Self::CAPACITY], len: 0, overflow: Vec::new() }
+        Self { first: None, rest: Vec::new() }
     }
 
     pub(crate) fn push(&mut self, waker: std::task::Waker) {
-        if self.len < Self::CAPACITY {
-            self.wakers[self.len] = Some(waker);
-            self.len += 1;
+        if self.first.is_none() {
+            self.first = Some(waker);
         } else {
-            self.overflow.push(waker);
+            self.rest.push(waker);
         }
     }
 
     pub(crate) fn wake_all(&mut self) {
-        for slot in &mut self.wakers[..self.len] {
-            if let Some(waker) = slot.take() {
-                waker.wake();
-            }
+        if let Some(waker) = self.first.take() {
+            waker.wake();
         }
-        self.len = 0;
-        self.overflow.drain(..).for_each(std::task::Waker::wake);
+        self.rest.drain(..).for_each(std::task::Waker::wake);
     }
 }
 
