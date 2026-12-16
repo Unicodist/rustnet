@@ -34,7 +34,7 @@ fn main() -> rustnet::system::Result<()> {
 | Crate | .NET namespace | Contents |
 |-------|----------------|----------|
 | [`rustnet`](crates/rustnet) | all | Umbrella crate laid out by namespace, plus `prelude` |
-| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `DateTime`, `TimeSpan`, `StringBuilder`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
+| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `DateTime`, `DateTimeOffset`, `TimeZoneInfo`, `TimeSpan`, `StringBuilder`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
 | [`rustnet-collections`](crates/collections) | `System.Collections.Generic` | `List`, `Dictionary`, `SortedDictionary`, `HashSet`, `SortedSet`, `Queue`, `Stack` |
 | [`rustnet-linq`](crates/linq) | `System.Linq` | `IEnumerable` operators, `Enumerable`, `Lookup`, `Grouping` |
 | [`rustnet-extensions-dependency-injection-abstractions`](crates/extensions/dependency-injection-abstractions) | `Microsoft.Extensions.DependencyInjection.Abstractions` | `ServiceCollection`, `ServiceDescriptor`, `IServiceProvider`, `Injectable`, `#[derive(Injectable)]` |
@@ -61,6 +61,8 @@ fn main() -> rustnet::system::Result<()> {
 | `int.Parse(s, NumberStyles.AllowThousands)` | `i32::parse_styles(s, NumberStyles::ALLOW_THOUSANDS)?` |
 | `Math.Round(x, 2, MidpointRounding.AwayFromZero)` | `Math::round_digits_mode(x, 2, MidpointRounding::AwayFromZero)` |
 | `Convert.ToBase64String(bytes)` | `Convert::to_base64_string(&bytes)` |
+| `TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById("Europe/Paris"))` | `TimeZoneInfo::convert_time(now, &TimeZoneInfo::find_system_time_zone_by_id("Europe/Paris")?)` |
+| `DateTimeOffset.Now.ToString("o")` | `DateTimeOffset::now().to_string_format("o")?` |
 | `services.AddScoped<IOrders, Orders>()` | `services.add_scoped::<dyn IOrders, Orders>()` |
 | `class Orders(IDb db) : IOrders` | `#[derive(Injectable)] #[injectable(implements(dyn IOrders))] struct Orders { db: Arc<dyn IDb> }` |
 | `sp.GetRequiredService<IOrders>()` | `sp.get_required_service::<dyn IOrders>()?` |

@@ -7,7 +7,7 @@
 //! `wasm32-unknown-unknown`) only UTC is available and the local zone is UTC.
 
 mod rules;
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 mod tzif;
 #[cfg(unix)]
 mod unix;
@@ -261,7 +261,7 @@ impl AdjustmentRule {
 
     /// A rule for one recorded history period `[start, end]` (UTC ticks),
     /// like the rules .NET builds from TZif data.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn for_period(start: i64, end: i64, daylight_delta: i64, base_utc_offset_delta: i64) -> AdjustmentRule {
         let date = |ticks: i64| DateTime::from_raw(ticks.clamp(0, MAX_TICKS), DateTimeKind::Utc);
         let marker = TransitionTime {
@@ -398,6 +398,7 @@ static LOCAL: RwLock<Option<TimeZoneInfo>> = RwLock::new(None);
 static SYSTEM_ZONES: LazyLock<Mutex<HashMap<String, TimeZoneInfo>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// `(UTC±hh:mm) name`, the display name .NET builds without culture data.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn display_name_for(offset: i64, name: &str) -> String {
     if offset == 0 {
         return format!("(UTC) {name}");
@@ -435,15 +436,15 @@ pub trait ZonedTime: sealed::Sealed + Copy {
     /// `DateTime` → `Result<DateTime>`, `DateTimeOffset` → `DateTimeOffset`.
     type Converted;
     #[doc(hidden)]
-    fn utc_offset_in(self, zone: &TimeZoneInfo) -> TimeSpan;
+    fn utc_offset_in(time: Self, zone: &TimeZoneInfo) -> TimeSpan;
     #[doc(hidden)]
-    fn is_daylight_saving_time_in(self, zone: &TimeZoneInfo) -> bool;
+    fn is_daylight_saving_time_in(time: Self, zone: &TimeZoneInfo) -> bool;
     #[doc(hidden)]
-    fn ambiguous_offsets_in(self, zone: &TimeZoneInfo) -> Vec<i64>;
+    fn ambiguous_offsets_in(time: Self, zone: &TimeZoneInfo) -> Vec<i64>;
     #[doc(hidden)]
     fn not_ambiguous() -> Exception;
     #[doc(hidden)]
-    fn convert_to(self, zone: &TimeZoneInfo) -> Self::Converted;
+    fn convert_to(time: Self, zone: &TimeZoneInfo) -> Self::Converted;
 }
 
 mod sealed {
@@ -454,52 +455,52 @@ mod sealed {
 
 impl ZonedTime for DateTime {
     type Converted = Result<DateTime>;
-    fn utc_offset_in(self, zone: &TimeZoneInfo) -> TimeSpan {
-        zone.utc_offset_of_date_time(self)
+    fn utc_offset_in(time: Self, zone: &TimeZoneInfo) -> TimeSpan {
+        zone.utc_offset_of_date_time(time)
     }
-    fn is_daylight_saving_time_in(self, zone: &TimeZoneInfo) -> bool {
-        zone.is_daylight_saving_time_of_date_time(self)
+    fn is_daylight_saving_time_in(time: Self, zone: &TimeZoneInfo) -> bool {
+        zone.is_daylight_saving_time_of_date_time(time)
     }
-    fn ambiguous_offsets_in(self, zone: &TimeZoneInfo) -> Vec<i64> {
+    fn ambiguous_offsets_in(time: Self, zone: &TimeZoneInfo) -> Vec<i64> {
         if !zone.supports_daylight_saving_time() {
             return Vec::new();
         }
-        let local = match self.kind() {
-            DateTimeKind::Local => convert(self, &TimeZoneInfo::local(), zone, false),
-            DateTimeKind::Utc => convert(self, TimeZoneInfo::utc_ref(), zone, false),
-            DateTimeKind::Unspecified => Ok(self),
+        let local = match time.kind() {
+            DateTimeKind::Local => convert(time, &TimeZoneInfo::local(), zone, false),
+            DateTimeKind::Utc => convert(time, TimeZoneInfo::utc_ref(), zone, false),
+            DateTimeKind::Unspecified => Ok(time),
         };
         local.map_or_else(|_| Vec::new(), |t| zone.0.rules.ambiguous_offsets(t.ticks()))
     }
     fn not_ambiguous() -> Exception {
         Exception::argument("dateTime", "The supplied DateTime is not in an ambiguous time range.")
     }
-    fn convert_to(self, zone: &TimeZoneInfo) -> Result<DateTime> {
-        let source = if self.kind() == DateTimeKind::Utc { TimeZoneInfo::utc() } else { TimeZoneInfo::local() };
-        convert(self, &source, zone, true)
+    fn convert_to(time: Self, zone: &TimeZoneInfo) -> Result<DateTime> {
+        let source = if time.kind() == DateTimeKind::Utc { TimeZoneInfo::utc() } else { TimeZoneInfo::local() };
+        convert(time, &source, zone, true)
     }
 }
 
 impl ZonedTime for DateTimeOffset {
     type Converted = DateTimeOffset;
-    fn utc_offset_in(self, zone: &TimeZoneInfo) -> TimeSpan {
-        TimeSpan::from_ticks(zone.0.rules.offset_for_utc(self.utc_ticks()).0)
+    fn utc_offset_in(time: Self, zone: &TimeZoneInfo) -> TimeSpan {
+        TimeSpan::from_ticks(zone.0.rules.offset_for_utc(time.utc_ticks()).0)
     }
-    fn is_daylight_saving_time_in(self, zone: &TimeZoneInfo) -> bool {
-        zone.0.rules.offset_for_utc(self.utc_ticks()).1
+    fn is_daylight_saving_time_in(time: Self, zone: &TimeZoneInfo) -> bool {
+        zone.0.rules.offset_for_utc(time.utc_ticks()).1
     }
-    fn ambiguous_offsets_in(self, zone: &TimeZoneInfo) -> Vec<i64> {
+    fn ambiguous_offsets_in(time: Self, zone: &TimeZoneInfo) -> Vec<i64> {
         if !zone.supports_daylight_saving_time() {
             return Vec::new();
         }
-        let local = TimeZoneInfo::convert_time(self, zone);
+        let local = TimeZoneInfo::convert_time(time, zone);
         zone.0.rules.ambiguous_offsets(local.date_time().ticks())
     }
     fn not_ambiguous() -> Exception {
         Exception::argument("dateTimeOffset", "The supplied DateTimeOffset is not in an ambiguous time range.")
     }
-    fn convert_to(self, zone: &TimeZoneInfo) -> DateTimeOffset {
-        let utc = self.utc_ticks();
+    fn convert_to(time: Self, zone: &TimeZoneInfo) -> DateTimeOffset {
+        let utc = time.utc_ticks();
         let offset = zone.0.rules.offset_for_utc(utc).0;
         let ticks = utc + offset;
         if ticks > MAX_TICKS {
@@ -588,8 +589,15 @@ impl TimeZoneInfo {
         if let Some(local) = LOCAL.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
             return local.clone();
         }
-        let mut slot = LOCAL.write().unwrap_or_else(|e| e.into_inner());
-        slot.get_or_insert_with(platform::load_local).clone()
+        // Load outside the lock; a racing loader's zone wins harmlessly.
+        let loaded = platform::load_local();
+        LOCAL.write().unwrap_or_else(|e| e.into_inner()).get_or_insert(loaded).clone()
+    }
+
+    /// Runs `f` on the local zone. The lock is released first, so `f` may
+    /// use `TimeZoneInfo::local()` again.
+    fn with_local<R>(f: impl FnOnce(&TimeZoneInfo) -> R) -> R {
+        f(&Self::local())
     }
 
     /// `TimeZoneInfo.ClearCachedData()`: forget the local zone and the
@@ -757,7 +765,7 @@ impl TimeZoneInfo {
 
     /// `GetUtcOffset(dateTime)` / `GetUtcOffset(dateTimeOffset)`
     pub fn get_utc_offset<T: ZonedTime>(&self, time: T) -> TimeSpan {
-        time.utc_offset_in(self)
+        T::utc_offset_in(time, self)
     }
 
     fn utc_offset_of_date_time(&self, dt: DateTime) -> TimeSpan {
@@ -788,7 +796,7 @@ impl TimeZoneInfo {
     /// `IsDaylightSavingTime(dateTime)` / `IsDaylightSavingTime(dateTimeOffset)`.
     /// Ambiguous and invalid local times report `false`.
     pub fn is_daylight_saving_time<T: ZonedTime>(&self, time: T) -> bool {
-        time.is_daylight_saving_time_in(self)
+        T::is_daylight_saving_time_in(time, self)
     }
 
     fn is_daylight_saving_time_of_date_time(&self, dt: DateTime) -> bool {
@@ -814,12 +822,12 @@ impl TimeZoneInfo {
     /// `IsAmbiguousTime(dateTime)` / `IsAmbiguousTime(dateTimeOffset)`: the
     /// local time happens twice (the hour repeated when clocks go back).
     pub fn is_ambiguous_time<T: ZonedTime>(&self, time: T) -> bool {
-        !time.ambiguous_offsets_in(self).is_empty()
+        !T::ambiguous_offsets_in(time, self).is_empty()
     }
 
     /// `GetAmbiguousTimeOffsets(dateTime)`: the possible offsets, smallest first.
     pub fn get_ambiguous_time_offsets<T: ZonedTime>(&self, time: T) -> Result<Vec<TimeSpan>> {
-        let offsets = time.ambiguous_offsets_in(self);
+        let offsets = T::ambiguous_offsets_in(time, self);
         if offsets.is_empty() {
             return Err(T::not_ambiguous());
         }
@@ -838,7 +846,7 @@ impl TimeZoneInfo {
     /// `ConvertTime(dateTimeOffset, destinationTimeZone)`. A `Utc` value is
     /// converted from UTC, any other `DateTime` from the local zone.
     pub fn convert_time<T: ZonedTime>(time: T, destination_time_zone: &TimeZoneInfo) -> T::Converted {
-        time.convert_to(destination_time_zone)
+        T::convert_to(time, destination_time_zone)
     }
 
     /// `TimeZoneInfo.ConvertTime(dateTime, sourceTimeZone, destinationTimeZone)`
@@ -874,7 +882,7 @@ impl TimeZoneInfo {
         time: T,
         destination_time_zone_id: &str,
     ) -> Result<T::Converted> {
-        Ok(time.convert_to(&Self::find_system_time_zone_by_id(destination_time_zone_id)?))
+        Ok(T::convert_to(time, &Self::find_system_time_zone_by_id(destination_time_zone_id)?))
     }
 
     /// `TimeZoneInfo.ConvertTimeBySystemTimeZoneId(dateTime, sourceId, destinationId)`
@@ -897,27 +905,29 @@ impl TimeZoneInfo {
     /// The local zone's offset for a `DateTime`, as `DateTime` formatting and
     /// `DateTimeOffset` construction need it.
     pub(crate) fn local_utc_offset(date_time: DateTime) -> TimeSpan {
-        TimeZoneInfo::local().utc_offset_of_date_time(date_time)
+        Self::with_local(|local| local.utc_offset_of_date_time(date_time))
     }
 
     /// Converts UTC ticks to the local zone: (local ticks, ambiguous DST).
     pub(crate) fn utc_to_local_ticks(utc: i64) -> (i64, bool) {
-        let local = TimeZoneInfo::local();
-        let (offset, dst) = local.0.rules.offset_for_utc(utc);
-        let ticks = clamp(utc + offset);
-        (ticks, dst && !local.0.rules.ambiguous_offsets(ticks).is_empty())
+        Self::with_local(|local| {
+            let (offset, dst) = local.0.rules.offset_for_utc(utc);
+            let ticks = clamp(utc + offset);
+            (ticks, dst && local.0.rules.is_ambiguous(ticks))
+        })
     }
 
     /// Converts local ticks to UTC without failing on invalid times, like
     /// `DateTime.ToUniversalTime`.
     pub(crate) fn local_to_utc_ticks(date_time: DateTime) -> i64 {
-        let local = TimeZoneInfo::local();
         let prefer_daylight = date_time.kind() == DateTimeKind::Local && date_time.is_ambiguous_daylight_saving_time();
-        let offset = local
-            .0
-            .rules
-            .try_get_utc_offset(date_time.ticks(), prefer_daylight)
-            .unwrap_or_else(|| local.0.rules.standard_offset_for_local(date_time.ticks()));
+        let offset = Self::with_local(|local| {
+            local
+                .0
+                .rules
+                .try_get_utc_offset(date_time.ticks(), prefer_daylight)
+                .unwrap_or_else(|| local.0.rules.standard_offset_for_local(date_time.ticks()))
+        });
         clamp(date_time.ticks() - offset)
     }
 }
@@ -973,7 +983,7 @@ mod platform {
 }
 
 /// Builds a zone from TZif bytes (used by the Unix loader and tests).
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn from_tzif(id: &str, data: &[u8]) -> Option<TimeZoneInfo> {
     let zone = tzif::parse(data)?;
     let base = zone.rules.base_offset();
@@ -1002,7 +1012,7 @@ pub(crate) fn from_tzif(id: &str, data: &[u8]) -> Option<TimeZoneInfo> {
 }
 
 /// Builds a zone from a POSIX TZ string such as `EST5EDT,M3.2.0,M11.1.0`.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn from_posix(id: &str, tz: &str) -> Option<TimeZoneInfo> {
     let posix = tzif::parse_posix(tz)?;
     let standard_name = posix.standard_name.clone();
@@ -1024,7 +1034,7 @@ pub(crate) fn from_posix(id: &str, tz: &str) -> Option<TimeZoneInfo> {
 /// The adjustment rules for recorded history, one per period that differs
 /// from the base offset, as .NET's TZif loader produces them. The last
 /// period is left out when recurring rules take over from it.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn history_adjustment_rules(history: &[Period], base: i64, has_footer: bool) -> Vec<AdjustmentRule> {
     let count = if has_footer { history.len().saturating_sub(1) } else { history.len() };
     let mut standard = history.first().map_or(base, |p| p.offset);
@@ -1045,7 +1055,7 @@ fn history_adjustment_rules(history: &[Period], base: i64, has_footer: bool) -> 
 
 /// The public `AdjustmentRule` for a recurring rule, when its transitions
 /// fit .NET's `TransitionTime` (a time of day within one day).
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn recurring_to_adjustment(rule: &RecurringRule, base: i64) -> Option<AdjustmentRule> {
     let d = rule.daylight?;
     let to_transition = |t: RuleTime| -> Option<TransitionTime> {

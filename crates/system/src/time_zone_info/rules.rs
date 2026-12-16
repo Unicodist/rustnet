@@ -12,6 +12,7 @@
 use crate::date_time::{MAX_TICKS, date_to_days};
 use crate::{DateTime, TimeSpan};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, RwLock};
 
 const TICKS_PER_DAY: i64 = TimeSpan::TICKS_PER_DAY;
@@ -34,6 +35,7 @@ impl Period {
 
 /// Which day of a year a recurring transition falls on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
 pub(crate) enum DateRule {
     /// The `week`th (1–4, or 5 for last) `day_of_week` (0 = Sunday) of `month`.
     Floating { month: u32, week: u32, day_of_week: u32 },
@@ -142,7 +144,26 @@ pub(crate) struct ZoneRules {
     history: Vec<Period>,
     /// Recurring rules for times after the last recorded transition, sorted.
     rules: Vec<RecurringRule>,
-    cache: RwLock<HashMap<i32, Arc<[Period]>>>,
+    cache: RwLock<HashMap<i32, Arc<[Period]>, BuildHasherDefault<YearHasher>>>,
+}
+
+/// Years are small distinct integers: hash them as themselves.
+#[derive(Default)]
+struct YearHasher(u64);
+
+impl Hasher for YearHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 << 8) | u64::from(b);
+        }
+    }
+    fn write_i32(&mut self, value: i32) {
+        // Spread the bits so hashbrown's top-7-bit control bytes differ.
+        self.0 = u64::from(value as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
 }
 
 impl Clone for ZoneRules {
@@ -160,7 +181,7 @@ impl PartialEq for ZoneRules {
 impl ZoneRules {
     /// `history` must be sorted and contiguous; `rules` sorted and disjoint.
     pub fn new(base_offset: i64, history: Vec<Period>, rules: Vec<RecurringRule>) -> Self {
-        Self { base_offset, history, rules, cache: RwLock::new(HashMap::new()) }
+        Self { base_offset, history, rules, cache: RwLock::new(HashMap::default()) }
     }
 
     /// A zone with one offset forever.
@@ -172,12 +193,12 @@ impl ZoneRules {
         self.base_offset
     }
 
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn history(&self) -> &[Period] {
         &self.history
     }
 
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn rules(&self) -> &[RecurringRule] {
         &self.rules
     }
@@ -237,13 +258,29 @@ impl ZoneRules {
     }
 
     /// The periods that cover every UTC and local time of `year`.
-    pub fn periods_for_year(&self, year: i32) -> Arc<[Period]> {
-        if let Some(p) = self.cache.read().unwrap_or_else(|e| e.into_inner()).get(&year) {
-            return p.clone();
+    /// Runs `f` on the periods around rule-based `year` (cached per year).
+    pub fn with_periods<R>(&self, year: i32, f: impl FnOnce(&[Period]) -> R) -> R {
+        if let Some(periods) = self.cache.read().unwrap_or_else(|e| e.into_inner()).get(&year) {
+            return f(periods);
         }
         let periods: Arc<[Period]> = self.build_periods(year).into();
-        self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(year, periods.clone());
-        periods
+        self.cache.write().unwrap_or_else(|e| e.into_inner()).entry(year).or_insert_with(|| periods.clone());
+        f(&periods)
+    }
+
+    /// The periods to search for an instant or local time near `ticks`:
+    /// recorded history directly (no cache) well before its end, else the
+    /// cached periods of the year.
+    fn with_periods_near<R>(&self, ticks: i64, f: impl FnOnce(&[Period]) -> R) -> R {
+        if let Some(end) = self.history_end() {
+            // Two days of slack cover any local/UTC offset difference.
+            if ticks < end.saturating_sub(2 * TICKS_PER_DAY) {
+                let i = self.history.partition_point(|p| p.end < ticks.saturating_sub(2 * TICKS_PER_DAY));
+                let j = self.history.partition_point(|p| p.start <= ticks.saturating_add(2 * TICKS_PER_DAY));
+                return f(&self.history[i..j.max(i)]);
+            }
+        }
+        self.with_periods(year_of(ticks), f)
     }
 
     fn build_periods(&self, year: i32) -> Vec<Period> {
@@ -292,77 +329,90 @@ impl ZoneRules {
 
     /// `GetOffsetForUtcDate`: the offset and DST flag at a UTC instant.
     pub fn offset_for_utc(&self, utc: i64) -> (i64, bool) {
-        let periods = self.periods_for_year(year_of(utc));
-        periods.iter().find(|p| p.contains(utc)).map_or((self.base_offset, false), |p| (p.offset, p.dst))
+        self.with_periods_near(utc, |periods| {
+            periods.iter().find(|p| p.contains(utc)).map_or((self.base_offset, false), |p| (p.offset, p.dst))
+        })
     }
 
     /// `TryGetUtcOffset`: the offset of a local time, `None` when the time is
     /// invalid. In an ambiguous time standard time wins unless
     /// `prefer_daylight` (a `Local` value that was created in daylight time).
     pub fn try_get_utc_offset(&self, local: i64, prefer_daylight: bool) -> Option<i64> {
-        let periods = self.periods_for_year(year_of(local));
-        for (i, p) in periods.iter().enumerate() {
-            if p.contains(clamp(local - p.offset)) {
-                if p.dst && !prefer_daylight {
-                    if let Some(next) = periods.get(i + 1) {
-                        if next.contains(clamp(local - next.offset)) {
-                            return Some(next.offset);
+        self.with_periods_near(local, |periods| {
+            for (i, p) in periods.iter().enumerate() {
+                if p.contains(clamp(local - p.offset)) {
+                    if p.dst && !prefer_daylight {
+                        if let Some(next) = periods.get(i + 1) {
+                            if next.contains(clamp(local - next.offset)) {
+                                return Some(next.offset);
+                            }
                         }
                     }
+                    return Some(p.offset);
                 }
-                return Some(p.offset);
             }
-        }
-        None
+            None
+        })
     }
 
     /// The offsets an ambiguous local time can have, smallest first; empty
     /// when the time is not ambiguous.
     pub fn ambiguous_offsets(&self, local: i64) -> Vec<i64> {
-        let periods = self.periods_for_year(year_of(local));
-        let mut offsets: Vec<i64> =
-            periods.iter().filter(|p| p.contains(clamp(local - p.offset))).map(|p| p.offset).collect();
-        if offsets.len() < 2 {
-            return Vec::new();
-        }
-        offsets.sort_unstable();
-        offsets.dedup();
-        offsets
+        self.with_periods_near(local, |periods| {
+            let mut offsets: Vec<i64> =
+                periods.iter().filter(|p| p.contains(clamp(local - p.offset))).map(|p| p.offset).collect();
+            if offsets.len() < 2 {
+                return Vec::new();
+            }
+            offsets.sort_unstable();
+            offsets.dedup();
+            offsets
+        })
+    }
+
+    /// Whether a local time is ambiguous, without allocating.
+    pub fn is_ambiguous(&self, local: i64) -> bool {
+        self.with_periods_near(local, |periods| {
+            let mut matches = periods.iter().filter(|p| p.contains(clamp(local - p.offset)));
+            matches.next().is_some_and(|first| matches.any(|p| p.offset != first.offset))
+        })
     }
 
     /// `IsDaylightSavingOn`: ambiguous times report standard time.
     pub fn is_daylight_local(&self, local: i64) -> bool {
-        let periods = self.periods_for_year(year_of(local));
-        for (i, p) in periods.iter().enumerate() {
-            if p.contains(clamp(local - p.offset)) {
-                if p.dst {
-                    if let Some(next) = periods.get(i + 1) {
-                        if next.contains(clamp(local - next.offset)) {
-                            return false;
+        self.with_periods_near(local, |periods| {
+            for (i, p) in periods.iter().enumerate() {
+                if p.contains(clamp(local - p.offset)) {
+                    if p.dst {
+                        if let Some(next) = periods.get(i + 1) {
+                            if next.contains(clamp(local - next.offset)) {
+                                return false;
+                            }
                         }
                     }
+                    return p.dst;
                 }
-                return p.dst;
             }
-        }
-        false
+            false
+        })
     }
 
     /// `GetStandardUtcOffsetTicks`: the offset .NET applies to an invalid
     /// local time, the standard offset around the gap.
     pub fn standard_offset_for_local(&self, local: i64) -> i64 {
-        let periods = self.periods_for_year(year_of(local));
-        for pair in periods.windows(2) {
-            let (before, after) = (pair[0], pair[1]);
-            if local - before.offset > before.end && local - after.offset < after.start {
-                return match (before.dst, after.dst) {
-                    (true, false) => after.offset,
-                    (false, true) => before.offset,
-                    _ => after.offset,
-                };
+        self.with_periods_near(local, |periods| {
+            for pair in periods.windows(2) {
+                let (before, after) = (pair[0], pair[1]);
+                if local - before.offset > before.end && local - after.offset < after.start {
+                    return match (before.dst, after.dst) {
+                        (true, false) => after.offset,
+                        (false, true) => before.offset,
+                        _ => after.offset,
+                    };
+                }
             }
-        }
-        self.base_offset
+            self.base_offset
+        })
     }
 }
 

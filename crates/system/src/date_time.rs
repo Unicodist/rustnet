@@ -37,6 +37,7 @@ impl DayOfWeek {
         [Self::Sunday, Self::Monday, Self::Tuesday, Self::Wednesday, Self::Thursday, Self::Friday, Self::Saturday];
 
     /// The day for a number 0–6 (0 = Sunday), wrapping larger numbers.
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     pub(crate) fn from_number(n: u32) -> DayOfWeek {
         Self::ALL[(n % 7) as usize]
     }
@@ -144,7 +145,9 @@ impl DateTime {
     pub fn utc_now() -> DateTime {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         Self {
-            ticks: UNIX_EPOCH_TICKS + (since.as_nanos() / 100) as i64,
+            ticks: UNIX_EPOCH_TICKS
+                + since.as_secs() as i64 * TimeSpan::TICKS_PER_SECOND
+                + i64::from(since.subsec_nanos() / 100),
             kind: DateTimeKind::Utc,
             local_ambiguous_dst: false,
         }
