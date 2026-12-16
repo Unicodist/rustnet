@@ -123,10 +123,14 @@ impl IChangeToken for CompositeChangeToken {
         if !registration.is_active() {
             return registration;
         }
-        let inner = self.inner.clone();
+        // Weak: the callback may (through `ChangeToken::on_change`) own this
+        // registration, and a strong reference would be a cycle.
+        let inner = Arc::downgrade(&self.inner);
         CallbackRegistration::new(move || {
             registration.dispose();
-            inner.release_if_unobserved();
+            if let Some(inner) = inner.upgrade() {
+                inner.release_if_unobserved();
+            }
         })
     }
 }
@@ -234,6 +238,25 @@ mod tests {
         assert_eq!(a.pending_callbacks(), 1, "still owned by the caller");
         drop(composite);
         assert_eq!(a.pending_callbacks(), 0);
+    }
+
+    #[test]
+    fn fire_and_forget_on_change_over_composite_does_not_leak() {
+        let child = Arc::new(TriggerChangeToken::new());
+        let marker = Arc::new(());
+        let (weak_child, m) = (Arc::downgrade(&child), marker.clone());
+        drop(crate::ChangeToken::on_change(
+            move || {
+                let child = weak_child.upgrade()?;
+                Some(Arc::new(CompositeChangeToken::new(vec![child])) as Arc<dyn IChangeToken>)
+            },
+            move || {
+                let _ = &m;
+            },
+        ));
+        assert_eq!(Arc::strong_count(&marker), 2, "subscribed while the child lives");
+        drop(child);
+        assert_eq!(Arc::strong_count(&marker), 1, "the subscription is freed with the child");
     }
 
     #[test]
