@@ -111,22 +111,23 @@ where
         if this.disposed.load(Ordering::Acquire) {
             return;
         }
-        let state = this.clone();
-        let mut registration = token.register_change_callback(Box::new(move || state.fired()));
-        if token.has_changed() && token.active_change_callbacks() {
-            // The callback already ran (or is running on the thread that
-            // fired the token) and registered on the next token: this
-            // registration is spent, and storing it would overwrite the
-            // live one.
-            registration.dispose();
-            return;
-        }
+        // Set by the callback before anything else, so we know for certain
+        // whether this registration is spent, whichever thread fired it.
+        let fired = Arc::new(AtomicBool::new(false));
+        let (state, flag) = (this.clone(), fired.clone());
+        let mut registration = token.register_change_callback(Box::new(move || {
+            flag.store(true, Ordering::Release);
+            state.fired();
+        }));
         let mut current = this.current.lock().unwrap_or_else(PoisonError::into_inner);
-        if this.disposed.load(Ordering::Acquire) {
+        if this.disposed.load(Ordering::Acquire) || fired.load(Ordering::Acquire) {
+            // Disposed meanwhile, or the callback already ran and stored (or
+            // will store, after this lock is released) the registration for
+            // the next token: storing this spent one would hide it.
             drop(current);
             registration.dispose();
         } else {
-            // The previous registration belongs to a token that already fired.
+            // A callback that fires from now on stores its successor after us.
             *current = Some(registration);
         }
     }
@@ -284,6 +285,63 @@ mod tests {
         r.dispose();
         next.trigger();
         assert_eq!(n.load(Ordering::SeqCst), 1, "disposed registration must not fire");
+    }
+
+    #[test]
+    fn concurrent_fire_during_registration_keeps_listening() {
+        for _ in 0..200 {
+            let source = Source::new();
+            let n = Arc::new(AtomicUsize::new(0));
+            let (s, c) = (source.clone(), n.clone());
+            let changer = {
+                let source = source.clone();
+                std::thread::spawn(move || source.change())
+            };
+            let mut r = ChangeToken::on_change(
+                move || Some(s.token()),
+                move || {
+                    c.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+            changer.join().unwrap();
+            let before = n.load(Ordering::SeqCst);
+            assert!(before <= 1);
+            source.change();
+            assert_eq!(n.load(Ordering::SeqCst), before + 1, "still subscribed after a racing change");
+            r.dispose();
+            source.change();
+            assert_eq!(n.load(Ordering::SeqCst), before + 1, "dispose stops the latest registration");
+        }
+    }
+
+    #[test]
+    fn composite_with_changed_passive_child_still_fires() {
+        struct Passive;
+        impl IChangeToken for Passive {
+            fn has_changed(&self) -> bool {
+                true
+            }
+            fn active_change_callbacks(&self) -> bool {
+                false
+            }
+            fn register_change_callback(&self, _: ChangeCallback) -> CallbackRegistration {
+                CallbackRegistration::empty()
+            }
+        }
+        let active = Arc::new(TriggerChangeToken::new());
+        let composite: Arc<dyn IChangeToken> =
+            Arc::new(crate::CompositeChangeToken::from_tokens(vec![Arc::new(Passive), active.clone()]));
+        let n = Arc::new(AtomicUsize::new(0));
+        let c = n.clone();
+        let produced = Arc::new(AtomicUsize::new(0));
+        ChangeToken::on_change(
+            move || (produced.fetch_add(1, Ordering::SeqCst) == 0).then(|| composite.clone()),
+            move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        active.trigger();
+        assert_eq!(n.load(Ordering::SeqCst), 1);
     }
 
     #[test]
