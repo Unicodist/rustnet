@@ -7,10 +7,12 @@ use super::{AdjustmentRule, TimeZoneInfo, TransitionTime, not_found};
 use crate::{DateTime, DateTimeKind, DayOfWeek, Exception, Result, TimeSpan};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, SYSTEMTIME};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey,
-    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
+    RegGetValueW, RegOpenKeyExW,
 };
-use windows_sys::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID};
+use windows_sys::Win32::System::Time::{
+    DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID,
+};
 
 const TIME_ZONES_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones";
 
@@ -78,7 +80,15 @@ impl Key {
         let mut size: u32 = 0;
         // SAFETY: a null data pointer asks for the size only.
         let status = unsafe {
-            RegGetValueW(self.0, std::ptr::null(), name.as_ptr(), flags, std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
+            RegGetValueW(
+                self.0,
+                std::ptr::null(),
+                name.as_ptr(),
+                flags,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
         };
         if status != ERROR_SUCCESS {
             return None;

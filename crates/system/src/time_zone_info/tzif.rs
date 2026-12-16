@@ -160,25 +160,27 @@ pub(crate) fn parse(data: &[u8]) -> Option<TzifZone> {
     // Like .NET, the base offset and names come from the types in force up
     // to now, or from all types for a zone without transitions.
     let now = crate::DateTime::utc_now().ticks();
-    let mut standard: Option<&LocalTimeType> = None;
-    let mut daylight: Option<&LocalTimeType> = None;
-    let mut note = |t: &'_ LocalTimeType| {
-        if t.is_dst {
-            daylight = Some(t);
+    let mut standard: Option<usize> = None;
+    let mut daylight: Option<usize> = None;
+    let mut note = |index: usize| {
+        if types[index].is_dst {
+            daylight = Some(index);
         } else {
-            standard = Some(t);
+            standard = Some(index);
         }
     };
     if times.is_empty() {
-        types.iter().for_each(&mut note);
+        (0..types.len()).for_each(&mut note);
     } else {
         for (&time, &index) in times.iter().zip(&indices) {
             if UNIX_EPOCH_TICKS.saturating_add(time.saturating_mul(TPS)) > now {
                 break;
             }
-            note(&types[index as usize]);
+            note(index as usize);
         }
     }
+    let standard = standard.map(|i| &types[i]);
+    let daylight = daylight.map(|i| &types[i]);
     let standard = standard.unwrap_or(&types[0]);
     let daylight = daylight.unwrap_or(standard);
     let (standard_name, daylight_name, base_offset) =
@@ -334,7 +336,8 @@ pub(crate) fn parse_posix(s: &str) -> Option<PosixTz> {
     let standard_offset = -c.hms(24)?;
     let daylight = if c.peek().is_some() {
         let name = c.name()?;
-        let offset = if matches!(c.peek(), Some(b'+' | b'-' | b'0'..=b'9')) { -c.hms(24)? } else { standard_offset + H };
+        let offset =
+            if matches!(c.peek(), Some(b'+' | b'-' | b'0'..=b'9')) { -c.hms(24)? } else { standard_offset + H };
         let (start, end) = if c.eat(b',') {
             let start = c.rule_time()?;
             if !c.eat(b',') {

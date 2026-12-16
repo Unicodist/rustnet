@@ -23,7 +23,9 @@
 //! [`Result<T>`] with an [`Exception`] as the error.
 
 mod convert;
+mod date_format;
 mod date_time;
+mod date_time_offset;
 mod disposable;
 mod exception;
 pub mod globalization;
@@ -32,9 +34,11 @@ mod math;
 mod number;
 mod text;
 mod time_span;
+mod time_zone_info;
 
 pub use convert::{Base64FormattingOptions, Convert, ConvertToBase, IConvertible, TypeCode};
 pub use date_time::{DateTime, DateTimeKind, DayOfWeek};
+pub use date_time_offset::DateTimeOffset;
 pub use disposable::{DisposeAsyncFuture, DisposedFlag, IAsyncDisposable, IDisposable, Using, using, using_async};
 pub use exception::{Exception, ExceptionKind};
 pub use guid::Guid;
@@ -42,6 +46,7 @@ pub use math::{Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinM
 pub use number::{IFormattable, INumberBase, IParsable};
 pub use text::{StringBuilder, StringExtensions, string};
 pub use time_span::TimeSpan;
+pub use time_zone_info::{AdjustmentRule, TimeZoneInfo, TransitionTime, ZonedTime};
 
 /// `Result<T, Exception>`: the return type of every member that throws in .NET.
 ///

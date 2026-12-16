@@ -67,15 +67,25 @@ impl TransitionTime {
             ));
         }
         if !(1..=12).contains(&month) {
-            return Err(Exception::argument_out_of_range("month", "The Month parameter must be in the range 1 through 12."));
+            return Err(Exception::argument_out_of_range(
+                "month",
+                "The Month parameter must be in the range 1 through 12.",
+            ));
         }
         if !(1..=31).contains(&day) {
-            return Err(Exception::argument_out_of_range("day", "The Day parameter must be in the range 1 through 31."));
+            return Err(Exception::argument_out_of_range(
+                "day",
+                "The Day parameter must be in the range 1 through 31.",
+            ));
         }
         if !(1..=5).contains(&week) {
-            return Err(Exception::argument_out_of_range("week", "The Week parameter must be in the range 1 through 5."));
+            return Err(Exception::argument_out_of_range(
+                "week",
+                "The Week parameter must be in the range 1 through 5.",
+            ));
         }
-        if time_of_day.ticks() >= TimeSpan::TICKS_PER_DAY || time_of_day.ticks() % TimeSpan::TICKS_PER_MILLISECOND != 0 {
+        if time_of_day.ticks() >= TimeSpan::TICKS_PER_DAY || time_of_day.ticks() % TimeSpan::TICKS_PER_MILLISECOND != 0
+        {
             return Err(Exception::argument(
                 "timeOfDay",
                 "The supplied DateTime must have the Year, Month, and Day properties set to 1.  The time cannot be specified more precisely than whole milliseconds.",
@@ -195,7 +205,10 @@ impl AdjustmentRule {
             ));
         }
         if date_start > date_end {
-            return Err(Exception::argument("dateStart", "The DateStart property must come before the DateEnd property."));
+            return Err(Exception::argument(
+                "dateStart",
+                "The DateStart property must come before the DateEnd property.",
+            ));
         }
         let delta = daylight_delta.ticks();
         if !(-23 * H..=14 * H).contains(&delta) {
@@ -352,10 +365,16 @@ fn display_name_for(offset: i64, name: &str) -> String {
 
 fn check_offset(offset: TimeSpan, param: &str) -> Result<()> {
     if offset.ticks().abs() > MAX_OFFSET {
-        return Err(Exception::argument_out_of_range(param, "The TimeSpan parameter must be within plus or minus 14.0 hours."));
+        return Err(Exception::argument_out_of_range(
+            param,
+            "The TimeSpan parameter must be within plus or minus 14.0 hours.",
+        ));
     }
     if offset.ticks() % TimeSpan::TICKS_PER_MINUTE != 0 {
-        return Err(Exception::argument(param, "The TimeSpan parameter cannot be specified more precisely than whole minutes."));
+        return Err(Exception::argument(
+            param,
+            "The TimeSpan parameter cannot be specified more precisely than whole minutes.",
+        ));
     }
     Ok(())
 }
@@ -473,7 +492,8 @@ fn convert(dt: DateTime, source: &TimeZoneInfo, destination: &TimeZoneInfo, thro
         }
     };
     let target_kind = destination.corresponding_kind();
-    if dt.kind() != DateTimeKind::Unspecified && source_kind != DateTimeKind::Unspecified && source_kind == target_kind {
+    if dt.kind() != DateTimeKind::Unspecified && source_kind != DateTimeKind::Unspecified && source_kind == target_kind
+    {
         return Ok(dt);
     }
     let (offset, is_dst) = destination.0.rules.offset_for_utc(clamp(utc_ticks));
@@ -953,13 +973,9 @@ fn recurring_to_adjustment(rule: &RecurringRule, base: i64) -> Option<Adjustment
         }
         let time = DateTime::from_raw(t.time - t.time % TimeSpan::TICKS_PER_MILLISECOND, DateTimeKind::Unspecified);
         match t.date {
-            DateRule::Floating { month, week, day_of_week } => TransitionTime::create_floating_date_rule(
-                time,
-                month,
-                week,
-                DayOfWeek::from_number(day_of_week),
-            )
-            .ok(),
+            DateRule::Floating { month, week, day_of_week } => {
+                TransitionTime::create_floating_date_rule(time, month, week, DayOfWeek::from_number(day_of_week)).ok()
+            }
             DateRule::Fixed { month, day } => TransitionTime::create_fixed_date_rule(time, month, day).ok(),
             DateRule::JulianNoLeap(n) => {
                 let (_, month, day) = crate::date_time::days_to_date(i64::from(n) - 1 + 365);

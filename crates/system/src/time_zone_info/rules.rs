@@ -176,10 +176,6 @@ impl ZoneRules {
         &self.rules
     }
 
-    pub fn history(&self) -> &[Period] {
-        &self.history
-    }
-
     pub fn supports_daylight_saving_time(&self) -> bool {
         self.history.iter().any(|p| p.dst)
             || self.rules.iter().any(|r| r.daylight.is_some())
@@ -410,7 +406,10 @@ mod tests {
         assert_eq!(last_sunday_oct.resolve(2026), local(2026, 10, 25, 0));
         assert_eq!(RuleTime { date: DateRule::JulianNoLeap(60), time: 0 }.resolve(2024), local(2024, 3, 1, 0));
         assert_eq!(RuleTime { date: DateRule::JulianZero(59), time: 0 }.resolve(2024), local(2024, 2, 29, 0));
-        assert_eq!(RuleTime { date: DateRule::Fixed { month: 2, day: 31 }, time: 0 }.resolve(2023), local(2023, 2, 28, 0));
+        assert_eq!(
+            RuleTime { date: DateRule::Fixed { month: 2, day: 31 }, time: 0 }.resolve(2023),
+            local(2023, 2, 28, 0)
+        );
     }
 
     #[test]
