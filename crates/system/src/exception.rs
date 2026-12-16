@@ -48,6 +48,12 @@ pub enum ExceptionKind {
     TimeoutException,
     /// `System.OperationCanceledException`
     OperationCanceledException,
+    /// `System.Threading.Tasks.TaskCanceledException`
+    TaskCanceledException,
+    /// `System.Threading.SemaphoreFullException`
+    SemaphoreFullException,
+    /// `System.Threading.Channels.ChannelClosedException`
+    ChannelClosedException,
     /// `System.IO.IOException`
     IOException,
     /// `System.IO.FileNotFoundException`
@@ -79,6 +85,9 @@ impl ExceptionKind {
             Self::ObjectDisposedException => "System.ObjectDisposedException",
             Self::TimeoutException => "System.TimeoutException",
             Self::OperationCanceledException => "System.OperationCanceledException",
+            Self::TaskCanceledException => "System.Threading.Tasks.TaskCanceledException",
+            Self::SemaphoreFullException => "System.Threading.SemaphoreFullException",
+            Self::ChannelClosedException => "System.Threading.Channels.ChannelClosedException",
             Self::IOException => "System.IO.IOException",
             Self::FileNotFoundException => "System.IO.FileNotFoundException",
             Self::Custom(name) => name,
@@ -110,6 +119,11 @@ impl ExceptionKind {
             Self::ObjectDisposedException => "Cannot access a disposed object.",
             Self::TimeoutException => "The operation has timed out.",
             Self::OperationCanceledException => "The operation was canceled.",
+            Self::TaskCanceledException => "A task was canceled.",
+            Self::SemaphoreFullException => {
+                "Adding the specified count to the semaphore would cause it to exceed its maximum count."
+            }
+            Self::ChannelClosedException => "The channel has been closed.",
             Self::IOException => "I/O error occurred.",
             Self::FileNotFoundException => "Unable to find the specified file.",
             Self::SystemException => "System error.",
@@ -128,6 +142,8 @@ impl ExceptionKind {
             (Self::FileNotFoundException, Self::IOException) => true,
             (Self::ObjectDisposedException, Self::InvalidOperationException) => true,
             (Self::OverflowException | Self::DivideByZeroException, Self::ArithmeticException) => true,
+            (Self::TaskCanceledException, Self::OperationCanceledException) => true,
+            (Self::ChannelClosedException, Self::InvalidOperationException) => true,
             (Self::Custom(_), _) | (_, Self::Custom(_)) => false,
             (Self::Exception, _) => false,
             (_, Self::SystemException) => true,
@@ -162,13 +178,34 @@ impl fmt::Display for ExceptionKind {
 ///     _ => unreachable!(),
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// An `Exception` is one pointer wide (its contents are boxed), so
+/// `Result<T, Exception>` stays as small and cheap to return as `T` plus a
+/// pointer, the same design as `std::io::Error`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Exception {
+    repr: Box<Repr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Repr {
     kind: ExceptionKind,
     message: String,
     param_name: Option<String>,
-    inner: Option<Box<Exception>>,
+    inner: Option<Exception>,
     data: Vec<(String, String)>,
+}
+
+impl fmt::Debug for Exception {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Exception")
+            .field("kind", &self.repr.kind)
+            .field("message", &self.repr.message)
+            .field("param_name", &self.repr.param_name)
+            .field("inner", &self.repr.inner)
+            .field("data", &self.repr.data)
+            .finish()
+    }
 }
 
 impl Exception {
@@ -179,7 +216,7 @@ impl Exception {
 
     /// An exception of any kind with the given message.
     pub fn of_kind(kind: ExceptionKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), param_name: None, inner: None, data: Vec::new() }
+        Self { repr: Box::new(Repr { kind, message: message.into(), param_name: None, inner: None, data: Vec::new() }) }
     }
 
     /// An exception of the given kind with .NET's default message.
@@ -280,62 +317,87 @@ impl Exception {
         )
     }
 
+    /// `new OperationCanceledException()`
+    pub fn operation_canceled() -> Self {
+        Self::with_default_message(ExceptionKind::OperationCanceledException)
+    }
+
+    /// `new TaskCanceledException()`
+    pub fn task_canceled() -> Self {
+        Self::with_default_message(ExceptionKind::TaskCanceledException)
+    }
+
+    /// `new TimeoutException()`
+    pub fn timeout() -> Self {
+        Self::with_default_message(ExceptionKind::TimeoutException)
+    }
+
+    /// `new SemaphoreFullException()`
+    pub fn semaphore_full() -> Self {
+        Self::with_default_message(ExceptionKind::SemaphoreFullException)
+    }
+
+    /// `new ChannelClosedException()`
+    pub fn channel_closed() -> Self {
+        Self::with_default_message(ExceptionKind::ChannelClosedException)
+    }
+
     /// Sets the `ParamName` property.
     pub fn with_param_name(mut self, param_name: impl Into<String>) -> Self {
-        self.param_name = Some(param_name.into());
+        self.repr.param_name = Some(param_name.into());
         self
     }
 
     /// Sets the `InnerException` property, like the `(message, innerException)` constructor.
     pub fn with_inner(mut self, inner: Exception) -> Self {
-        self.inner = Some(Box::new(inner));
+        self.repr.inner = Some(inner);
         self
     }
 
     /// Adds an entry to the `Data` dictionary.
     pub fn with_data(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.data.push((key.into(), value.into()));
+        self.repr.data.push((key.into(), value.into()));
         self
     }
 
     /// The exception type.
     pub fn kind(&self) -> &ExceptionKind {
-        &self.kind
+        &self.repr.kind
     }
 
     /// `ex is T`: true when this exception's kind is `kind` or derives from it.
     pub fn is(&self, kind: &ExceptionKind) -> bool {
-        self.kind.is(kind)
+        self.repr.kind.is(kind)
     }
 
     /// The `Message` property. For argument exceptions it includes the
     /// parameter name, as in .NET.
     pub fn message(&self) -> String {
-        match &self.param_name {
-            Some(p) => format!("{} (Parameter '{p}')", self.message),
-            None => self.message.clone(),
+        match &self.repr.param_name {
+            Some(p) => format!("{} (Parameter '{p}')", self.repr.message),
+            None => self.repr.message.clone(),
         }
     }
 
     /// The `ParamName` property.
     pub fn param_name(&self) -> Option<&str> {
-        self.param_name.as_deref()
+        self.repr.param_name.as_deref()
     }
 
     /// The `InnerException` property.
     pub fn inner_exception(&self) -> Option<&Exception> {
-        self.inner.as_deref()
+        self.repr.inner.as_ref()
     }
 
     /// The `Data` property.
     pub fn data(&self) -> &[(String, String)] {
-        &self.data
+        &self.repr.data
     }
 
     /// `GetBaseException()`: the innermost exception in the chain.
     pub fn get_base_exception(&self) -> &Exception {
         let mut current = self;
-        while let Some(inner) = current.inner.as_deref() {
+        while let Some(inner) = current.repr.inner.as_ref() {
             current = inner;
         }
         current
@@ -347,8 +409,8 @@ impl fmt::Display for Exception {
     /// `System.ArgumentNullException: Value cannot be null. (Parameter 'name')`,
     /// followed by ` ---> ` and each inner exception.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.kind.full_name(), self.message())?;
-        if let Some(inner) = &self.inner {
+        write!(f, "{}: {}", self.repr.kind.full_name(), self.message())?;
+        if let Some(inner) = &self.repr.inner {
             write!(f, "\n ---> {inner}")?;
         }
         Ok(())
@@ -357,7 +419,7 @@ impl fmt::Display for Exception {
 
 impl Error for Exception {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.inner.as_deref().map(|e| e as &(dyn Error + 'static))
+        self.repr.inner.as_ref().map(|e| e as &(dyn Error + 'static))
     }
 }
 
@@ -427,6 +489,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exception_is_one_pointer() {
+        assert_eq!(std::mem::size_of::<Exception>(), std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<crate::Result<()>>(), std::mem::size_of::<usize>());
+    }
+
+    #[test]
     fn display_matches_dotnet_format() {
         let e = Exception::argument_null("name");
         assert_eq!(e.to_string(), "System.ArgumentNullException: Value cannot be null. (Parameter 'name')");
@@ -452,6 +520,12 @@ mod tests {
         assert!(c.is(&ExceptionKind::Exception));
         assert!(!c.is(&ExceptionKind::SystemException));
         assert_eq!(c.kind().name(), "OrderException");
+        let t = Exception::task_canceled();
+        assert!(t.is(&ExceptionKind::OperationCanceledException));
+        assert!(t.is(&ExceptionKind::SystemException));
+        assert!(!Exception::operation_canceled().is(&ExceptionKind::TaskCanceledException));
+        assert!(Exception::channel_closed().is(&ExceptionKind::InvalidOperationException));
+        assert_eq!(t.to_string(), "System.Threading.Tasks.TaskCanceledException: A task was canceled.");
     }
 
     #[test]

@@ -4,8 +4,9 @@
 //! type names match .NET, and methods use the .NET names in `snake_case`.
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
-//! umbrella crate re-exports them behind Cargo features (`collections` and
-//! `linq` are on by default), so an app compiles only what it uses. See
+//! umbrella crate re-exports them behind Cargo features (`collections`,
+//! `linq` and `dependency-injection` are on by default; `threading` adds
+//! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -13,10 +14,11 @@
 /// The `System` namespace.
 pub mod system {
     pub use rustnet_system::{
-        Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DayOfWeek, DisposedFlag, Exception,
-        ExceptionKind, Guid, IConvertible, IDisposable, IFormattable, INumberBase, IParsable, Math, MathAbs,
-        MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding, Result, StringExtensions,
-        TimeSpan, TypeCode, Using, string, throw, throw_if_null, using,
+        Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DayOfWeek, DisposeAsyncFuture,
+        DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable, IConvertible, IDisposable, IFormattable,
+        INumberBase, IParsable, Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign,
+        MidpointRounding, Result, StringExtensions, TimeSpan, TypeCode, Using, string, throw, throw_if_null, using,
+        using_async,
     };
 
     /// `System.Globalization`
@@ -35,8 +37,41 @@ pub mod system {
         /// `System.Collections.Generic`
         pub mod generic {
             pub use rustnet_collections::{
-                Dictionary, HashSet, List, Queue, SortedDictionary, SortedSet, Stack, dict, list,
+                DefaultComparer, Dictionary, HashSet, IComparer, LinkedList, LinkedListNode, List, PriorityQueue,
+                Queue, SortedDictionary, SortedList, SortedSet, Stack, dict, list,
             };
+        }
+
+        /// `System.Collections.ObjectModel`
+        pub mod object_model {
+            pub use rustnet_collections::{ObservableCollection, ReadOnlyCollection, ReadOnlyDictionary};
+        }
+
+        /// `System.Collections.Specialized`
+        pub mod specialized {
+            pub use rustnet_collections::{
+                EventToken, INotifyCollectionChanged, NotifyCollectionChangedAction, NotifyCollectionChangedEventArgs,
+            };
+        }
+    }
+
+    /// `System.ComponentModel`
+    #[cfg(feature = "collections")]
+    pub mod component_model {
+        pub use rustnet_collections::{EventToken, INotifyPropertyChanged, PropertyChangedEventArgs};
+    }
+
+    /// `System.Threading`
+    #[cfg(feature = "threading")]
+    pub mod threading {
+        pub use rustnet_threading::{
+            CancellationToken, CancellationTokenRegistration, CancellationTokenSource, PeriodicTimer, SemaphoreSlim,
+            SemaphoreWaitAsync, Timeout, Timer, WhenCanceled,
+        };
+
+        /// `System.Threading.Tasks`
+        pub mod tasks {
+            pub use rustnet_threading::{Task, TaskCompletionSource, TaskStatus, ValueTask, WhenAny, YieldAwaitable};
         }
     }
 
@@ -49,14 +84,40 @@ pub mod system {
     }
 }
 
-/// The equivalent of the default global usings of a .NET project
-/// (`System`, `System.Collections.Generic`, `System.Linq`, `System.Text`).
+/// The `Microsoft` namespace: `Microsoft.Extensions.*` and, later,
+/// `Microsoft.EntityFrameworkCore` and `Microsoft.AspNetCore`.
+pub mod microsoft {
+    /// `Microsoft.Extensions`
+    pub mod extensions {
+        /// `Microsoft.Extensions.DependencyInjection`: the container, plus
+        /// [`abstractions`](dependency_injection::abstractions) for library
+        /// authors.
+        #[cfg(feature = "dependency-injection")]
+        pub mod dependency_injection {
+            pub use rustnet_extensions_dependency_injection::*;
+        }
+    }
+}
+
+/// The equivalent of the implicit global usings of a .NET project
+/// (`System`, `System.Collections.Generic`, `System.Linq`, `System.Text`,
+/// `System.Threading`, `System.Threading.Tasks`), for the enabled features.
 pub mod prelude {
+    #[cfg(feature = "dependency-injection")]
+    pub use crate::microsoft::extensions::dependency_injection::{
+        IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
+        ServiceCollectionContainerBuilderExtensions, ServiceDescriptor, ServiceLifetime, ServiceProvider,
+        ServiceProviderExt, ServiceProviderOptions, ServiceScope,
+    };
     #[cfg(feature = "collections")]
     pub use crate::system::collections::generic::*;
     #[cfg(feature = "linq")]
     pub use crate::system::linq::*;
     pub use crate::system::text::*;
+    #[cfg(feature = "threading")]
+    pub use crate::system::threading::tasks::*;
+    #[cfg(feature = "threading")]
+    pub use crate::system::threading::*;
     pub use crate::system::*;
 }
 

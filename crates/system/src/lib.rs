@@ -16,6 +16,7 @@
 //! | `IFormattable`, `IParsable`, `INumberBase` | [`IFormattable`], [`IParsable`], [`INumberBase`] on every primitive number |
 //! | `System.Math`, `System.MathF`, `MidpointRounding` | [`Math`], [`MathF`], [`MidpointRounding`] |
 //! | `System.Globalization`       | [`globalization`] (`NumberFormatInfo`, `NumberStyles`, `IFormatProvider`) |
+//! | `System.IAsyncDisposable`, `await using` | [`IAsyncDisposable`], [`using_async()`] |
 //!
 //! Conventions used across rustnet: type names match .NET, method names are
 //! the .NET names in `snake_case`, and members that throw in .NET return
@@ -34,7 +35,7 @@ mod time_span;
 
 pub use convert::{Base64FormattingOptions, Convert, ConvertToBase, IConvertible, TypeCode};
 pub use date_time::{DateTime, DateTimeKind, DayOfWeek};
-pub use disposable::{DisposedFlag, IDisposable, Using, using};
+pub use disposable::{DisposeAsyncFuture, DisposedFlag, IAsyncDisposable, IDisposable, Using, using, using_async};
 pub use exception::{Exception, ExceptionKind};
 pub use guid::Guid;
 pub use math::{Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding};
