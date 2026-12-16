@@ -28,9 +28,28 @@ pub mod system {
         /// `System.Collections.Generic`
         pub mod generic {
             pub use rustnet_collections::{
-                Dictionary, HashSet, List, Queue, SortedDictionary, SortedSet, Stack, dict, list,
+                DefaultComparer, Dictionary, HashSet, IComparer, LinkedList, LinkedListNode, List, PriorityQueue,
+                Queue, SortedDictionary, SortedList, SortedSet, Stack, dict, list,
             };
         }
+
+        /// `System.Collections.ObjectModel`
+        pub mod object_model {
+            pub use rustnet_collections::{ObservableCollection, ReadOnlyCollection, ReadOnlyDictionary};
+        }
+
+        /// `System.Collections.Specialized`
+        pub mod specialized {
+            pub use rustnet_collections::{
+                EventToken, INotifyCollectionChanged, NotifyCollectionChangedAction, NotifyCollectionChangedEventArgs,
+            };
+        }
+    }
+
+    /// `System.ComponentModel`
+    #[cfg(feature = "collections")]
+    pub mod component_model {
+        pub use rustnet_collections::{EventToken, INotifyPropertyChanged, PropertyChangedEventArgs};
     }
 
     /// `System.Linq`
