@@ -5,7 +5,7 @@ use rustnet_system::Result;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::iter::FusedIterator;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 struct Node<T> {
     value: T,
@@ -119,15 +119,13 @@ impl<T> ImmutableStack<T> {
 
 impl<T> Drop for ImmutableStack<T> {
     /// Drops long chains iteratively: the default recursive drop of a
-    /// million-node list would overflow the thread's stack.
+    /// million-node list would overflow the thread's stack. `Arc::into_inner`
+    /// guarantees that exactly one of several threads dropping stacks that
+    /// share a tail takes ownership of each node, so no drop ever recurses.
     fn drop(&mut self) {
         let mut next = self.head.take();
         while let Some(node) = next {
-            match Arc::try_unwrap(node) {
-                Ok(mut node) => next = node.next.take(),
-                // Shared with another stack, which keeps the rest alive.
-                Err(_) => break,
-            }
+            next = Arc::into_inner(node).and_then(|mut node| node.next.take());
         }
     }
 }
@@ -208,11 +206,19 @@ pub struct ImmutableQueue<T> {
     /// Invariant: `forwards` is empty only if the whole queue is empty.
     forwards: ImmutableStack<T>,
     backwards: ImmutableStack<T>,
+    /// `backwards` reversed, computed once per instance (as .NET caches
+    /// `BackwardsReversed`), so dequeuing the same version repeatedly costs
+    /// one reversal, not one per call.
+    backwards_reversed: OnceLock<ImmutableStack<T>>,
 }
 
 impl<T> Clone for ImmutableQueue<T> {
     fn clone(&self) -> Self {
-        Self { forwards: self.forwards.clone(), backwards: self.backwards.clone() }
+        Self {
+            forwards: self.forwards.clone(),
+            backwards: self.backwards.clone(),
+            backwards_reversed: self.backwards_reversed.clone(),
+        }
     }
 }
 
@@ -225,7 +231,11 @@ impl<T> Default for ImmutableQueue<T> {
 impl<T> ImmutableQueue<T> {
     /// `ImmutableQueue<T>.Empty`
     pub const fn empty() -> Self {
-        Self { forwards: ImmutableStack::empty(), backwards: ImmutableStack::empty() }
+        Self::from_stacks(ImmutableStack::empty(), ImmutableStack::empty())
+    }
+
+    const fn from_stacks(forwards: ImmutableStack<T>, backwards: ImmutableStack<T>) -> Self {
+        Self { forwards, backwards, backwards_reversed: OnceLock::new() }
     }
 
     /// `IsEmpty`
@@ -260,16 +270,16 @@ impl<T: Clone> ImmutableQueue<T> {
     pub fn create_range(items: impl IntoIterator<Item = T>) -> Self {
         // Build the front stack directly so the first dequeue is O(1).
         let items: Vec<T> = items.into_iter().collect();
-        Self { forwards: ImmutableStack::create_range(items.into_iter().rev()), backwards: ImmutableStack::empty() }
+        Self::from_stacks(ImmutableStack::create_range(items.into_iter().rev()), ImmutableStack::empty())
     }
 
     /// `Enqueue(value)`
     #[must_use = "an immutable queue is never changed in place; use the returned queue"]
     pub fn enqueue(&self, value: T) -> Self {
         if self.is_empty() {
-            Self { forwards: ImmutableStack::create(value), backwards: ImmutableStack::empty() }
+            Self::from_stacks(ImmutableStack::create(value), ImmutableStack::empty())
         } else {
-            Self { forwards: self.forwards.clone(), backwards: self.backwards.push(value) }
+            Self::from_stacks(self.forwards.clone(), self.backwards.push(value))
         }
     }
 
@@ -278,11 +288,15 @@ impl<T: Clone> ImmutableQueue<T> {
     pub fn dequeue(&self) -> Result<Self> {
         let forwards = self.forwards.pop()?;
         Ok(if !forwards.is_empty() {
-            Self { forwards, backwards: self.backwards.clone() }
+            let mut next = Self::from_stacks(forwards, self.backwards.clone());
+            // Same back stack, so the same reversal.
+            next.backwards_reversed = self.backwards_reversed.clone();
+            next
         } else if self.backwards.is_empty() {
             Self::empty()
         } else {
-            Self { forwards: self.backwards.reverse(), backwards: ImmutableStack::empty() }
+            let reversed = self.backwards_reversed.get_or_init(|| self.backwards.reverse());
+            Self::from_stacks(reversed.clone(), ImmutableStack::empty())
         })
     }
 
@@ -397,6 +411,21 @@ mod tests {
         for (q, model) in versions {
             assert!(q.iter().eq(model.iter()));
         }
+    }
+
+    #[test]
+    fn dequeuing_one_version_repeatedly_reverses_once() {
+        let n = if cfg!(miri) { 100 } else { 100_000 };
+        let q = (0..n).fold(ImmutableQueue::create(-1), |q, i| q.enqueue(i));
+        let start = std::time::Instant::now();
+        for _ in 0..1_000 {
+            assert_eq!(q.dequeue().unwrap().peek().unwrap(), &0);
+        }
+        // One O(n) reversal, not a thousand of them.
+        if !cfg!(miri) && !cfg!(debug_assertions) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        }
+        assert!(q.backwards_reversed.get().is_some());
     }
 
     #[test]

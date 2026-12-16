@@ -131,9 +131,13 @@ macro_rules! set_methods {
             self.set.get(equal_value)
         }
 
-        /// `Add(value)`: an unchanged clone if `value` is already present.
+        /// `Add(value)`: an unchanged clone (keeping the stored element) if an
+        /// equal value is already present.
         #[must_use = "an immutable set is never changed in place; use the returned set"]
         pub fn add(&self, value: T) -> Self {
+            if self.set.contains(&value) {
+                return self.clone();
+            }
             Self { set: self.set.update(value) }
         }
 
@@ -151,7 +155,12 @@ macro_rules! set_methods {
         #[must_use = "an immutable set is never changed in place; use the returned set"]
         pub fn union(&self, other: impl IntoIterator<Item = T>) -> Self {
             let mut set = self.set.clone();
-            set.extend(other);
+            for x in other {
+                // Keep the stored element when an equal one is already present.
+                if !set.contains(&x) {
+                    set.insert(x);
+                }
+            }
             Self { set }
         }
 
@@ -160,8 +169,9 @@ macro_rules! set_methods {
         pub fn intersect(&self, other: impl IntoIterator<Item = T>) -> Self {
             let mut set = self.set.new_from_self();
             for x in other {
-                if self.set.contains(&x) {
-                    set.insert(x);
+                // Keep `self`'s element, not `other`'s equal one.
+                if let Some(stored) = self.set.get(&x) {
+                    set.insert(stored.clone());
                 }
             }
             Self { set }
@@ -233,7 +243,12 @@ macro_rules! set_builder_methods {
 
         /// `Add(item)`: returns `false` if the item was already present.
         pub fn add(&mut self, item: T) -> bool {
-            self.set.insert(item).is_none()
+            // Like .NET, an equal element already present is kept.
+            if self.set.contains(&item) {
+                return false;
+            }
+            self.set.insert(item);
+            true
         }
 
         /// `Remove(item)`: returns whether the item was present.
@@ -256,7 +271,9 @@ macro_rules! set_builder_methods {
 
         /// `UnionWith(other)`
         pub fn union_with(&mut self, other: impl IntoIterator<Item = T>) {
-            self.set.extend(other);
+            for x in other {
+                self.add(x);
+            }
         }
 
         /// `ExceptWith(other)`
@@ -270,8 +287,8 @@ macro_rules! set_builder_methods {
         pub fn intersect_with(&mut self, other: impl IntoIterator<Item = T>) {
             let mut kept = self.set.new_from_self();
             for x in other {
-                if self.set.contains(&x) {
-                    kept.insert(x);
+                if let Some(stored) = self.set.get(&x) {
+                    kept.insert(stored.clone());
                 }
             }
             self.set = kept;
@@ -530,13 +547,13 @@ impl<T: Ord + Clone> FromIterator<T> for ImmutableSortedSet<T> {
 
 impl<T: Hash + Eq + Clone, S: BuildHasher + Clone> Extend<T> for ImmutableHashSetBuilder<T, S> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        self.set.extend(iter);
+        self.union_with(iter);
     }
 }
 
 impl<T: Ord + Clone> Extend<T> for ImmutableSortedSetBuilder<T> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        self.set.extend(iter);
+        self.union_with(iter);
     }
 }
 
@@ -644,6 +661,52 @@ mod tests {
         assert_eq!(format!("{s:?}"), "{1, 3, 5}");
         assert!(s.clear().is_empty());
         assert_eq!(s.clone().into_iter().next(), Some(1));
+    }
+
+    /// Equal by id only, so we can see which of two equal elements is kept.
+    #[derive(Clone, Debug)]
+    struct User(u32, &'static str);
+    impl PartialEq for User {
+        fn eq(&self, o: &Self) -> bool {
+            self.0 == o.0
+        }
+    }
+    impl Eq for User {}
+    impl Hash for User {
+        fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+            self.0.hash(h);
+        }
+    }
+    impl PartialOrd for User {
+        fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(o))
+        }
+    }
+    impl Ord for User {
+        fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+            self.0.cmp(&o.0)
+        }
+    }
+
+    #[test]
+    fn existing_elements_are_kept_like_dotnet() {
+        let probe = User(1, "");
+        let h = ImmutableHashSet::create_range([User(1, "old")]);
+        assert_eq!(h.add(User(1, "new")).try_get_value(&probe).unwrap().1, "old");
+        assert_eq!(h.union([User(1, "new")]).try_get_value(&probe).unwrap().1, "old");
+        assert_eq!(h.intersect([User(1, "new")]).try_get_value(&probe).unwrap().1, "old");
+        let mut hb = h.to_builder();
+        assert!(!hb.add(User(1, "new")));
+        hb.union_with([User(1, "newer")]);
+        hb.intersect_with([User(1, "newest")]);
+        assert_eq!(hb.to_immutable().try_get_value(&probe).unwrap().1, "old");
+
+        let s = ImmutableSortedSet::create_range([User(1, "old")]);
+        assert_eq!(s.add(User(1, "new")).try_get_value(&probe).unwrap().1, "old");
+        assert_eq!(s.union([User(1, "new")]).min().unwrap().1, "old");
+        let mut sb = s.to_builder();
+        sb.extend([User(1, "new")]);
+        assert_eq!(sb.to_immutable().min().unwrap().1, "old");
     }
 
     #[test]

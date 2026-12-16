@@ -187,10 +187,8 @@ impl<T: Clone> ImmutableList<T> {
 
     /// `Sort(comparison)`: a stable sort.
     #[must_use = "an immutable list is never changed in place; use the returned list"]
-    pub fn sort_by(&self, comparison: impl Fn(&T, &T) -> Ordering) -> Self {
-        let mut items = self.items.clone();
-        items.sort_by(comparison);
-        Self { items }
+    pub fn sort_by(&self, comparison: impl FnMut(&T, &T) -> Ordering) -> Self {
+        Self { items: stable_sorted(&self.items, comparison) }
     }
 
     /// `Find(match)`
@@ -288,9 +286,7 @@ impl<T: Clone + Ord> ImmutableList<T> {
     /// `Sort()`: a stable sort using the default comparer.
     #[must_use = "an immutable list is never changed in place; use the returned list"]
     pub fn sort(&self) -> Self {
-        let mut items = self.items.clone();
-        items.sort();
-        Self { items }
+        self.sort_by(Ord::cmp)
     }
 
     /// `BinarySearch(item)`: `Ok(index)` if found, otherwise
@@ -387,6 +383,14 @@ impl<T: Clone + Hash> Hash for ImmutableList<T> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.items.hash(state);
     }
+}
+
+/// A stable sort (`imbl::Vector::sort_by` is a quicksort, so it is not):
+/// sort a flat copy with `slice::sort_by` and rebuild the tree.
+fn stable_sorted<T: Clone>(items: &Vector<T>, comparison: impl FnMut(&T, &T) -> Ordering) -> Vector<T> {
+    let mut flat: Vec<T> = ListIter::new(items).cloned().collect();
+    flat.sort_by(comparison);
+    flat.into_iter().collect()
 }
 
 /// Borrowing iterator over an [`ImmutableList`] (or its builder).
@@ -553,12 +557,12 @@ impl<T: Clone> ImmutableListBuilder<T> {
     where
         T: Ord,
     {
-        self.items.sort();
+        self.sort_by(Ord::cmp);
     }
 
     /// `Sort(comparison)`
-    pub fn sort_by(&mut self, comparison: impl Fn(&T, &T) -> Ordering) {
-        self.items.sort_by(comparison);
+    pub fn sort_by(&mut self, comparison: impl FnMut(&T, &T) -> Ordering) {
+        self.items = stable_sorted(&self.items, comparison);
     }
 
     /// `Reverse()`
@@ -632,6 +636,19 @@ mod tests {
         assert_eq!(a.sort_by(|x, y| y.cmp(x)), [4, 3, 2, 1, 0]);
         assert!(a.clear().is_empty());
         assert_eq!(ImmutableList::create(1), [1]);
+    }
+
+    #[test]
+    fn sorts_are_stable() {
+        let pairs: Vec<(u8, u32)> = (0..2_000u32).map(|i| ((i * 7 % 5) as u8, i)).collect();
+        let list = ImmutableList::create_range(pairs.iter().copied());
+        let sorted = list.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut expected = pairs.clone();
+        expected.sort_by_key(|p| p.0);
+        assert!(sorted.iter().eq(expected.iter()));
+        let mut builder = list.to_builder();
+        builder.sort_by(|a, b| a.0.cmp(&b.0));
+        assert!(builder.iter().eq(expected.iter()));
     }
 
     #[test]
