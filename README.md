@@ -42,6 +42,11 @@ fn main() -> rustnet::system::Result<()> {
 | [`rustnet-threading`](crates/threading) | `System.Threading`, `System.Threading.Tasks` | `Task`, `ValueTask`, `TaskCompletionSource`, `CancellationToken`, `SemaphoreSlim`, `Timer`, `PeriodicTimer` (feature `threading`) |
 | [`rustnet-extensions-primitives`](crates/extensions/primitives) | `Microsoft.Extensions.Primitives` | `IChangeToken`, `ChangeToken::on_change`, `CompositeChangeToken` |
 | [`rustnet-extensions-options`](crates/extensions/options) | `Microsoft.Extensions.Options` | `IOptions`, `IOptionsSnapshot`, `IOptionsMonitor`, `services.configure::<T>()`, `OptionsBuilder`, validation |
+| [`rustnet-extensions-logging-abstractions`](crates/extensions/logging-abstractions) | `Microsoft.Extensions.Logging.Abstractions` | `ILogger`, `Logger<T>`, `LogLevel`, `EventId`, scopes, `log_information!` and friends, `#[logger_message]` |
+| [`rustnet-extensions-logging`](crates/extensions/logging) | `Microsoft.Extensions.Logging` | `LoggerFactory`, filter rules, `services.add_logging(...)` (feature `logging`) |
+| [`rustnet-extensions-logging-console`](crates/extensions/logging-console) | `Microsoft.Extensions.Logging.Console` | `add_console()`, simple, systemd and JSON formatters (feature `logging-console`) |
+| [`rustnet-extensions-logging-debug`](crates/extensions/logging-debug) | `Microsoft.Extensions.Logging.Debug` | `add_debug()` (feature `logging-debug`) |
+| [`rustnet-extensions-logging-log`](crates/extensions/logging-log) | — | Bridges to and from the `log` crate (feature `logging-log`) |
 
 ## Coming from C#
 
@@ -58,6 +63,8 @@ fn main() -> rustnet::system::Result<()> {
 | `dict.TryGetValue(k, out var v)` | `if let Some(v) = dict.try_get_value(&k)` |
 | `using var conn = Open();` | `let conn = Using::new(open());` |
 | `price.ToString("N2")` | `price.to_string_format("N2")?` |
+| `logger.LogInformation("Order {OrderId} placed", id)` | `log_information!(logger, "Order {OrderId} placed", id)` |
+| `services.AddLogging(b => b.AddConsole())` | `services.add_logging(\|b\| b.add_console())` |
 | `int.Parse(s, NumberStyles.AllowThousands)` | `i32::parse_styles(s, NumberStyles::ALLOW_THOUSANDS)?` |
 | `Math.Round(x, 2, MidpointRounding.AwayFromZero)` | `Math::round_digits_mode(x, 2, MidpointRounding::AwayFromZero)` |
 | `Convert.ToBase64String(bytes)` | `Convert::to_base64_string(&bytes)` |

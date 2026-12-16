@@ -210,7 +210,8 @@ fn drop_write_reports_dropped_messages() {
     }
     let written = out.text().lines().count();
     assert!(written < 50, "some messages were dropped");
-    let dropped: usize = err.text().split(' ').next().unwrap().parse().unwrap();
+    // One warning per batch that follows drops, so add them all up.
+    let dropped: usize = err.text().lines().map(|line| line.split(' ').next().unwrap().parse::<usize>().unwrap()).sum();
     assert_eq!(written + dropped, 50, "{}", err.text());
     assert!(err.text().contains("message(s) dropped because of queue size limit"));
 }

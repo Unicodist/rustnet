@@ -49,6 +49,12 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features dependency-injection -- -D warnings
           cargo clippy -p rustnet --no-default-features --features primitives -- -D warnings
           cargo clippy -p rustnet --no-default-features --features options -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features logging -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features logging-console -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features logging-debug -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features logging-log -- -D warnings
+          cargo clippy -p rustnet-extensions-logging-abstractions --no-default-features -- -D warnings
+          cargo clippy -p rustnet-extensions-logging-abstractions --features max_level_warning -- -D warnings
           cargo clippy -p rustnet-extensions-dependency-injection-abstractions --no-default-features -- -D warnings
           cargo test -p rustnet --no-default-features --doc
           RUSTDOCFLAGS="-D warnings" cargo doc -p rustnet --no-default-features --no-deps

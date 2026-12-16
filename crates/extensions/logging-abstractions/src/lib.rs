@@ -41,7 +41,11 @@
 //! argument is evaluated and nothing is formatted. Unlike .NET, where the
 //! arguments are evaluated before `LogInformation` is called, side effects
 //! in arguments therefore only happen when the entry is written. The
-//! `max_level_*` cargo features remove more verbose levels at compile time.
+//! `max_level_*` cargo features remove more verbose levels at compile time;
+//! an application turns one on by naming this crate in its own
+//! `Cargo.toml` (`rustnet-extensions-logging-abstractions = { version = "0.1",
+//! features = ["max_level_information"] }`), and Cargo applies it to every
+//! crate in the build.
 //!
 //! ## Template errors are compile errors
 //!
@@ -203,19 +207,22 @@ pub mod __private {
     pub use rustnet_extensions_logging_macros::{__begin_scope, __log};
     use rustnet_system::Exception;
 
-    /// The most verbose level compiled in (`max_level_*` features).
-    pub const STATIC_MIN_LEVEL: crate::LogLevel = if cfg!(feature = "max_level_off") {
-        crate::LogLevel::None
-    } else if cfg!(feature = "max_level_critical") {
-        crate::LogLevel::Critical
-    } else if cfg!(feature = "max_level_error") {
-        crate::LogLevel::Error
-    } else if cfg!(feature = "max_level_warning") {
-        crate::LogLevel::Warning
-    } else if cfg!(feature = "max_level_information") {
-        crate::LogLevel::Information
+    /// The most verbose level compiled in (`max_level_*` features). When
+    /// several are enabled the most verbose wins.
+    pub const STATIC_MIN_LEVEL: crate::LogLevel = if cfg!(feature = "max_level_trace") {
+        crate::LogLevel::Trace
     } else if cfg!(feature = "max_level_debug") {
         crate::LogLevel::Debug
+    } else if cfg!(feature = "max_level_information") {
+        crate::LogLevel::Information
+    } else if cfg!(feature = "max_level_warning") {
+        crate::LogLevel::Warning
+    } else if cfg!(feature = "max_level_error") {
+        crate::LogLevel::Error
+    } else if cfg!(feature = "max_level_critical") {
+        crate::LogLevel::Critical
+    } else if cfg!(feature = "max_level_off") {
+        crate::LogLevel::None
     } else {
         crate::LogLevel::Trace
     };

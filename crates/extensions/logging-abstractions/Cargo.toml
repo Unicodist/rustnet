@@ -12,13 +12,17 @@ default = ["dependency-injection"]
 ## `Logger<T>` injection through `#[derive(Injectable)]` (implements `FromServiceProvider`).
 dependency-injection = ["dep:rustnet-extensions-dependency-injection-abstractions"]
 ## Compile-time maximum level, like the `log` crate's `max_level_*` features:
-## log macros above the level compile to nothing. The lowest enabled feature wins.
+## log macros above the level compile to nothing. Meant for the application
+## crate. When several are enabled the most verbose one wins, so a dependency
+## cannot strip logs the app asked for, and `--all-features` (which turns on
+## `max_level_trace`) keeps every level.
 max_level_off = []
 max_level_critical = []
 max_level_error = []
 max_level_warning = []
 max_level_information = []
 max_level_debug = []
+max_level_trace = []
 
 [dependencies]
 rustnet-system.workspace = true

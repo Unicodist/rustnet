@@ -251,9 +251,14 @@ impl ILogger for LogCrateLogger {
         crossing(|| {
             let source = StateSource::new(state);
             let logger = log::logger();
-            let message = format_args!("{}", MessageWithException { state, exception });
+            let message = MessageWithException { state, exception };
             logger.log(
-                &log::Record::builder().level(level).target(&self.target).args(message).key_values(&source).build(),
+                &log::Record::builder()
+                    .level(level)
+                    .target(&self.target)
+                    .args(format_args!("{message}"))
+                    .key_values(&source)
+                    .build(),
             );
         });
     }
