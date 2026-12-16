@@ -241,6 +241,9 @@ fn directories_and_enumeration() -> Result<()> {
     for f in ["src/a.rs", "src/b.txt", "src/nested/c.rs", "src/nested/deep/d.rs", "src/.hidden.rs", "src/noext"] {
         File::write_all_text(&sb.path(f), f)?;
     }
+    // Dot-files are hidden on Unix by name; Windows needs the attribute.
+    let hidden = sb.path("src/.hidden.rs");
+    File::set_attributes(&hidden, File::get_attributes(&hidden)? | FileAttributes::HIDDEN)?;
     let src = sb.path("src");
     let mut top = Directory::get_files_with_pattern(&src, "*.rs")?;
     top.sort();
@@ -403,6 +406,8 @@ fn readers_and_writers_over_files() -> Result<()> {
     }
     assert_eq!(count, 1000);
     assert!(r.end_of_stream()?);
+    // Like .NET, the open reader (FileShare.Read) blocks writers on Windows.
+    drop(r);
 
     {
         let mut w = File::append_text(&p)?;
