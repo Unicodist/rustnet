@@ -485,10 +485,9 @@ fn copy_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
 }
 
 fn move_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
-    // Changing only the case of a name on a case-insensitive volume: `dest`
-    // is the source itself, so just rename. Hard links to one file share an
-    // identity too, so the names must also differ only in case.
-    if crate::path::eq_ignore_case(source, dest) && file_system::same_file(source, dest) {
+    // Another spelling of the source's own name (e.g. changing only the case
+    // on a case-insensitive volume): just rename. Hard links are not this.
+    if file_system::same_entry(source, dest) {
         if source == dest {
             return Ok(());
         }
@@ -513,7 +512,7 @@ fn move_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
         }
     }
     // rename() between two hard links to one file does nothing; the move
-    // still has to leave only `dest`.
+    // still has to leave only `dest`. (Not the same entry: checked above.)
     #[cfg(unix)]
     if file_system::same_file(source, dest) {
         return fs::remove_file(source).map_err(|e| error::map(e, source, Target::File));

@@ -207,10 +207,19 @@ impl<R: Read> BinaryReader<R> {
         let mut consumed = Vec::with_capacity(4);
         let mut byte = [0u8; 1];
         loop {
-            if self.read_raw(&mut byte)? == 0 {
+            // On failure, give back what was read so nothing is lost.
+            let n = match self.read_raw(&mut byte) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.push_back(&consumed);
+                    return Err(e.into());
+                }
+            };
+            if n == 0 {
                 if consumed.is_empty() {
                     return Ok(None);
                 }
+                self.push_back(&consumed);
                 return Err(Exception::end_of_stream());
             }
             consumed.push(byte[0]);
@@ -284,11 +293,20 @@ impl<R: Read> BinaryReader<R> {
 
 impl<R: Read + Seek> BinaryReader<R> {
     /// `PeekChar()`: the next character without consuming it, or `None` at
-    /// the end. Like .NET it needs a seekable stream: the stream position is
-    /// restored afterwards, whatever the outcome.
+    /// the end. Like .NET it is offered for seekable streams; the position
+    /// is restored afterwards, whatever the outcome. A stream that turns out
+    /// not to seek (a pipe behind a file handle) still works: the bytes read
+    /// are kept for the next read.
     pub fn peek_char(&mut self) -> Result<Option<char>> {
         self.ensure_open()?;
-        let start = self.inner.stream_position()?;
+        let Ok(start) = self.inner.stream_position() else {
+            let (c, bytes) = match self.decode_one_char()? {
+                Some(found) => found,
+                None => return Ok(None),
+            };
+            self.push_back(&bytes);
+            return Ok(Some(c));
+        };
         let saved = self.pushback.clone();
         let result = self.decode_one_char();
         self.inner.seek(SeekFrom::Start(start))?;

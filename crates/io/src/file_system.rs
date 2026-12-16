@@ -1,6 +1,7 @@
 //! Attributes, timestamps and permissions shared by `File`, `Directory`,
 //! `FileInfo` and `DirectoryInfo`.
 
+use crate::Path;
 use crate::UnixFileMode;
 use crate::error::{self, Target};
 use crate::flags::dotnet_flags;
@@ -275,6 +276,60 @@ pub(crate) fn same_file(a: &str, b: &str) -> bool {
     {
         let _ = (a, b);
         false
+    }
+}
+
+/// Whether `a` and `b` are the same directory entry, not just the same file:
+/// two spellings of one name (case, Unicode normalization, 8.3 short names,
+/// a symlinked parent) rather than two hard links. When unsure (the
+/// directory can't be listed) the answer is yes, so callers never unlink a
+/// file's only name.
+pub(crate) fn same_entry(a: &str, b: &str) -> bool {
+    if !same_file(a, b) {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let (Some(dir_a), Some(dir_b)) = (Path::get_directory_name(a), Path::get_directory_name(b)) else {
+        return true;
+    };
+    let (name_a, name_b) = (Path::get_file_name(a), Path::get_file_name(b));
+    if !same_directory(&dir_a, &dir_b) {
+        return false;
+    }
+    if name_a == name_b {
+        return true;
+    }
+    // One directory, two spellings: two links only if both names are listed.
+    let Ok(entries) = fs::read_dir(if dir_a.is_empty() { "." } else { &dir_a }) else {
+        return true;
+    };
+    let (mut seen_a, mut seen_b) = (false, false);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        seen_a |= name.as_os_str() == std::ffi::OsStr::new(&name_a);
+        seen_b |= name.as_os_str() == std::ffi::OsStr::new(&name_b);
+        if seen_a && seen_b {
+            return false;
+        }
+    }
+    true
+}
+
+fn same_directory(a: &str, b: &str) -> bool {
+    let (a, b) = (if a.is_empty() { "." } else { a }, if b.is_empty() { "." } else { b });
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        same_file(a, b)
     }
 }
 

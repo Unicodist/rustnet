@@ -525,3 +525,31 @@ fn create_mode_on_character_devices() -> Result<()> {
     w.write("x")?;
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn hard_links_differing_in_case_are_two_files() -> Result<()> {
+    let sb = Sandbox::new();
+    let (a, upper) = (sb.path("a"), sb.path("A"));
+    File::write_all_text(&a, "x")?;
+    if File::exists(&upper) {
+        return Ok(()); // case-insensitive volume: nothing to test
+    }
+    std::fs::hard_link(&a, &upper).unwrap();
+    assert!(File::move_(&a, &upper).is_err());
+    assert!(File::exists(&a));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn move_through_symlinked_parent_keeps_the_file() -> Result<()> {
+    let sb = Sandbox::new();
+    Directory::create_directory(&sb.path("real"))?;
+    std::os::unix::fs::symlink(sb.path("real"), sb.path("link")).unwrap();
+    let (a, b) = (sb.path("real/f"), sb.path("link/f"));
+    File::write_all_text(&a, "keep")?;
+    File::move_with_overwrite(&a, &b, true)?;
+    assert_eq!(File::read_all_text(&a)?, "keep");
+    Ok(())
+}
