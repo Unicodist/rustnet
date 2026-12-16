@@ -1,0 +1,82 @@
+//! # rustnet-extensions-dependency-injection-abstractions
+//!
+//! `Microsoft.Extensions.DependencyInjection.Abstractions` for Rust: the
+//! types a library needs to register and consume services, without
+//! depending on a container implementation.
+//!
+//! | .NET | rustnet |
+//! |---|---|
+//! | `IServiceCollection` | [`ServiceCollection`] |
+//! | `ServiceDescriptor`, `ServiceLifetime` | [`ServiceDescriptor`], [`ServiceLifetime`] |
+//! | `IServiceProvider` | [`IServiceProvider`] + [`ServiceProviderExt`] |
+//! | `IServiceScope`, `IServiceScopeFactory` | [`IServiceScope`], [`IServiceScopeFactory`] |
+//! | `IServiceProviderIsService` | [`IServiceProvider::is_service`] |
+//! | `[FromKeyedServices]` keys | [`ServiceKey`] |
+//! | a class with an injectable constructor | [`Injectable`] (usually derived) |
+//! | `class Greeter : IGreeter` | [`ServiceCast`] / [`implements!`] |
+//! | `ActivatorUtilities.CreateInstance<T>` | [`ActivatorUtilities::create_instance`] |
+//!
+//! ## `#[derive(Injectable)]` errors
+//!
+//! Fields must be injectable or opt out:
+//!
+//! ```compile_fail
+//! use rustnet_extensions_dependency_injection_abstractions::Injectable;
+//! #[derive(Injectable)]
+//! struct Bad { name: String } // error: use Arc<T>, Option<Arc<T>>, Vec<Arc<T>> or #[inject(default)]
+//! ```
+//!
+//! Interfaces must be declared before registering a type as one:
+//!
+//! ```compile_fail
+//! use rustnet_extensions_dependency_injection_abstractions::*;
+//! trait IClock: Send + Sync {}
+//! #[derive(Injectable)]
+//! struct Clock;
+//! impl IClock for Clock {}
+//! let mut services = ServiceCollection::new();
+//! services.add_singleton::<dyn IClock, Clock>(); // error: needs #[injectable(implements(dyn IClock))]
+//! ```
+//!
+//! Services are shared as `Arc<T>`, where `T` is a concrete type or a
+//! `dyn Trait` standing in for a .NET interface. Interfaces must be
+//! `Send + Sync` (`trait IGreeter: Send + Sync { ... }`) because the
+//! container is thread-safe.
+
+// Lets `#[derive(Injectable)]` refer to this crate by name from its own tests.
+extern crate self as rustnet_extensions_dependency_injection_abstractions;
+
+mod collection;
+mod descriptor;
+mod key;
+mod provider;
+
+pub use collection::ServiceCollection;
+pub use descriptor::{ServiceDescriptor, ServiceFactory, ServiceImplementation, ServiceLifetime};
+pub use key::{ServiceIdentifier, ServiceKey, ServiceType};
+pub use provider::{
+    Dependency, DependencyKind, IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCast,
+    ServiceInstance, ServiceProviderExt, no_service,
+};
+
+/// `ActivatorUtilities`: constructs types that are not registered, resolving
+/// their dependencies from a provider.
+pub struct ActivatorUtilities;
+
+impl ActivatorUtilities {
+    /// `ActivatorUtilities.CreateInstance<T>(provider)`
+    pub fn create_instance<T: Injectable>(services: &dyn IServiceProvider) -> rustnet_system::Result<T> {
+        T::create(services)
+    }
+}
+
+/// `#[derive(Injectable)]`: constructor injection. See the macro crate for the
+/// field rules (`Arc<T>`, `Option<Arc<T>>`, `Vec<Arc<T>>`, `#[inject(key = ..)]`,
+/// `#[inject(default)]`) and `#[injectable(implements(dyn ITrait))]`.
+#[cfg(feature = "derive")]
+pub use rustnet_extensions_dependency_injection_macros::Injectable;
+
+#[doc(hidden)]
+pub mod __private {
+    pub use rustnet_system::Result;
+}

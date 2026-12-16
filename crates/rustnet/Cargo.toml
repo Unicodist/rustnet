@@ -8,11 +8,13 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["collections", "linq"]
+default = ["collections", "linq", "dependency-injection"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
+## `Microsoft.Extensions.DependencyInjection` (container + abstractions + `#[derive(Injectable)]`)
+dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -20,6 +22,7 @@ wasm_js = ["rustnet-system/wasm_js"]
 rustnet-system.workspace = true
 rustnet-collections = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
+rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -41,3 +44,7 @@ required-features = ["linq"]
 [[test]]
 name = "namespaces"
 required-features = ["linq"]
+
+[[example]]
+name = "dependency_injection"
+required-features = ["dependency-injection"]
