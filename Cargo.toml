@@ -13,6 +13,7 @@ members = [
     "crates/extensions/options",
     "crates/extensions/configuration-abstractions",
     "crates/extensions/configuration",
+    "crates/extensions/configuration-binder",
     "crates/rustnet",
 ]
 
