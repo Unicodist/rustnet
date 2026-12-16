@@ -8,9 +8,11 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["collections", "linq", "dependency-injection"]
+default = ["collections", "immutable", "linq", "dependency-injection", "options"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
+## `System.Collections.Immutable` (persistent collections)
+immutable = ["dep:rustnet-collections-immutable"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
 ## `Microsoft.Extensions.DependencyInjection` (container + abstractions + `#[derive(Injectable)]`)
@@ -18,15 +20,22 @@ dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
 ## `System.Threading` and `System.Threading.Tasks`: `Task`, `CancellationToken`,
 ## `SemaphoreSlim`, timers (pulls in Tokio).
 threading = ["dep:rustnet-threading"]
+## `Microsoft.Extensions.Primitives` (change tokens)
+primitives = ["dep:rustnet-extensions-primitives"]
+## `Microsoft.Extensions.Options` (implies `dependency-injection` and `primitives`)
+options = ["dependency-injection", "primitives", "dep:rustnet-extensions-options"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
 [dependencies]
 rustnet-system.workspace = true
 rustnet-collections = { workspace = true, optional = true }
+rustnet-collections-immutable = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
 rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
+rustnet-extensions-primitives = { workspace = true, optional = true }
+rustnet-extensions-options = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -42,6 +51,11 @@ required-features = ["linq"]
 name = "collections_advanced"
 harness = false
 required-features = ["collections"]
+
+[[bench]]
+name = "collections_immutable"
+harness = false
+required-features = ["immutable"]
 
 [[example]]
 name = "hello_world"

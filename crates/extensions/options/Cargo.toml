@@ -1,0 +1,21 @@
+[package]
+name = "rustnet-extensions-options"
+description = "Microsoft.Extensions.Options for Rust: IOptions, IOptionsSnapshot, IOptionsMonitor, configure/validate via ServiceCollection."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-primitives.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "options"
+harness = false
