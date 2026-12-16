@@ -68,9 +68,6 @@ impl<T: Hash + Eq + Clone, S: BuildHasher + Clone> HashSetOf<T, S> {
     {
         self.map.remove(value)
     }
-    fn extend(&mut self, values: impl IntoIterator<Item = T>) {
-        self.map.extend(values.into_iter().map(|v| (v, ())));
-    }
     fn is_subset(&self, other: &Self) -> bool {
         self.map.is_submap(&other.map)
     }
@@ -88,11 +85,6 @@ impl<T: Hash + Eq + Clone, S: BuildHasher + Clone> HashSetOf<T, S> {
     }
 }
 
-impl<T: Hash + Eq + Clone, S: BuildHasher + Clone + Default> FromIterator<T> for HashSetOf<T, S> {
-    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        Self { map: iter.into_iter().map(|v| (v, ())).collect() }
-    }
-}
 
 /// The element iterator of an [`ImmutableHashSet`].
 pub type HashSetIter<'a, T> = imbl::hashmap::Keys<'a, T, (), DefaultSharedPtr>;
@@ -169,8 +161,8 @@ macro_rules! set_methods {
         pub fn intersect(&self, other: impl IntoIterator<Item = T>) -> Self {
             let mut set = self.set.new_from_self();
             for x in other {
-                // Like .NET, the result holds `other`'s element.
-                if self.set.contains(&x) {
+                // Like .NET, the result holds `other`'s first equal element.
+                if self.set.contains(&x) && !set.contains(&x) {
                     set.insert(x);
                 }
             }
@@ -190,7 +182,7 @@ macro_rules! set_methods {
         /// `SymmetricExcept(other)`
         #[must_use = "an immutable set is never changed in place; use the returned set"]
         pub fn symmetric_except(&self, other: impl IntoIterator<Item = T>) -> Self {
-            let other: Self = Self { set: { let mut s = self.set.new_from_self(); s.extend(other); s } };
+            let other: Self = Self { set: self.set.new_from_self() }.union(other);
             let mut set = self.set.clone();
             for x in other.set.iter() {
                 if set.remove(x).is_none() {
@@ -287,8 +279,8 @@ macro_rules! set_builder_methods {
         pub fn intersect_with(&mut self, other: impl IntoIterator<Item = T>) {
             let mut kept = self.set.new_from_self();
             for x in other {
-                // Like .NET, the result holds `other`'s element.
-                if self.set.contains(&x) {
+                // Like .NET, the result holds `other`'s first equal element.
+                if self.set.contains(&x) && !kept.contains(&x) {
                     kept.insert(x);
                 }
             }
@@ -535,14 +527,20 @@ impl<T: Ord + Clone> ImmutableSortedSetBuilder<T> {
 }
 
 impl<T: Hash + Eq + Clone, S: BuildHasher + Clone + Default> FromIterator<T> for ImmutableHashSet<T, S> {
+    /// Keeps the first of several equal elements, like .NET's `CreateRange`.
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        Self { set: iter.into_iter().collect() }
+        let mut builder = ImmutableHashSetBuilder { set: HashSetOf::default() };
+        builder.union_with(iter);
+        builder.to_immutable()
     }
 }
 
 impl<T: Ord + Clone> FromIterator<T> for ImmutableSortedSet<T> {
+    /// Keeps the first of several equal elements, like .NET's `CreateRange`.
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        Self { set: iter.into_iter().collect() }
+        let mut builder = ImmutableSortedSetBuilder { set: OrdSet::new() };
+        builder.union_with(iter);
+        builder.to_immutable()
     }
 }
 
@@ -695,8 +693,14 @@ mod tests {
         let h = ImmutableHashSet::create_range([User(1, "old")]);
         assert_eq!(h.add(User(1, "new")).try_get_value(&probe).unwrap().1, "old");
         assert_eq!(h.union([User(1, "new")]).try_get_value(&probe).unwrap().1, "old");
-        // Intersect keeps `other`'s element, as .NET does.
-        assert_eq!(h.intersect([User(1, "new")]).try_get_value(&probe).unwrap().1, "new");
+        // Intersect keeps `other`'s first equal element, as .NET does.
+        assert_eq!(h.intersect([User(1, "new"), User(1, "newer")]).try_get_value(&probe).unwrap().1, "new");
+        // Building keeps the first of equal elements.
+        let first = ImmutableHashSet::create_range([User(1, "a"), User(1, "b")]);
+        assert_eq!(first.try_get_value(&probe).unwrap().1, "a");
+        let first = ImmutableSortedSet::create_range([User(1, "a"), User(1, "b")]);
+        assert_eq!(first.min().unwrap().1, "a");
+        assert_eq!(h.symmetric_except([User(2, "x"), User(2, "y")]).try_get_value(&User(2, "")).unwrap().1, "x");
         let mut hb = h.to_builder();
         assert!(!hb.add(User(1, "new")));
         hb.union_with([User(1, "newer")]);

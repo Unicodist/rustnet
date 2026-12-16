@@ -191,7 +191,9 @@ impl<T: Hash> Hash for ImmutableStack<T> {
 /// `ImmutableQueue<T>`: a persistent FIFO queue, built like .NET's from two
 /// immutable stacks (a front stack to dequeue from and a reversed back stack
 /// to enqueue onto). `enqueue` and `peek` are O(1); `dequeue` is amortized
-/// O(1).
+/// O(1), also when the same version is dequeued many times: like .NET, each
+/// queue caches its reversed back stack. (That cache is interior mutability,
+/// so unlike the other immutable collections the queue is invariant in `T`.)
 ///
 /// ```
 /// use rustnet_collections_immutable::ImmutableQueue;
