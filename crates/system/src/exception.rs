@@ -54,6 +54,10 @@ pub enum ExceptionKind {
     SemaphoreFullException,
     /// `System.Threading.Channels.ChannelClosedException`
     ChannelClosedException,
+    /// `System.TimeZoneNotFoundException`
+    TimeZoneNotFoundException,
+    /// `System.InvalidTimeZoneException`
+    InvalidTimeZoneException,
     /// `System.IO.IOException`
     IOException,
     /// `System.IO.FileNotFoundException`
@@ -88,6 +92,8 @@ impl ExceptionKind {
             Self::TaskCanceledException => "System.Threading.Tasks.TaskCanceledException",
             Self::SemaphoreFullException => "System.Threading.SemaphoreFullException",
             Self::ChannelClosedException => "System.Threading.Channels.ChannelClosedException",
+            Self::TimeZoneNotFoundException => "System.TimeZoneNotFoundException",
+            Self::InvalidTimeZoneException => "System.InvalidTimeZoneException",
             Self::IOException => "System.IO.IOException",
             Self::FileNotFoundException => "System.IO.FileNotFoundException",
             Self::Custom(name) => name,
@@ -124,6 +130,8 @@ impl ExceptionKind {
                 "Adding the specified count to the semaphore would cause it to exceed its maximum count."
             }
             Self::ChannelClosedException => "The channel has been closed.",
+            Self::TimeZoneNotFoundException => "Exception of type 'System.TimeZoneNotFoundException' was thrown.",
+            Self::InvalidTimeZoneException => "Exception of type 'System.InvalidTimeZoneException' was thrown.",
             Self::IOException => "I/O error occurred.",
             Self::FileNotFoundException => "Unable to find the specified file.",
             Self::SystemException => "System error.",
@@ -146,6 +154,8 @@ impl ExceptionKind {
             (Self::ChannelClosedException, Self::InvalidOperationException) => true,
             (Self::Custom(_), _) | (_, Self::Custom(_)) => false,
             (Self::Exception, _) => false,
+            // These derive from System.Exception directly.
+            (Self::TimeZoneNotFoundException | Self::InvalidTimeZoneException, _) => false,
             (_, Self::SystemException) => true,
             _ => false,
         }
@@ -296,6 +306,16 @@ impl Exception {
     /// `new ArithmeticException(message)`
     pub fn arithmetic(message: impl Into<String>) -> Self {
         Self::of_kind(ExceptionKind::ArithmeticException, message)
+    }
+
+    /// `new TimeZoneNotFoundException(message)`
+    pub fn time_zone_not_found(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::TimeZoneNotFoundException, message)
+    }
+
+    /// `new InvalidTimeZoneException(message)`
+    pub fn invalid_time_zone(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::InvalidTimeZoneException, message)
     }
 
     /// `new DivideByZeroException()`

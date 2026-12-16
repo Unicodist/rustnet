@@ -66,8 +66,8 @@ const DAYS_TO_MONTH_366: [i64; 13] = [0, 31, 60, 91, 121, 152, 182, 213, 244, 27
 const DAYS_PER_400_YEARS: i64 = 146_097;
 const DAYS_PER_100_YEARS: i64 = 36_524;
 const DAYS_PER_4_YEARS: i64 = 1_461;
-const MAX_TICKS: i64 = 3_155_378_975_999_999_999;
-const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+pub(crate) const MAX_TICKS: i64 = 3_155_378_975_999_999_999;
+pub(crate) const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 
 /// `System.DateTime`
 ///
@@ -556,7 +556,7 @@ fn push_num(out: &mut String, value: u32, run: usize) -> std::fmt::Result {
     if run >= 2 { write!(out, "{value:02}") } else { write!(out, "{value}") }
 }
 
-fn date_to_days(year: i32, month: u32, day: u32) -> Result<i64> {
+pub(crate) fn date_to_days(year: i32, month: u32, day: u32) -> Result<i64> {
     if !(1..=9999).contains(&year) {
         return Err(Exception::argument_out_of_range("year", "Year must be between 1 and 9999."));
     }
@@ -575,7 +575,7 @@ fn date_to_days(year: i32, month: u32, day: u32) -> Result<i64> {
     Ok(y * 365 + y / 4 - y / 100 + y / 400 + table[month as usize - 1] + day as i64 - 1)
 }
 
-fn days_to_date(days: i64) -> (i32, u32, u32) {
+pub(crate) fn days_to_date(days: i64) -> (i32, u32, u32) {
     let mut n = days;
     let y400 = n / DAYS_PER_400_YEARS;
     n -= y400 * DAYS_PER_400_YEARS;
