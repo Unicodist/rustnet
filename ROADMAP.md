@@ -106,7 +106,7 @@ Rules every package follows:
 | 1 | Core types | `System`: `Exception` hierarchy, `Guid` (v4 and v7), `TimeSpan`, `DateTime`, `DayOfWeek`, `IDisposable`/`using`, `StringBuilder`, `String` helpers | ✅ done |
 | 1 | Collections | `System.Collections.Generic`: `List`, `Dictionary`, `SortedDictionary`, `HashSet`, `SortedSet`, `Queue`, `Stack`, collection initializers | ✅ done |
 | 1 | LINQ to Objects | `System.Linq`: filtering, projection, element, quantifier, aggregate, set, partitioning, ordering, grouping, join and conversion operators | ✅ done |
-| 2 | Dependency injection | `Microsoft.Extensions.DependencyInjection(.Abstractions)`: `ServiceCollection`, `ServiceDescriptor`, singleton/scoped/transient, `IServiceProvider`, `IServiceScopeFactory`, factories, open generics where Rust allows, keyed services, scope validation, disposal, `#[derive(Injectable)]` | next |
+| 2 | Dependency injection | `Microsoft.Extensions.DependencyInjection(.Abstractions)`: `ServiceCollection`, `ServiceDescriptor`, singleton/scoped/transient, `IServiceProvider`, `IServiceScopeFactory`, factories, open generics where Rust allows, keyed services, scope validation, disposal, `#[derive(Injectable)]` | ✅ done |
 | 3 | Async | `Task`/`Task<T>`, `ValueTask`, `TaskCompletionSource`, `Task.Run`/`Delay`/`WhenAll`/`WhenAny`/`WaitAsync`/`ContinueWith`, `CancellationToken`/`CancellationTokenSource` (linked, `CancelAfter`), `SemaphoreSlim`, `Timer`, `PeriodicTimer`, `IAsyncDisposable` | ✅ done |
 | 3 | Channels | `System.Threading.Channels`: bounded and unbounded channels, `BoundedChannelFullMode`, `ChannelReader`/`ChannelWriter`, `ReadAllAsync` | next |
 | 3 | Async LINQ | `IAsyncEnumerable<T>` over `Stream`, `System.Linq.AsyncEnumerable` operators | planned |

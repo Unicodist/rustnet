@@ -8,11 +8,13 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["collections", "linq"]
+default = ["collections", "linq", "dependency-injection"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
+## `Microsoft.Extensions.DependencyInjection` (container + abstractions + `#[derive(Injectable)]`)
+dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
 ## `System.Threading` and `System.Threading.Tasks`: `Task`, `CancellationToken`,
 ## `SemaphoreSlim`, timers (pulls in Tokio).
 threading = ["dep:rustnet-threading"]
@@ -23,6 +25,7 @@ wasm_js = ["rustnet-system/wasm_js"]
 rustnet-system.workspace = true
 rustnet-collections = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
+rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -34,6 +37,11 @@ tokio-util = { version = "0.7", default-features = false }
 name = "collections_linq"
 harness = false
 required-features = ["linq"]
+
+[[bench]]
+name = "collections_advanced"
+harness = false
+required-features = ["collections"]
 
 [[example]]
 name = "hello_world"
@@ -55,3 +63,7 @@ required-features = ["threading"]
 [[test]]
 name = "threading"
 required-features = ["threading"]
+
+[[example]]
+name = "dependency_injection"
+required-features = ["dependency-injection"]

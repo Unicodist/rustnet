@@ -37,6 +37,8 @@ fn main() -> rustnet::system::Result<()> {
 | [`rustnet-system`](crates/system) | `System`, `System.Text` | `Exception`, `Guid`, `DateTime`, `TimeSpan`, `StringBuilder`, `IDisposable` |
 | [`rustnet-collections`](crates/collections) | `System.Collections.Generic` | `List`, `Dictionary`, `SortedDictionary`, `HashSet`, `SortedSet`, `Queue`, `Stack` |
 | [`rustnet-linq`](crates/linq) | `System.Linq` | `IEnumerable` operators, `Enumerable`, `Lookup`, `Grouping` |
+| [`rustnet-extensions-dependency-injection-abstractions`](crates/extensions/dependency-injection-abstractions) | `Microsoft.Extensions.DependencyInjection.Abstractions` | `ServiceCollection`, `ServiceDescriptor`, `IServiceProvider`, `Injectable`, `#[derive(Injectable)]` |
+| [`rustnet-extensions-dependency-injection`](crates/extensions/dependency-injection) | `Microsoft.Extensions.DependencyInjection` | `ServiceProvider`, scopes, validation |
 | [`rustnet-threading`](crates/threading) | `System.Threading`, `System.Threading.Tasks` | `Task`, `ValueTask`, `TaskCompletionSource`, `CancellationToken`, `SemaphoreSlim`, `Timer`, `PeriodicTimer` (feature `threading`) |
 
 ## Coming from C#
@@ -53,6 +55,11 @@ fn main() -> rustnet::system::Result<()> {
 | `try { … } catch (FormatException e) { … }` | `match f() { Err(e) if e.is(&ExceptionKind::FormatException) => … }` |
 | `dict.TryGetValue(k, out var v)` | `if let Some(v) = dict.try_get_value(&k)` |
 | `using var conn = Open();` | `let conn = Using::new(open());` |
+| `services.AddScoped<IOrders, Orders>()` | `services.add_scoped::<dyn IOrders, Orders>()` |
+| `class Orders(IDb db) : IOrders` | `#[derive(Injectable)] #[injectable(implements(dyn IOrders))] struct Orders { db: Arc<dyn IDb> }` |
+| `sp.GetRequiredService<IOrders>()` | `sp.get_required_service::<dyn IOrders>()?` |
+| `using var scope = sp.CreateScope();` | `let scope = sp.create_scope();` |
+| `public static IServiceCollection AddMyLib(this IServiceCollection s)` | `trait MyLibExt { fn add_my_lib(&mut self) -> &mut Self; } impl MyLibExt for ServiceCollection { … }` |
 | `await Task.Run(() => Work())` | `Task::run(work()).await?` |
 | `await Task.WhenAll(a, b)` | `Task::when_all([a, b]).await?` |
 | `await Task.Delay(500, token)` | `Task::delay_with_token(Duration::from_millis(500), &token).await?` |
@@ -70,6 +77,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 cargo bench -p rustnet --all-features
 cargo run --example hello_world
+cargo run --example dependency_injection
 cargo run --example async_tasks --features threading
 ```
 

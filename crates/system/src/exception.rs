@@ -170,20 +170,33 @@ impl fmt::Display for ExceptionKind {
 /// }
 /// ```
 ///
-/// The fields live behind one allocation, so an `Exception` is a single
-/// pointer and `Result<T>` stays as small as `T` plus a word.
+/// An `Exception` is one pointer wide (its contents are boxed), so
+/// `Result<T, Exception>` stays as small and cheap to return as `T` plus a
+/// pointer, the same design as `std::io::Error`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Exception {
-    d: Box<ExceptionData>,
+    repr: Box<Repr>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct ExceptionData {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Repr {
     kind: ExceptionKind,
     message: String,
     param_name: Option<String>,
     inner: Option<Exception>,
     data: Vec<(String, String)>,
+}
+
+impl fmt::Debug for Exception {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Exception")
+            .field("kind", &self.repr.kind)
+            .field("message", &self.repr.message)
+            .field("param_name", &self.repr.param_name)
+            .field("inner", &self.repr.inner)
+            .field("data", &self.repr.data)
+            .finish()
+    }
 }
 
 impl Exception {
@@ -194,15 +207,7 @@ impl Exception {
 
     /// An exception of any kind with the given message.
     pub fn of_kind(kind: ExceptionKind, message: impl Into<String>) -> Self {
-        Self {
-            d: Box::new(ExceptionData {
-                kind,
-                message: message.into(),
-                param_name: None,
-                inner: None,
-                data: Vec::new(),
-            }),
-        }
+        Self { repr: Box::new(Repr { kind, message: message.into(), param_name: None, inner: None, data: Vec::new() }) }
     }
 
     /// An exception of the given kind with .NET's default message.
@@ -310,75 +315,63 @@ impl Exception {
 
     /// Sets the `ParamName` property.
     pub fn with_param_name(mut self, param_name: impl Into<String>) -> Self {
-        self.d.param_name = Some(param_name.into());
+        self.repr.param_name = Some(param_name.into());
         self
     }
 
     /// Sets the `InnerException` property, like the `(message, innerException)` constructor.
     pub fn with_inner(mut self, inner: Exception) -> Self {
-        self.d.inner = Some(inner);
+        self.repr.inner = Some(inner);
         self
     }
 
     /// Adds an entry to the `Data` dictionary.
     pub fn with_data(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.d.data.push((key.into(), value.into()));
+        self.repr.data.push((key.into(), value.into()));
         self
     }
 
     /// The exception type.
     pub fn kind(&self) -> &ExceptionKind {
-        &self.d.kind
+        &self.repr.kind
     }
 
     /// `ex is T`: true when this exception's kind is `kind` or derives from it.
     pub fn is(&self, kind: &ExceptionKind) -> bool {
-        self.d.kind.is(kind)
+        self.repr.kind.is(kind)
     }
 
     /// The `Message` property. For argument exceptions it includes the
     /// parameter name, as in .NET.
     pub fn message(&self) -> String {
-        match &self.d.param_name {
-            Some(p) => format!("{} (Parameter '{p}')", self.d.message),
-            None => self.d.message.clone(),
+        match &self.repr.param_name {
+            Some(p) => format!("{} (Parameter '{p}')", self.repr.message),
+            None => self.repr.message.clone(),
         }
     }
 
     /// The `ParamName` property.
     pub fn param_name(&self) -> Option<&str> {
-        self.d.param_name.as_deref()
+        self.repr.param_name.as_deref()
     }
 
     /// The `InnerException` property.
     pub fn inner_exception(&self) -> Option<&Exception> {
-        self.d.inner.as_ref()
+        self.repr.inner.as_ref()
     }
 
     /// The `Data` property.
     pub fn data(&self) -> &[(String, String)] {
-        &self.d.data
+        &self.repr.data
     }
 
     /// `GetBaseException()`: the innermost exception in the chain.
     pub fn get_base_exception(&self) -> &Exception {
         let mut current = self;
-        while let Some(inner) = current.d.inner.as_ref() {
+        while let Some(inner) = current.repr.inner.as_ref() {
             current = inner;
         }
         current
-    }
-}
-
-impl fmt::Debug for Exception {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Exception")
-            .field("kind", &self.d.kind)
-            .field("message", &self.d.message)
-            .field("param_name", &self.d.param_name)
-            .field("inner", &self.d.inner)
-            .field("data", &self.d.data)
-            .finish()
     }
 }
 
@@ -387,8 +380,8 @@ impl fmt::Display for Exception {
     /// `System.ArgumentNullException: Value cannot be null. (Parameter 'name')`,
     /// followed by ` ---> ` and each inner exception.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.d.kind.full_name(), self.message())?;
-        if let Some(inner) = &self.d.inner {
+        write!(f, "{}: {}", self.repr.kind.full_name(), self.message())?;
+        if let Some(inner) = &self.repr.inner {
             write!(f, "\n ---> {inner}")?;
         }
         Ok(())
@@ -397,7 +390,7 @@ impl fmt::Display for Exception {
 
 impl Error for Exception {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.d.inner.as_ref().map(|e| e as &(dyn Error + 'static))
+        self.repr.inner.as_ref().map(|e| e as &(dyn Error + 'static))
     }
 }
 
@@ -465,6 +458,12 @@ macro_rules! throw_if_null {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exception_is_one_pointer() {
+        assert_eq!(std::mem::size_of::<Exception>(), std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<crate::Result<()>>(), std::mem::size_of::<usize>());
+    }
 
     #[test]
     fn display_matches_dotnet_format() {
