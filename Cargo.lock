@@ -415,6 +415,8 @@ dependencies = [
  "rustnet-collections",
  "rustnet-collections-immutable",
  "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-options",
+ "rustnet-extensions-primitives",
  "rustnet-linq",
  "rustnet-system",
  "rustnet-threading",
@@ -462,6 +464,24 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "rustnet-extensions-options"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-primitives",
+ "rustnet-system",
+]
+
+[[package]]
+name = "rustnet-extensions-primitives"
+version = "0.1.0"
+dependencies = [
+ "rustnet-system",
 ]
 
 [[package]]
