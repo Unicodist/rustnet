@@ -644,6 +644,11 @@ fn get_full_path_os(path: &str) -> Result<String> {
     Ok(if collapsed.is_empty() { "/".to_owned() } else { collapsed })
 }
 
+/// Whether two strings are equal ignoring case, char by char.
+pub(crate) fn eq_ignore_case(a: &str, b: &str) -> bool {
+    a.chars().count() == b.chars().count() && a.chars().zip(b.chars()).all(|(x, y)| eq_ignore_case_char(x, y))
+}
+
 pub(crate) fn eq_ignore_case_char(a: char, b: char) -> bool {
     a == b || {
         let mut ua = a.to_uppercase();

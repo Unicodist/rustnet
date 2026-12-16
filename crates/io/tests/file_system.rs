@@ -500,3 +500,28 @@ fn borrowed_streams_stay_open() -> Result<()> {
     assert_eq!(ms.to_array(), b"abc");
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn moving_between_hard_links() -> Result<()> {
+    let sb = Sandbox::new();
+    let (a, b) = (sb.path("a"), sb.path("b"));
+    File::write_all_text(&a, "x")?;
+    std::fs::hard_link(&a, &b).unwrap();
+    // Two names of one file are still two files for Move.
+    assert_eq!(File::move_(&a, &b).unwrap_err().kind(), &ExceptionKind::IOException);
+    assert!(Directory::move_(&a, &b).is_err());
+    File::move_with_overwrite(&a, &b, true)?;
+    assert!(!File::exists(&a));
+    assert_eq!(File::read_all_text(&b)?, "x");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn create_mode_on_character_devices() -> Result<()> {
+    File::write_all_text("/dev/null", "ignored")?;
+    let mut w = StreamWriter::from_path("/dev/null")?;
+    w.write("x")?;
+    Ok(())
+}

@@ -475,7 +475,7 @@ fn copy_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
     if meta.is_dir() {
         return Err(error::access_denied(source));
     }
-    if same_path(source, dest) {
+    if crate::path::eq_ignore_case(source, dest) {
         return Err(error::sharing_violation(dest));
     }
     if !overwrite && fs::symlink_metadata(dest).is_ok() {
@@ -484,15 +484,11 @@ fn copy_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
     fs::copy(source, dest).map(drop).map_err(|e| error::map(e, dest, Target::File))
 }
 
-#[cfg(not(unix))]
-fn same_path(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.chars().zip(b.chars()).all(|(x, y)| crate::path::eq_ignore_case_char(x, y))
-}
-
 fn move_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
     // Changing only the case of a name on a case-insensitive volume: `dest`
-    // is the source itself, so just rename.
-    if file_system::same_file(source, dest) {
+    // is the source itself, so just rename. Hard links to one file share an
+    // identity too, so the names must also differ only in case.
+    if crate::path::eq_ignore_case(source, dest) && file_system::same_file(source, dest) {
         if source == dest {
             return Ok(());
         }
@@ -515,6 +511,12 @@ fn move_file(source: &str, dest: &str, overwrite: bool) -> Result<()> {
                 Err(_) => {}
             }
         }
+    }
+    // rename() between two hard links to one file does nothing; the move
+    // still has to leave only `dest`.
+    #[cfg(unix)]
+    if file_system::same_file(source, dest) {
+        return fs::remove_file(source).map_err(|e| error::map(e, source, Target::File));
     }
     match fs::rename(source, dest) {
         Ok(()) => Ok(()),

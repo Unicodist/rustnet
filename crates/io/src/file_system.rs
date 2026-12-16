@@ -375,7 +375,7 @@ pub(crate) fn set_time(path: &str, kind: TimeKind, value: DateTime, target: Targ
 #[cfg(unix)]
 fn set_time_os(path: &str, kind: TimeKind, time: SystemTime) -> std::io::Result<()> {
     let c_path = std::ffi::CString::new(path).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    let ts = to_timespec(time);
+    let ts = to_timespec(time)?;
     #[cfg(target_vendor = "apple")]
     if let TimeKind::Creation = kind {
         // SAFETY: a zeroed plain-data struct.
@@ -411,7 +411,7 @@ fn set_time_os(path: &str, kind: TimeKind, time: SystemTime) -> std::io::Result<
 }
 
 #[cfg(unix)]
-fn to_timespec(time: SystemTime) -> libc::timespec {
+fn to_timespec(time: SystemTime) -> std::io::Result<libc::timespec> {
     let (secs, nanos) = match time.duration_since(UNIX_EPOCH) {
         Ok(d) => (d.as_secs() as i64, i64::from(d.subsec_nanos())),
         Err(e) => {
@@ -420,7 +420,9 @@ fn to_timespec(time: SystemTime) -> libc::timespec {
             if n == 0 { (s, 0) } else { (s - 1, 1_000_000_000 - n) }
         }
     };
-    libc::timespec { tv_sec: secs as libc::time_t, tv_nsec: nanos as _ }
+    // A 32-bit time_t can't hold dates outside 1901-2038: fail, don't wrap.
+    let tv_sec = libc::time_t::try_from(secs).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    Ok(libc::timespec { tv_sec, tv_nsec: nanos as _ })
 }
 
 #[cfg(not(unix))]

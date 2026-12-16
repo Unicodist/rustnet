@@ -284,8 +284,10 @@ pub(crate) fn open_file(path: &str, options: &FileStreamOptions) -> Result<Opene
         return Err(error::access_denied(&full_path));
     }
     platform::after_open(&file, options, &full_path)?;
-    if matches!(options.mode, FileMode::Create | FileMode::Truncate) && platform::TRUNCATE_AFTER_LOCK {
+    if matches!(options.mode, FileMode::Create | FileMode::Truncate) && platform::TRUNCATE_AFTER_LOCK && meta.is_file()
+    {
         // Truncate only once the lock is held, so a locked file is never emptied.
+        // FIFOs, ttys and devices can't be truncated (O_TRUNC is ignored on them).
         file.set_len(0).map_err(|e| error::map(e, &full_path, Target::File))?;
     }
     let mut file = file;

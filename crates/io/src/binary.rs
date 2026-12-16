@@ -58,7 +58,9 @@ impl<R: Read> BinaryReader<R> {
         BinaryReader { inner: stream, encoding, disposed: false, pushback: Vec::new() }
     }
 
-    /// `BaseStream`
+    /// `BaseStream`. After a character read that followed invalid input,
+    /// the reader may hold up to three bytes read ahead, so the stream can
+    /// be slightly past the reader's logical position.
     pub fn base_stream(&self) -> &R {
         &self.inner
     }
@@ -280,18 +282,18 @@ impl<R: Read> BinaryReader<R> {
     }
 }
 
-impl<R: Read> BinaryReader<R> {
+impl<R: Read + Seek> BinaryReader<R> {
     /// `PeekChar()`: the next character without consuming it, or `None` at
-    /// the end. Unlike .NET it also works on streams that cannot seek: the
-    /// bytes read are kept for the next read.
+    /// the end. Like .NET it needs a seekable stream: the stream position is
+    /// restored afterwards, whatever the outcome.
     pub fn peek_char(&mut self) -> Result<Option<char>> {
-        match self.decode_one_char()? {
-            Some((c, bytes)) => {
-                self.push_back(&bytes);
-                Ok(Some(c))
-            }
-            None => Ok(None),
-        }
+        self.ensure_open()?;
+        let start = self.inner.stream_position()?;
+        let saved = self.pushback.clone();
+        let result = self.decode_one_char();
+        self.inner.seek(SeekFrom::Start(start))?;
+        self.pushback = saved;
+        Ok(result?.map(|(c, _)| c))
     }
 }
 
@@ -495,7 +497,7 @@ impl<W: Write> Drop for BinaryWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MemoryStream;
+    use crate::{MemoryStream, Stream};
 
     fn written(f: impl FnOnce(&mut BinaryWriter<MemoryStream>)) -> Vec<u8> {
         let mut w = BinaryWriter::new(MemoryStream::new());
@@ -555,7 +557,7 @@ mod tests {
 
     #[test]
     fn invalid_bytes_do_not_swallow_the_next_char() {
-        let mut r = BinaryReader::new(&[0xF0, b'a', b'b'][..]);
+        let mut r = BinaryReader::new(std::io::Cursor::new(&[0xF0, b'a', b'b'][..]));
         assert_eq!(r.read_char().unwrap(), '\u{FFFD}');
         assert_eq!(r.peek_char().unwrap(), Some('a'));
         assert_eq!(r.read_char().unwrap(), 'a');
@@ -567,6 +569,19 @@ mod tests {
         assert_eq!(r.read_char().unwrap(), 'x');
         let mut r = BinaryReader::with_encoding(&[0x00, 0xD8, 0x00, 0xD8, b'y', 0][..], Encoding::UNICODE);
         assert_eq!(r.read_chars(3).unwrap(), "\u{FFFD}\u{FFFD}y");
+    }
+
+    #[test]
+    fn peek_char_restores_position() {
+        let mut r = BinaryReader::new(MemoryStream::from(vec![b'q', 0xE2, 0x82]));
+        assert_eq!(r.peek_char().unwrap(), Some('q'));
+        assert_eq!(r.base_stream_mut().position().unwrap(), 0);
+        assert_eq!(r.read_byte().unwrap(), b'q');
+        // A truncated trailing sequence fails the peek but consumes nothing.
+        assert!(r.peek_char().is_err());
+        assert_eq!(r.base_stream_mut().position().unwrap(), 1);
+        assert_eq!(r.read_bytes(2).unwrap(), [0xE2, 0x82]);
+        assert_eq!(r.peek_char().unwrap(), None);
     }
 
     #[test]
