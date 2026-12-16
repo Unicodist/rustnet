@@ -36,3 +36,7 @@ required-features = ["linq"]
 [[test]]
 name = "namespaces"
 required-features = ["linq"]
+
+[[bench]]
+name = "system_numbers"
+harness = false

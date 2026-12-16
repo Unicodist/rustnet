@@ -34,10 +34,14 @@ pub enum ExceptionKind {
     KeyNotFoundException,
     /// `System.IndexOutOfRangeException`
     IndexOutOfRangeException,
+    /// `System.ArithmeticException`
+    ArithmeticException,
     /// `System.OverflowException`
     OverflowException,
     /// `System.DivideByZeroException`
     DivideByZeroException,
+    /// `System.InvalidCastException`
+    InvalidCastException,
     /// `System.ObjectDisposedException`
     ObjectDisposedException,
     /// `System.TimeoutException`
@@ -68,8 +72,10 @@ impl ExceptionKind {
             Self::FormatException => "System.FormatException",
             Self::KeyNotFoundException => "System.Collections.Generic.KeyNotFoundException",
             Self::IndexOutOfRangeException => "System.IndexOutOfRangeException",
+            Self::ArithmeticException => "System.ArithmeticException",
             Self::OverflowException => "System.OverflowException",
             Self::DivideByZeroException => "System.DivideByZeroException",
+            Self::InvalidCastException => "System.InvalidCastException",
             Self::ObjectDisposedException => "System.ObjectDisposedException",
             Self::TimeoutException => "System.TimeoutException",
             Self::OperationCanceledException => "System.OperationCanceledException",
@@ -97,8 +103,10 @@ impl ExceptionKind {
             Self::FormatException => "One of the identified items was in an invalid format.",
             Self::KeyNotFoundException => "The given key was not present in the dictionary.",
             Self::IndexOutOfRangeException => "Index was outside the bounds of the array.",
+            Self::ArithmeticException => "Overflow or underflow in the arithmetic operation.",
             Self::OverflowException => "Arithmetic operation resulted in an overflow.",
             Self::DivideByZeroException => "Attempted to divide by zero.",
+            Self::InvalidCastException => "Specified cast is not valid.",
             Self::ObjectDisposedException => "Cannot access a disposed object.",
             Self::TimeoutException => "The operation has timed out.",
             Self::OperationCanceledException => "The operation was canceled.",
@@ -119,6 +127,7 @@ impl ExceptionKind {
             (Self::ArgumentNullException | Self::ArgumentOutOfRangeException, Self::ArgumentException) => true,
             (Self::FileNotFoundException, Self::IOException) => true,
             (Self::ObjectDisposedException, Self::InvalidOperationException) => true,
+            (Self::OverflowException | Self::DivideByZeroException, Self::ArithmeticException) => true,
             (Self::Custom(_), _) | (_, Self::Custom(_)) => false,
             (Self::Exception, _) => false,
             (_, Self::SystemException) => true,
@@ -240,6 +249,26 @@ impl Exception {
     /// `new OverflowException()`
     pub fn overflow() -> Self {
         Self::with_default_message(ExceptionKind::OverflowException)
+    }
+
+    /// `new OverflowException(message)`
+    pub fn overflow_with_message(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::OverflowException, message)
+    }
+
+    /// `new ArithmeticException(message)`
+    pub fn arithmetic(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::ArithmeticException, message)
+    }
+
+    /// `new DivideByZeroException()`
+    pub fn divide_by_zero() -> Self {
+        Self::with_default_message(ExceptionKind::DivideByZeroException)
+    }
+
+    /// `new InvalidCastException(message)`
+    pub fn invalid_cast(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::InvalidCastException, message)
     }
 
     /// `new ObjectDisposedException(objectName)`

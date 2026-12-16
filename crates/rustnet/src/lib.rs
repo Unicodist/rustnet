@@ -13,9 +13,16 @@
 /// The `System` namespace.
 pub mod system {
     pub use rustnet_system::{
-        DateTime, DateTimeKind, DayOfWeek, DisposedFlag, Exception, ExceptionKind, Guid, IDisposable, Result,
-        StringExtensions, TimeSpan, Using, string, throw, throw_if_null, using,
+        Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DayOfWeek, DisposedFlag, Exception,
+        ExceptionKind, Guid, IConvertible, IDisposable, IFormattable, INumberBase, IParsable, Math, MathAbs,
+        MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding, Result, StringExtensions,
+        TimeSpan, TypeCode, Using, string, throw, throw_if_null, using,
     };
+
+    /// `System.Globalization`
+    pub mod globalization {
+        pub use rustnet_system::globalization::{IFormatProvider, NumberFormatInfo, NumberStyles};
+    }
 
     /// `System.Text`
     pub mod text {
