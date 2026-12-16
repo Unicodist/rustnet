@@ -303,8 +303,10 @@ pub(crate) fn same_entry(a: &str, b: &str) -> bool {
     // (exactly, else ignoring case). Two different entries are two links; a
     // spelling the listing doesn't show (normalization, short names) can
     // only be another form of the one name.
+    // When the directory can't be listed, say yes: callers then rename
+    // (harmless) and never unlink what may be a file's only name.
     let Ok(entries) = fs::read_dir(if dir_a.is_empty() { "." } else { &dir_a }) else {
-        return crate::path::eq_ignore_case(name_a, name_b);
+        return true;
     };
     let names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
     let find = |name: &str| {
@@ -316,10 +318,13 @@ pub(crate) fn same_entry(a: &str, b: &str) -> bool {
     }
 }
 
-/// Whether moving `a` to `b` only respells the name of one entry (e.g.
-/// changing its case on a case-insensitive volume).
+/// Whether moving `a` to `b` only respells the path of one entry (e.g.
+/// changing the case of its name or a parent's on a case-insensitive
+/// volume), as opposed to reaching it again through a symlinked parent.
 pub(crate) fn is_respelling(a: &str, b: &str) -> bool {
-    Path::get_file_name(a) != Path::get_file_name(b) && same_entry(a, b)
+    a != b
+        && (Path::get_file_name(a) != Path::get_file_name(b) || crate::path::eq_ignore_case(a, b))
+        && same_entry(a, b)
 }
 
 fn same_directory(a: &str, b: &str) -> bool {

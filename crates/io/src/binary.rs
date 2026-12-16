@@ -61,16 +61,23 @@ impl<R: Read> BinaryReader<R> {
     /// `BaseStream`. The reader may hold up to a few bytes read ahead (after
     /// invalid input, a failed character read, or a peek on a stream that
     /// cannot seek), so the stream can be slightly past the reader's
-    /// logical position.
+    /// logical position; the next read returns those bytes first.
     pub fn base_stream(&self) -> &R {
         &self.inner
     }
 
-    /// `BaseStream`, mutably. Bytes the reader held read ahead are dropped,
-    /// since the caller may move the stream.
+    /// `BaseStream`, mutably. After repositioning the stream, call
+    /// [`discard_read_ahead`](Self::discard_read_ahead) so that bytes the
+    /// reader held are not returned first.
     pub fn base_stream_mut(&mut self) -> &mut R {
-        self.pushback.clear();
         &mut self.inner
+    }
+
+    /// Drops the bytes the reader holds read ahead (see
+    /// [`base_stream`](Self::base_stream)), like
+    /// `StreamReader.DiscardBufferedData`. Call it after seeking the stream.
+    pub fn discard_read_ahead(&mut self) {
+        self.pushback.clear();
     }
 
     /// The underlying stream. Bytes the reader held read ahead (see
@@ -606,11 +613,17 @@ mod tests {
     }
 
     #[test]
-    fn seeking_the_base_stream_drops_read_ahead() {
+    fn read_ahead_after_failed_char_read() {
         let mut r = BinaryReader::new(MemoryStream::from(vec![b'x', 0xE2, 0x82]));
         assert_eq!(r.read_byte().unwrap(), b'x');
         assert!(r.read_char().is_err());
+        // Held bytes survive plain access to the stream...
+        assert_eq!(r.base_stream_mut().position().unwrap(), 3);
+        assert_eq!(r.read_bytes(2).unwrap(), [0xE2, 0x82]);
+        // ...and are dropped on request after a seek.
+        assert!(r.read_char().is_err());
         r.base_stream_mut().set_position(0).unwrap();
+        r.discard_read_ahead();
         assert_eq!(r.read_byte().unwrap(), b'x');
     }
 
