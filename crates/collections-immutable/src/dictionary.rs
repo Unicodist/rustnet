@@ -20,21 +20,6 @@ fn duplicate_key(key: &dyn fmt::Debug) -> Exception {
     )
 }
 
-/// Sets `key` to `value`, keeping the stored key if an equal one is present
-/// (as .NET does; `imbl`'s `insert` would replace the key too). Evaluates to
-/// the previous value.
-macro_rules! set_keeping_key {
-    ($map:expr, $key:expr, $value:expr) => {
-        match $map.get_mut(&$key) {
-            Some(slot) => Some(std::mem::replace(slot, $value)),
-            None => {
-                $map.insert($key, $value);
-                None
-            }
-        }
-    };
-}
-
 /// Methods shared by both dictionaries and both builders. `$q` is the bound
 /// a borrowed lookup key needs (`Hash + Eq` or `Ord`).
 macro_rules! read_methods {
@@ -156,18 +141,15 @@ macro_rules! persistent_methods {
         /// `SetItem(key, value)`: adds or overwrites.
         #[must_use = "an immutable dictionary is never changed in place; use the returned dictionary"]
         pub fn set_item(&self, key: K, value: V) -> Self {
-            let mut map = self.map.clone();
-            set_keeping_key!(map, key, value);
-            Self { map }
+            // Like .NET's SetItem, the new key replaces an equal stored one.
+            Self { map: self.map.update(key, value) }
         }
 
         /// `SetItems(pairs)`: adds or overwrites each pair.
         #[must_use = "an immutable dictionary is never changed in place; use the returned dictionary"]
         pub fn set_items(&self, pairs: impl IntoIterator<Item = (K, V)>) -> Self {
             let mut map = self.map.clone();
-            for (key, value) in pairs {
-                set_keeping_key!(map, key, value);
-            }
+            map.extend(pairs);
             Self { map }
         }
 
@@ -434,7 +416,7 @@ macro_rules! builder_methods {
 
         /// The indexer setter: adds or overwrites; returns the previous value.
         pub fn set(&mut self, key: K, value: V) -> Option<V> {
-            set_keeping_key!(self.map, key, value)
+            self.map.insert(key, value)
         }
 
         /// Mutable access to a value: fails with `KeyNotFoundException`.
@@ -492,7 +474,7 @@ impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher + Clone> ImmutableDictionary
 
     /// The indexer setter: adds or overwrites; returns the previous value.
     pub fn set(&mut self, key: K, value: V) -> Option<V> {
-        set_keeping_key!(self.map, key, value)
+        self.map.insert(key, value)
     }
 
     /// Mutable access to a value: fails with `KeyNotFoundException`.
@@ -596,17 +578,13 @@ impl<K: Ord + Clone, V: Clone> FromIterator<(K, V)> for ImmutableSortedDictionar
 
 impl<K: Hash + Eq + Clone, V: Clone, S: BuildHasher + Clone> Extend<(K, V)> for ImmutableDictionaryBuilder<K, V, S> {
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
-        for (key, value) in iter {
-            self.set(key, value);
-        }
+        self.map.extend(iter);
     }
 }
 
 impl<K: Ord + Clone, V: Clone> Extend<(K, V)> for ImmutableSortedDictionaryBuilder<K, V> {
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
-        for (key, value) in iter {
-            self.set(key, value);
-        }
+        self.map.extend(iter);
     }
 }
 

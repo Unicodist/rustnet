@@ -169,9 +169,9 @@ macro_rules! set_methods {
         pub fn intersect(&self, other: impl IntoIterator<Item = T>) -> Self {
             let mut set = self.set.new_from_self();
             for x in other {
-                // Keep `self`'s element, not `other`'s equal one.
-                if let Some(stored) = self.set.get(&x) {
-                    set.insert(stored.clone());
+                // Like .NET, the result holds `other`'s element.
+                if self.set.contains(&x) {
+                    set.insert(x);
                 }
             }
             Self { set }
@@ -287,8 +287,9 @@ macro_rules! set_builder_methods {
         pub fn intersect_with(&mut self, other: impl IntoIterator<Item = T>) {
             let mut kept = self.set.new_from_self();
             for x in other {
-                if let Some(stored) = self.set.get(&x) {
-                    kept.insert(stored.clone());
+                // Like .NET, the result holds `other`'s element.
+                if self.set.contains(&x) {
+                    kept.insert(x);
                 }
             }
             self.set = kept;
@@ -694,12 +695,14 @@ mod tests {
         let h = ImmutableHashSet::create_range([User(1, "old")]);
         assert_eq!(h.add(User(1, "new")).try_get_value(&probe).unwrap().1, "old");
         assert_eq!(h.union([User(1, "new")]).try_get_value(&probe).unwrap().1, "old");
-        assert_eq!(h.intersect([User(1, "new")]).try_get_value(&probe).unwrap().1, "old");
+        // Intersect keeps `other`'s element, as .NET does.
+        assert_eq!(h.intersect([User(1, "new")]).try_get_value(&probe).unwrap().1, "new");
         let mut hb = h.to_builder();
         assert!(!hb.add(User(1, "new")));
         hb.union_with([User(1, "newer")]);
-        hb.intersect_with([User(1, "newest")]);
         assert_eq!(hb.to_immutable().try_get_value(&probe).unwrap().1, "old");
+        hb.intersect_with([User(1, "newest")]);
+        assert_eq!(hb.to_immutable().try_get_value(&probe).unwrap().1, "newest");
 
         let s = ImmutableSortedSet::create_range([User(1, "old")]);
         assert_eq!(s.add(User(1, "new")).try_get_value(&probe).unwrap().1, "old");
