@@ -148,6 +148,8 @@ impl<T, C: IProducerConsumerCollection<T>> BlockingCollection<T, C> {
         match self.add_until(item, None) {
             Ok(()) => Ok(()),
             Err(AddError::Completed(_)) => Err(adding_completed()),
+            Err(AddError::Refused(_)) => Err(add_refused()),
+            // Only a deadline can time out.
             Err(AddError::Full(_)) => unreachable!("no deadline"),
         }
     }
@@ -163,10 +165,11 @@ impl<T, C: IProducerConsumerCollection<T>> BlockingCollection<T, C> {
     /// item back on timeout; fails with `InvalidOperationException` once
     /// adding is completed.
     pub fn try_add_timeout(&self, item: T, timeout: Duration) -> Result<std::result::Result<(), T>> {
-        match self.add_until(item, Some(Instant::now() + timeout)) {
+        match self.add_until(item, deadline_after(timeout)) {
             Ok(()) => Ok(Ok(())),
             Err(AddError::Full(item)) => Ok(Err(item)),
             Err(AddError::Completed(_)) => Err(adding_completed()),
+            Err(AddError::Refused(_)) => Err(add_refused()),
         }
     }
 
@@ -200,7 +203,7 @@ impl<T, C: IProducerConsumerCollection<T>> BlockingCollection<T, C> {
         // taker can claim.
         if let Err(item) = self.collection.try_add(item) {
             // The underlying collection refused it (a bounded custom one).
-            return Err(AddError::Full(item));
+            return Err(AddError::Refused(item));
         }
         state.available += 1;
         drop(state);
@@ -221,7 +224,7 @@ impl<T, C: IProducerConsumerCollection<T>> BlockingCollection<T, C> {
 
     /// `TryTake(out item, timeout)`: waits up to `timeout` for an item.
     pub fn try_take_timeout(&self, timeout: Duration) -> Option<T> {
-        self.take_until(Some(Instant::now() + timeout))
+        self.take_until(deadline_after(timeout))
     }
 
     fn take_until(&self, deadline: Option<Instant>) -> Option<T> {
@@ -273,8 +276,21 @@ impl<T, C: IProducerConsumerCollection<T>> BlockingCollection<T, C> {
 }
 
 enum AddError<T> {
+    /// Still full at the deadline.
     Full(T),
     Completed(T),
+    /// The underlying collection's `try_add` returned the item.
+    Refused(T),
+}
+
+/// `now + timeout`, or no deadline when that overflows `Instant` (so
+/// `Duration::MAX` waits forever, like .NET's `Timeout.Infinite`).
+fn deadline_after(timeout: Duration) -> Option<Instant> {
+    Instant::now().checked_add(timeout)
+}
+
+fn add_refused() -> Exception {
+    Exception::invalid_operation("The underlying collection didn't accept the item.")
 }
 
 /// Collections that can copy their items out (`ToArray`).
@@ -325,7 +341,53 @@ impl<T, C> fmt::Debug for BlockingCollection<T, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ConcurrentBag, ConcurrentStack};
+
+    /// A collection that holds at most one item and refuses the rest.
+    struct OneSlot(std::sync::Mutex<Option<i32>>);
+
+    impl IProducerConsumerCollection<i32> for OneSlot {
+        fn try_add(&self, item: i32) -> std::result::Result<(), i32> {
+            let mut slot = self.0.lock().unwrap();
+            if slot.is_some() {
+                return Err(item);
+            }
+            *slot = Some(item);
+            Ok(())
+        }
+        fn try_take(&self) -> Option<i32> {
+            self.0.lock().unwrap().take()
+        }
+        fn count(&self) -> usize {
+            usize::from(self.0.lock().unwrap().is_some())
+        }
+    }
+
+    #[test]
+    fn refused_adds_fail_like_dotnet() {
+        let c = BlockingCollection::from_collection(OneSlot(std::sync::Mutex::new(None)), None);
+        c.add(1).unwrap();
+        let e = c.add(2).unwrap_err();
+        assert!(e.is(&ExceptionKind::InvalidOperationException));
+        assert_eq!(e.message(), "The underlying collection didn't accept the item.");
+        assert!(c.try_add(3).is_err());
+        assert_eq!(c.count(), 1);
+        assert_eq!(c.take().unwrap(), 1);
+    }
+
+    #[test]
+    fn duration_max_waits_without_overflow() {
+        let c = BlockingCollection::bounded(1);
+        assert_eq!(c.try_add_timeout(1, Duration::MAX).unwrap(), Ok(()));
+        assert_eq!(c.try_take_timeout(Duration::MAX), Some(1));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                c.add(2).unwrap();
+            });
+            assert_eq!(c.try_take_timeout(Duration::MAX), Some(2));
+        });
+    }
+    use crate::{ConcurrentBag, ConcurrentStack, IProducerConsumerCollection};
     use rustnet_system::ExceptionKind;
 
     #[test]

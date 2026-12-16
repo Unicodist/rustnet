@@ -10,10 +10,14 @@ use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::hash::{BuildHasher, Hash};
 
+/// A key, its value, and the shard version at which the value was last
+/// written, so an optimistic `add_or_update` can tell whether *its* entry
+/// changed while the delegate ran outside the lock.
+type Item<K, V> = (K, V, u64);
+
 struct Shard<K, V> {
-    table: HashTable<(K, V)>,
-    /// Bumped on every change, so an optimistic update can tell whether the
-    /// shard changed while its delegate ran outside the lock.
+    table: HashTable<Item<K, V>>,
+    /// Bumped on every change; the source of the entries' stamps.
     version: u64,
 }
 
@@ -121,8 +125,8 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
     }
 
     #[inline]
-    fn rehash(&self) -> impl Fn(&(K, V)) -> u64 + '_ {
-        |(k, _)| self.hasher.hash_one(k)
+    fn rehash(&self) -> impl Fn(&Item<K, V>) -> u64 + '_ {
+        |(k, ..)| self.hasher.hash_one(k)
     }
 
     /// `Count`: a moment-in-time count (briefly locks every shard).
@@ -141,11 +145,11 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
         let (hash, shard) = self.locate(&key);
         let mut shard = shard.write();
         let Shard { table, version } = &mut *shard;
-        match table.entry(hash, |(k, _)| *k == key, self.rehash()) {
+        match table.entry(hash, |(k, ..)| *k == key, self.rehash()) {
             Entry::Occupied(_) => false,
             Entry::Vacant(e) => {
-                e.insert((key, value));
                 *version += 1;
+                e.insert((key, value, *version));
                 true
             }
         }
@@ -158,7 +162,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
         Q: ?Sized + Hash + Eq,
     {
         let (hash, shard) = self.locate(key);
-        shard.read().table.find(hash, |(k, _)| k.borrow() == key).is_some()
+        shard.read().table.find(hash, |(k, ..)| k.borrow() == key).is_some()
     }
 
     /// Runs `f` on the value for `key` under the shard's read lock, without
@@ -170,7 +174,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
     {
         let (hash, shard) = self.locate(key);
         let shard = shard.read();
-        shard.table.find(hash, |(k, _)| k.borrow() == key).map(|(_, v)| f(v))
+        shard.table.find(hash, |(k, ..)| k.borrow() == key).map(|(_, v, _)| f(v))
     }
 
     /// `TryGetValue(key, out value)`
@@ -200,10 +204,14 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
         let mut shard = shard.write();
         let Shard { table, version } = &mut *shard;
         *version += 1;
-        match table.entry(hash, |(k, _)| *k == key, self.rehash()) {
-            Entry::Occupied(mut e) => Some(std::mem::replace(&mut e.get_mut().1, value)),
+        match table.entry(hash, |(k, ..)| *k == key, self.rehash()) {
+            Entry::Occupied(e) => {
+                let (_, current, stamp) = e.into_mut();
+                *stamp = *version;
+                Some(std::mem::replace(current, value))
+            }
             Entry::Vacant(e) => {
-                e.insert((key, value));
+                e.insert((key, value, *version));
                 None
             }
         }
@@ -227,9 +235,10 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
         let (hash, shard) = self.locate(key);
         let mut shard = shard.write();
         let Shard { table, version } = &mut *shard;
-        let entry = table.find_entry(hash, |(k, _)| k.borrow() == key).ok()?;
+        let entry = table.find_entry(hash, |(k, ..)| k.borrow() == key).ok()?;
         *version += 1;
-        Some(entry.remove().0)
+        let ((k, v, _), _) = entry.remove();
+        Some((k, v))
     }
 
     /// `TryRemove(KeyValuePair)`: removes the key only if it maps to `value`.
@@ -242,7 +251,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
         let (hash, shard) = self.locate(key);
         let mut shard = shard.write();
         let Shard { table, version } = &mut *shard;
-        match table.find_entry(hash, |(k, _)| k.borrow() == key) {
+        match table.find_entry(hash, |(k, ..)| k.borrow() == key) {
             Ok(entry) if entry.get().1 == *value => {
                 entry.remove();
                 *version += 1;
@@ -263,10 +272,11 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
         let (hash, shard) = self.locate(key);
         let mut shard = shard.write();
         let Shard { table, version } = &mut *shard;
-        match table.find_mut(hash, |(k, _)| k.borrow() == key) {
-            Some((_, current)) if *current == *comparison_value => {
+        match table.find_mut(hash, |(k, ..)| k.borrow() == key) {
+            Some((_, current, stamp)) if *current == *comparison_value => {
                 *current = new_value;
                 *version += 1;
+                *stamp = *version;
                 true
             }
             _ => false,
@@ -281,11 +291,11 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
         let (hash, shard) = self.locate(&key);
         let mut shard = shard.write();
         let Shard { table, version } = &mut *shard;
-        match table.entry(hash, |(k, _)| *k == key, self.rehash()) {
+        match table.entry(hash, |(k, ..)| *k == key, self.rehash()) {
             Entry::Occupied(e) => e.get().1.clone(),
             Entry::Vacant(e) => {
                 *version += 1;
-                e.insert((key, value)).get().1.clone()
+                e.insert((key, value, *version)).get().1.clone()
             }
         }
     }
@@ -310,18 +320,24 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
     /// value now stored.
     ///
     /// `update` runs outside the lock (so it may use this dictionary) and is
-    /// retried if the shard changed meanwhile, so it may run more than once.
+    /// retried if another thread changed this key meanwhile, so it may run
+    /// more than once.
     pub fn add_or_update(&self, key: K, add_value: V, mut update: impl FnMut(&K, &V) -> V) -> V
     where
         V: Clone,
     {
-        let mut add_value = Some(add_value);
-        self.add_or_update_impl(key, |_| add_value.take().expect("add value is used once"), &mut update)
+        self.add_or_update_impl(
+            key,
+            Some(add_value),
+            |_| unreachable!("the add value is kept for retries"),
+            &mut update,
+        )
     }
 
     /// `AddOrUpdate(key, addValueFactory, updateValueFactory)`: like
     /// [`add_or_update`](Self::add_or_update) with a factory for the added
-    /// value. Either delegate may run more than once under contention.
+    /// value. The add factory runs at most once; `update` may run more than
+    /// once under contention.
     pub fn add_or_update_with(
         &self,
         key: K,
@@ -331,42 +347,57 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
     where
         V: Clone,
     {
-        self.add_or_update_impl(key, &mut add_value_factory, &mut update)
+        self.add_or_update_impl(key, None, &mut add_value_factory, &mut update)
     }
 
-    fn add_or_update_impl(&self, key: K, mut add: impl FnMut(&K) -> V, update: &mut dyn FnMut(&K, &V) -> V) -> V
+    /// The optimistic loop behind `AddOrUpdate`, as in .NET: read the
+    /// entry, run a delegate unlocked, then commit only if the entry is as it
+    /// was read (still absent, or unchanged since its stamp); otherwise
+    /// retry. Writes to other keys in the shard do not force a retry. A
+    /// value made for an add that lost the race is kept for the next add
+    /// attempt, so the add factory runs at most once.
+    fn add_or_update_impl(
+        &self,
+        key: K,
+        mut pending_add: Option<V>,
+        mut add: impl FnMut(&K) -> V,
+        update: &mut dyn FnMut(&K, &V) -> V,
+    ) -> V
     where
         V: Clone,
     {
         let (hash, shard) = self.locate(&key);
-        // Fast path for adding: no existing value means no delegate to run
-        // outside the lock... except the add factory, which may be costly,
-        // so it too runs unlocked.
         loop {
-            let (existing, seen) = {
-                let shard = shard.read();
-                (shard.table.find(hash, |(k, _)| *k == key).map(|(_, v)| v.clone()), shard.version)
-            };
-            let new_value = match &existing {
-                Some(old) => update(&key, old),
-                None => add(&key),
-            };
-            let mut shard = shard.write();
-            if shard.version != seen {
-                // Someone changed the shard while the delegate ran: retry
-                // against the current value.
-                continue;
-            }
-            let Shard { table, version } = &mut *shard;
-            *version += 1;
-            let stored = new_value.clone();
-            match table.entry(hash, |(k, _)| *k == key, self.rehash()) {
-                Entry::Occupied(mut e) => e.get_mut().1 = new_value,
-                Entry::Vacant(e) => {
-                    e.insert((key, new_value));
+            let existing = shard.read().table.find(hash, |(k, ..)| *k == key).map(|(_, v, stamp)| (v.clone(), *stamp));
+            match existing {
+                Some((old, seen)) => {
+                    let new_value = update(&key, &old);
+                    drop(old);
+                    let mut shard = shard.write();
+                    let Shard { table, version } = &mut *shard;
+                    if let Some((_, current, stamp)) = table.find_mut(hash, |(k, ..)| *k == key) {
+                        if *stamp == seen {
+                            *version += 1;
+                            *stamp = *version;
+                            *current = new_value.clone();
+                            return new_value;
+                        }
+                    }
+                }
+                None => {
+                    let new_value = pending_add.take().unwrap_or_else(|| add(&key));
+                    let mut shard = shard.write();
+                    let Shard { table, version } = &mut *shard;
+                    match table.entry(hash, |(k, ..)| *k == key, self.rehash()) {
+                        Entry::Vacant(e) => {
+                            *version += 1;
+                            e.insert((key, new_value.clone(), *version));
+                            return new_value;
+                        }
+                        Entry::Occupied(_) => pending_add = Some(new_value),
+                    }
                 }
             }
-            return stored;
         }
     }
 
@@ -378,7 +409,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
     /// `Clear()`: removes everything atomically.
     pub fn clear(&self) {
         let mut guards: Vec<_> = self.shards.iter().map(|s| s.write()).collect();
-        let removed: Vec<HashTable<(K, V)>> = guards
+        let removed: Vec<HashTable<Item<K, V>>> = guards
             .iter_mut()
             .map(|g| {
                 g.version += 1;
@@ -395,7 +426,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
     where
         K: Clone,
     {
-        self.read_all().iter().flat_map(|s| s.table.iter().map(|(k, _)| k.clone())).collect()
+        self.read_all().iter().flat_map(|s| s.table.iter().map(|(k, ..)| k.clone())).collect()
     }
 
     /// `Values`: a moment-in-time copy of the values.
@@ -403,7 +434,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
     where
         V: Clone,
     {
-        self.read_all().iter().flat_map(|s| s.table.iter().map(|(_, v)| v.clone())).collect()
+        self.read_all().iter().flat_map(|s| s.table.iter().map(|(_, v, _)| v.clone())).collect()
     }
 
     /// `ToArray()`: a moment-in-time copy of the pairs.
@@ -412,7 +443,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentDictionary<K, V, S> {
         K: Clone,
         V: Clone,
     {
-        self.read_all().iter().flat_map(|s| s.table.iter().cloned()).collect()
+        self.read_all().iter().flat_map(|s| s.table.iter().map(|(k, v, _)| (k.clone(), v.clone()))).collect()
     }
 
     /// `GetEnumerator()`: enumerates clones of the pairs, one shard at a
@@ -445,7 +476,8 @@ impl<K: Clone, V: Clone, S> Iterator for Iter<'_, K, V, S> {
             }
             let shard = self.dictionary.shards.get(self.shard)?;
             self.shard += 1;
-            self.buffer = shard.read().table.iter().cloned().collect::<Vec<_>>().into_iter();
+            self.buffer =
+                shard.read().table.iter().map(|(k, v, _)| (k.clone(), v.clone())).collect::<Vec<_>>().into_iter();
         }
     }
 }
@@ -460,11 +492,23 @@ impl<'a, K: Hash + Eq + Clone, V: Clone, S: BuildHasher> IntoIterator for &'a Co
 
 impl<K, V, S> IntoIterator for ConcurrentDictionary<K, V, S> {
     type Item = (K, V);
-    type IntoIter = std::iter::Flatten<std::vec::IntoIter<HashTable<(K, V)>>>;
-    fn into_iter(self) -> Self::IntoIter {
+    type IntoIter = IntoIter<K, V>;
+    fn into_iter(self) -> IntoIter<K, V> {
         let tables: Vec<_> =
             self.shards.into_vec().into_iter().map(|s| CachePadded::into_inner(s).into_inner().table).collect();
-        tables.into_iter().flatten()
+        IntoIter { inner: tables.into_iter().flatten() }
+    }
+}
+
+/// Owning iterator over a [`ConcurrentDictionary`]'s pairs.
+pub struct IntoIter<K, V> {
+    inner: std::iter::Flatten<std::vec::IntoIter<HashTable<Item<K, V>>>>,
+}
+
+impl<K, V> Iterator for IntoIter<K, V> {
+    type Item = (K, V);
+    fn next(&mut self) -> Option<(K, V)> {
+        self.inner.next().map(|(k, v, _)| (k, v))
     }
 }
 
@@ -501,6 +545,62 @@ mod tests {
     use super::*;
     use rustnet_system::ExceptionKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn add_or_update_ignores_writes_to_other_keys() {
+        // One shard, so every write bumps the shard version; only changes
+        // to the key itself may force the delegates to run again.
+        let d = ConcurrentDictionary::with_concurrency_level_and_hasher(1, 0, RandomState::new());
+        let mut add_calls = 0;
+        let mut update_calls = 0;
+        let v = d.add_or_update_with(
+            "k",
+            |_| {
+                add_calls += 1;
+                d.set("other", 1); // a write to the shard mid-delegate
+                1
+            },
+            |_, _| unreachable!(),
+        );
+        assert_eq!((v, add_calls), (1, 1));
+        let v = d.add_or_update("k", 0, |_, old| {
+            update_calls += 1;
+            d.set("other", 2);
+            old + 1
+        });
+        assert_eq!((v, update_calls), (2, 1));
+        // A change to the key itself does force a retry.
+        let mut first = true;
+        let v = d.add_or_update("k", 0, |_, old| {
+            if std::mem::take(&mut first) {
+                d.set("k", 10);
+            }
+            old + 1
+        });
+        assert_eq!(v, 11);
+    }
+
+    #[test]
+    fn add_or_update_races_with_adds_and_removes() {
+        // Value-form adds that lose the race keep their value for the next
+        // attempt instead of running out of it.
+        let d = ConcurrentDictionary::with_concurrency_level(1, 0);
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let d = &d;
+                s.spawn(move || {
+                    for i in 0..2_000 {
+                        if (t + i) % 3 == 0 {
+                            d.try_remove(&(i % 4));
+                        } else {
+                            d.add_or_update(i % 4, String::from("a"), |_, old| format!("{}", old.len()));
+                        }
+                    }
+                });
+            }
+        });
+        assert!(d.count() <= 4);
+    }
 
     #[test]
     fn single_threaded_api() {

@@ -52,8 +52,8 @@ pub use bag::ConcurrentBag;
 #[cfg(not(loom))]
 pub use blocking::{BlockingCollection, ConsumingIter, ToArray};
 #[cfg(not(loom))]
-pub use dictionary::{ConcurrentDictionary, Iter as DictionaryIter};
-pub use queue::ConcurrentQueue;
+pub use dictionary::{ConcurrentDictionary, IntoIter as DictionaryIntoIter, Iter as DictionaryIter};
+pub use queue::{ConcurrentQueue, IntoIter as QueueIntoIter};
 pub use stack::ConcurrentStack;
 
 /// `IProducerConsumerCollection<T>`: a thread-safe collection that
