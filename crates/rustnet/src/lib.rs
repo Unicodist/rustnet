@@ -62,7 +62,7 @@ pub mod microsoft {
 pub mod prelude {
     #[cfg(feature = "dependency-injection")]
     pub use crate::microsoft::extensions::dependency_injection::{
-        IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
+        FromServiceProvider, IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
         ServiceCollectionContainerBuilderExtensions, ServiceDescriptor, ServiceLifetime, ServiceProvider,
         ServiceProviderExt, ServiceProviderOptions, ServiceScope,
     };
