@@ -85,7 +85,6 @@ impl<T: Hash + Eq + Clone, S: BuildHasher + Clone> HashSetOf<T, S> {
     }
 }
 
-
 /// The element iterator of an [`ImmutableHashSet`].
 pub type HashSetIter<'a, T> = imbl::hashmap::Keys<'a, T, (), DefaultSharedPtr>;
 /// The consuming iterator of an [`ImmutableHashSet`].
@@ -538,9 +537,14 @@ impl<T: Hash + Eq + Clone, S: BuildHasher + Clone + Default> FromIterator<T> for
 impl<T: Ord + Clone> FromIterator<T> for ImmutableSortedSet<T> {
     /// Keeps the first of several equal elements, like .NET's `CreateRange`.
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        let mut builder = ImmutableSortedSetBuilder { set: OrdSet::new() };
-        builder.union_with(iter);
-        builder.to_immutable()
+        // A stable sort plus `dedup` keeps the first of equal elements, and
+        // collecting sorted, distinct input lets imbl build the tree in O(n).
+        let mut items: Vec<T> = iter.into_iter().collect();
+        if !items.is_sorted() {
+            items.sort();
+        }
+        items.dedup();
+        Self { set: items.into_iter().collect() }
     }
 }
 
