@@ -44,7 +44,7 @@ its own crate, and an app depends only on what it uses:
 |---|---|
 | `System.Runtime` (BCL) | `rustnet-system`, `rustnet-collections`, `rustnet-linq` |
 | `System.Threading`, `System.Threading.Tasks` | `rustnet-threading` |
-| `System.Threading.Channels` | `rustnet-threading-channels` |
+| `System.Threading.Channels` | `rustnet-threading` (`channels` module, no extra dependencies) |
 | `System.Linq.AsyncEnumerable` | `rustnet-linq-async` |
 | `Microsoft.Extensions.DependencyInjection.Abstractions` | `rustnet-extensions-dependency-injection-abstractions` |
 | `Microsoft.Extensions.DependencyInjection` | `rustnet-extensions-dependency-injection` |
@@ -108,8 +108,8 @@ Rules every package follows:
 | 1 | LINQ to Objects | `System.Linq`: filtering, projection, element, quantifier, aggregate, set, partitioning, ordering, grouping, join and conversion operators | ✅ done |
 | 2 | Dependency injection | `Microsoft.Extensions.DependencyInjection(.Abstractions)`: `ServiceCollection`, `ServiceDescriptor`, singleton/scoped/transient, `IServiceProvider`, `IServiceScopeFactory`, factories, open generics where Rust allows, keyed services, scope validation, disposal, `#[derive(Injectable)]` | ✅ done |
 | 3 | Async | `Task`/`Task<T>`, `ValueTask`, `TaskCompletionSource`, `Task.Run`/`Delay`/`WhenAll`/`WhenAny`/`WaitAsync`/`ContinueWith`, `CancellationToken`/`CancellationTokenSource` (linked, `CancelAfter`), `SemaphoreSlim`, `Timer`, `PeriodicTimer`, `IAsyncDisposable` | ✅ done |
-| 3 | Channels | `System.Threading.Channels`: bounded and unbounded channels, `BoundedChannelFullMode`, `ChannelReader`/`ChannelWriter`, `ReadAllAsync` | next |
-| 3 | Async LINQ | `IAsyncEnumerable<T>` over `Stream`, `System.Linq.AsyncEnumerable` operators | planned |
+| 3 | Channels | `System.Threading.Channels`: bounded and unbounded channels, `BoundedChannelFullMode`, `ChannelReader`/`ChannelWriter`, `ReadAllAsync`, `Completion` | ✅ done |
+| 3 | Async LINQ | `IAsyncEnumerable<T>` over `Stream`, `System.Linq.AsyncEnumerable` operators | next |
 | 4 | Configuration and options | `Microsoft.Extensions.Configuration` (JSON, environment variables, command line, in-memory; binding to structs) and `IOptions<T>`/`IOptionsSnapshot<T>`/`IOptionsMonitor<T>`, registered via `add_options`/`configure` | options ✅ (`rustnet-extensions-options`, `-primitives`); configuration in progress |
 | 5 | Logging | `Microsoft.Extensions.Logging`: `ILogger<T>`, `ILoggerFactory`, log levels, scopes, structured message templates, console provider, category filters, registered via `add_logging` | planned |
 | 6 | Generic Host | `Microsoft.Extensions.Hosting`: `Host.CreateApplicationBuilder`, `IHostedService`/`BackgroundService`, graceful shutdown, environments | planned |

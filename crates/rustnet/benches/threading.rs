@@ -182,9 +182,107 @@ fn cancellation(c: &mut Criterion) {
     g.finish();
 }
 
+fn channels(c: &mut Criterion) {
+    use rustnet::system::threading::channels::Channel;
+    const N: usize = 10_000;
+    let rt = runtime();
+    // Producer and consumer both run on pool workers.
+    let mut g = c.benchmark_group("channel_spsc_10k");
+    g.bench_function("rustnet::Channel bounded(64)", |b| {
+        b.iter(|| {
+            rt.block_on(async {
+                tokio::spawn(async {
+                    let (reader, writer) = Channel::create_bounded(64).unwrap().into_parts();
+                    let producer = tokio::spawn(async move {
+                        for i in 0..N {
+                            writer.write_async(i).await.unwrap();
+                        }
+                    });
+                    let mut sum = 0;
+                    while let Ok(i) = reader.read_async().await {
+                        sum += i;
+                    }
+                    producer.await.unwrap();
+                    black_box(sum)
+                })
+                .await
+                .unwrap()
+            })
+        })
+    });
+    g.bench_function("tokio::sync::mpsc::channel(64)", |b| {
+        b.iter(|| {
+            rt.block_on(async {
+                tokio::spawn(async {
+                    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+                    let producer = tokio::spawn(async move {
+                        for i in 0..N {
+                            tx.send(i).await.unwrap();
+                        }
+                    });
+                    let mut sum = 0;
+                    while let Some(i) = rx.recv().await {
+                        sum += i;
+                    }
+                    producer.await.unwrap();
+                    black_box(sum)
+                })
+                .await
+                .unwrap()
+            })
+        })
+    });
+    g.bench_function("rustnet::Channel unbounded", |b| {
+        b.iter(|| {
+            rt.block_on(async {
+                tokio::spawn(async {
+                    let (reader, writer) = Channel::create_unbounded().into_parts();
+                    let producer = tokio::spawn(async move {
+                        for i in 0..N {
+                            writer.try_write(i).unwrap();
+                        }
+                    });
+                    let mut sum = 0;
+                    while let Ok(i) = reader.read_async().await {
+                        sum += i;
+                    }
+                    producer.await.unwrap();
+                    black_box(sum)
+                })
+                .await
+                .unwrap()
+            })
+        })
+    });
+    g.bench_function("tokio::sync::mpsc::unbounded_channel", |b| {
+        b.iter(|| {
+            rt.block_on(async {
+                tokio::spawn(async {
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                    let producer = tokio::spawn(async move {
+                        for i in 0..N {
+                            tx.send(i).unwrap();
+                        }
+                    });
+                    let mut sum = 0;
+                    while let Some(i) = rx.recv().await {
+                        sum += i;
+                    }
+                    producer.await.unwrap();
+                    black_box(sum)
+                })
+                .await
+                .unwrap()
+            })
+        })
+    });
+    g.finish();
+}
+
 criterion_group!(
     benches,
     spawn_and_await,
+    channels,
     join_many,
     completion_source,
     semaphore_uncontended,
