@@ -4,7 +4,7 @@
 //! type names match .NET, and methods use the .NET names in `snake_case`.
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
-//! umbrella crate re-exports them behind Cargo features (`collections`,
+//! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
 //! `linq`, `dependency-injection` and `options` are on by default; `threading` adds
 //! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
@@ -32,9 +32,10 @@ pub mod system {
     }
 
     /// `System.Collections`
-    #[cfg(feature = "collections")]
+    #[cfg(any(feature = "collections", feature = "immutable"))]
     pub mod collections {
         /// `System.Collections.Generic`
+        #[cfg(feature = "collections")]
         pub mod generic {
             pub use rustnet_collections::{
                 DefaultComparer, Dictionary, HashSet, IComparer, LinkedList, LinkedListNode, List, PriorityQueue,
@@ -43,11 +44,19 @@ pub mod system {
         }
 
         /// `System.Collections.ObjectModel`
+        #[cfg(feature = "collections")]
         pub mod object_model {
             pub use rustnet_collections::{ObservableCollection, ReadOnlyCollection, ReadOnlyDictionary};
         }
 
+        /// `System.Collections.Immutable`
+        #[cfg(feature = "immutable")]
+        pub mod immutable {
+            pub use rustnet_collections_immutable::*;
+        }
+
         /// `System.Collections.Specialized`
+        #[cfg(feature = "collections")]
         pub mod specialized {
             pub use rustnet_collections::{
                 EventToken, INotifyCollectionChanged, NotifyCollectionChangedAction, NotifyCollectionChangedEventArgs,
