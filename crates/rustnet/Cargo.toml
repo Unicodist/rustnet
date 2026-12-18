@@ -8,13 +8,15 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["collections", "immutable", "linq", "dependency-injection", "options"]
+default = ["collections", "immutable", "linq", "io", "dependency-injection", "options"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
 ## `System.Collections.Immutable` (persistent collections)
 immutable = ["dep:rustnet-collections-immutable"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
+## `System.IO`
+io = ["dep:rustnet-io"]
 ## `Microsoft.Extensions.DependencyInjection` (container + abstractions + `#[derive(Injectable)]`)
 dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
 ## `System.Threading` and `System.Threading.Tasks`: `Task`, `CancellationToken`,
@@ -32,6 +34,7 @@ rustnet-system.workspace = true
 rustnet-collections = { workspace = true, optional = true }
 rustnet-collections-immutable = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
+rustnet-io = { workspace = true, optional = true }
 rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
 rustnet-extensions-primitives = { workspace = true, optional = true }
@@ -56,6 +59,11 @@ required-features = ["collections"]
 name = "collections_immutable"
 harness = false
 required-features = ["immutable"]
+
+[[bench]]
+name = "io"
+harness = false
+required-features = ["io"]
 
 [[example]]
 name = "hello_world"
