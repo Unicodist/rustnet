@@ -14,6 +14,8 @@ members = [
     "crates/extensions/configuration-abstractions",
     "crates/extensions/configuration",
     "crates/extensions/configuration-binder",
+    "crates/extensions/configuration-file-extensions",
+    "crates/extensions/configuration-json",
     "crates/rustnet",
 ]
 
@@ -48,3 +50,4 @@ rustnet-extensions-configuration-environment-variables = { path = "crates/extens
 rustnet-extensions-configuration-command-line = { path = "crates/extensions/configuration-command-line", version = "0.1.0" }
 rustnet-extensions-options-configuration-extensions = { path = "crates/extensions/options-configuration-extensions", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
+rustnet-extensions-configuration-file-extensions = { path = "crates/extensions/configuration-file-extensions", version = "0.1.0" }
