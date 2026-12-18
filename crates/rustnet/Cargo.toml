@@ -84,6 +84,21 @@ logging-configuration = [
     "rustnet-extensions-logging/serde",
     "rustnet-extensions-logging-console?/configuration",
 ]
+## `Microsoft.Extensions.Hosting`: the generic host (`Host.CreateApplicationBuilder`),
+## `IHostedService`, `BackgroundService`, graceful shutdown on Ctrl+C/SIGTERM, with the
+## default configuration sources and console/debug logging, like .NET.
+hosting = [
+    "threading",
+    "options-configuration",
+    "configuration-json",
+    "configuration-environment-variables",
+    "configuration-command-line",
+    "logging-configuration",
+    "logging-console",
+    "logging-debug",
+    "dep:rustnet-extensions-hosting",
+    "dep:rustnet-extensions-hosting-abstractions",
+]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -111,6 +126,8 @@ rustnet-extensions-logging-console = { workspace = true, optional = true }
 rustnet-extensions-logging-debug = { workspace = true, optional = true }
 rustnet-extensions-logging-log = { workspace = true, optional = true }
 rustnet-extensions-logging-configuration = { workspace = true, optional = true }
+rustnet-extensions-hosting = { workspace = true, optional = true }
+rustnet-extensions-hosting-abstractions = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -211,3 +228,7 @@ required-features = ["logging-console"]
 name = "logging"
 harness = false
 required-features = ["logging"]
+
+[[example]]
+name = "worker_service"
+required-features = ["hosting"]

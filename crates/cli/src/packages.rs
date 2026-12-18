@@ -43,6 +43,8 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.Extensions.Logging.Configuration", "logging-configuration"),
     ("Microsoft.Extensions.Logging.Console", "logging-console"),
     ("Microsoft.Extensions.Logging.Debug", "logging-debug"),
+    ("Microsoft.Extensions.Hosting", "hosting"),
+    ("Microsoft.Extensions.Hosting.Abstractions", "hosting"),
 ];
 
 /// The `rustnet` crate's default features (kept in sync with
@@ -80,6 +82,19 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("logging-debug", &["logging"]),
     ("logging-log", &["logging"]),
     ("logging-configuration", &["logging", "configuration"]),
+    (
+        "hosting",
+        &[
+            "threading",
+            "options-configuration",
+            "configuration-json",
+            "configuration-environment-variables",
+            "configuration-command-line",
+            "logging-configuration",
+            "logging-console",
+            "logging-debug",
+        ],
+    ),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).

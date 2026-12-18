@@ -135,4 +135,12 @@ fn projects_build_run_test_and_publish() {
     assert!(manifest.contains("features = [\"threading\"]"), "{manifest}");
     cli(&["remove", "package", "System.Threading.Tasks", "--project", "App"]);
     cli(&["remove", "reference", "Lib", "--project", "App"]);
+
+    // The worker template builds against the generic host and turns on the
+    // `hosting` feature, like `Microsoft.Extensions.Hosting` in a .NET worker.
+    cli(&["new", "worker", "-n", "Worker", "--rustnet-path", root, "--no-restore"]);
+    let manifest = std::fs::read_to_string(dir.path().join("Worker/Cargo.toml")).unwrap();
+    assert!(manifest.contains("features = [\"hosting\"]"), "{manifest}");
+    assert!(dir.path().join("Worker/appsettings.json").is_file());
+    cli(&["build", "Worker", "-v", "q"]);
 }
