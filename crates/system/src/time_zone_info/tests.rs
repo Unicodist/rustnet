@@ -357,3 +357,46 @@ fn iana_history_rules() {
         assert_eq!(copy.get_utc_offset(t), ny.get_utc_offset(t), "{t}");
     }
 }
+
+#[test]
+fn corrupt_tzif_is_rejected_without_allocating() {
+    // v1 header claiming 0xFFFFFFFF transitions in a tiny file.
+    let mut data = b"TZif\0".to_vec();
+    data.extend_from_slice(&[0; 15]);
+    for count in [0u32, 0, 0, u32::MAX, 1, 4] {
+        data.extend_from_slice(&count.to_be_bytes());
+    }
+    data.extend_from_slice(&[0; 16]);
+    assert!(tzif::parse(&data).is_none());
+    assert!(from_tzif("Bad/Zone", &data).is_none());
+}
+
+#[test]
+fn local_zone_is_never_the_utc_instance() {
+    let local = TimeZoneInfo::local();
+    assert!(!Arc::ptr_eq(&local.0, &TimeZoneInfo::utc().0));
+    // Local values convert from the local zone whatever it is.
+    let now = DateTime::now();
+    assert_eq!(TimeZoneInfo::convert_time_to_utc(now).unwrap(), now.to_universal_time());
+    let paris = custom_cet();
+    assert!(TimeZoneInfo::convert_time(now, &paris).is_ok());
+}
+
+/// Runs only when the local zone is America/New_York (e.g. `TZ=America/New_York`).
+#[test]
+fn local_repeated_hour_keeps_daylight_flag() {
+    let local = TimeZoneInfo::local();
+    if local.id() != "America/New_York" {
+        return;
+    }
+    // 05:30Z is 01:30 EDT (first pass), 06:30Z is 01:30 EST (second pass).
+    let first = utc(2026, 11, 1, 5, 30).to_local_time();
+    let second = utc(2026, 11, 1, 6, 30).to_local_time();
+    assert_eq!(first.ticks(), second.ticks());
+    assert!(first.is_daylight_saving_time());
+    assert!(!second.is_daylight_saving_time());
+    assert_eq!(local.get_utc_offset(first), hours(-4));
+    assert_eq!(local.get_utc_offset(second), hours(-5));
+    assert_eq!(first.to_universal_time(), utc(2026, 11, 1, 5, 30));
+    assert_eq!(second.to_universal_time(), utc(2026, 11, 1, 6, 30));
+}

@@ -110,7 +110,17 @@ fn push_offset(out: &mut String, offset: i64) {
 
 /// Formats `date_time` (a clock time) with `format`. `offset` is `None` for
 /// a `DateTime` and the offset in ticks for a `DateTimeOffset`.
+/// On error `out` is left as it was, like .NET's `TryFormat` writing nothing.
 pub(crate) fn format(out: &mut String, date_time: DateTime, format: &str, offset: Option<i64>) -> Result<()> {
+    let len = out.len();
+    let result = format_unchecked(out, date_time, format, offset);
+    if result.is_err() {
+        out.truncate(len);
+    }
+    result
+}
+
+fn format_unchecked(out: &mut String, date_time: DateTime, format: &str, offset: Option<i64>) -> Result<()> {
     let mut chars = format.chars();
     let single = match (chars.next(), chars.next()) {
         (None, _) => {
@@ -453,6 +463,10 @@ mod tests {
         assert!(fmt(d, "'unterminated", None).is_err());
         assert!(fmt(d, "\"x\\", None).is_err());
         assert!(fmt(d, "%%", None).is_err());
+        // A failed format leaves the buffer untouched.
+        let mut buf = String::from("ts=");
+        assert!(format(&mut buf, d, "yyyy-MM-dd 'oops", None).is_err());
+        assert_eq!(buf, "ts=");
     }
 
     #[test]

@@ -383,7 +383,11 @@ struct Inner {
     adjustment_rules: Vec<AdjustmentRule>,
 }
 
-static UTC: LazyLock<TimeZoneInfo> = LazyLock::new(|| {
+static UTC: LazyLock<TimeZoneInfo> = LazyLock::new(new_utc);
+
+/// A UTC zone instance. `Local` gets its own instance when the machine is on
+/// UTC, so `Local` values are not mistaken for `Utc` ones (as in .NET).
+fn new_utc() -> TimeZoneInfo {
     TimeZoneInfo::from_parts(
         "UTC".into(),
         "(UTC) Coordinated Universal Time".into(),
@@ -393,7 +397,7 @@ static UTC: LazyLock<TimeZoneInfo> = LazyLock::new(|| {
         Vec::new(),
         true,
     )
-});
+}
 static LOCAL: RwLock<Option<TimeZoneInfo>> = RwLock::new(None);
 static SYSTEM_ZONES: LazyLock<Mutex<HashMap<String, TimeZoneInfo>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -590,7 +594,10 @@ impl TimeZoneInfo {
             return local.clone();
         }
         // Load outside the lock; a racing loader's zone wins harmlessly.
-        let loaded = platform::load_local();
+        let mut loaded = platform::load_local();
+        if Arc::ptr_eq(&loaded.0, &UTC.0) {
+            loaded = new_utc();
+        }
         LOCAL.write().unwrap_or_else(|e| e.into_inner()).get_or_insert(loaded).clone()
     }
 
@@ -816,6 +823,13 @@ impl TimeZoneInfo {
             }
             DateTimeKind::Unspecified => dt,
         };
+        // A Local value in the repeated hour remembers which pass it was made in.
+        if dt.kind() == DateTimeKind::Local
+            && self.corresponding_kind() == DateTimeKind::Local
+            && self.0.rules.is_ambiguous(local.ticks())
+        {
+            return dt.is_ambiguous_daylight_saving_time();
+        }
         self.0.rules.is_daylight_local(local.ticks())
     }
 

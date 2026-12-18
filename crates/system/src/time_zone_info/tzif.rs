@@ -87,6 +87,10 @@ pub(crate) fn parse(data: &[u8]) -> Option<TzifZone> {
         h = header(&mut r)?;
         time_size = 8;
     }
+    // Check the counts against the data before allocating anything.
+    if block_len(&h, time_size)? > data.len() - r.pos {
+        return None;
+    }
     let mut times = Vec::with_capacity(h.timecnt);
     for chunk in r.take(h.timecnt * time_size)?.chunks_exact(time_size) {
         times.push(if time_size == 8 {
