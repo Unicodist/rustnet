@@ -10,6 +10,8 @@ members = [
     "crates/extensions/dependency-injection",
     "crates/extensions/dependency-injection-macros",
     "crates/threading",
+    "crates/extensions/primitives",
+    "crates/extensions/options",
     "crates/rustnet",
 ]
 
@@ -38,3 +40,5 @@ rustnet-extensions-dependency-injection-abstractions = { path = "crates/extensio
 rustnet-extensions-dependency-injection = { path = "crates/extensions/dependency-injection", version = "0.1.0" }
 rustnet-extensions-dependency-injection-macros = { path = "crates/extensions/dependency-injection-macros", version = "0.1.0" }
 rustnet-threading = { path = "crates/threading", version = "0.1.0" }
+rustnet-extensions-primitives = { path = "crates/extensions/primitives", version = "0.1.0" }
+rustnet-extensions-options = { path = "crates/extensions/options", version = "0.1.0" }

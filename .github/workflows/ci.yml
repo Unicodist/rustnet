@@ -48,6 +48,8 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features concurrent -- -D warnings
           cargo clippy -p rustnet --no-default-features --features threading -- -D warnings
           cargo clippy -p rustnet --no-default-features --features dependency-injection -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features primitives -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features options -- -D warnings
           cargo clippy -p rustnet-extensions-dependency-injection-abstractions --no-default-features -- -D warnings
           cargo test -p rustnet --no-default-features --doc
           RUSTDOCFLAGS="-D warnings" cargo doc -p rustnet --no-default-features --no-deps
