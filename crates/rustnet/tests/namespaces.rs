@@ -106,3 +106,16 @@ fn dates_times_and_exact_parsing() -> rustnet::system::Result<()> {
     assert_eq!(offset.deconstruct(), (date, time, TimeSpan::from_hours(-8.0)?));
     Ok(())
 }
+
+#[test]
+fn random_lazy_and_version() -> rustnet::system::Result<()> {
+    use rustnet::system::{Lazy, Random, Version};
+    assert_eq!(Random::with_seed(42).next_max(100)?, 66);
+    let roll = Random::shared().next_min_max(1, 7)?;
+    assert!((1..7).contains(&roll));
+    let big: u64 = Random::shared().next_integer_max(u64::MAX)?;
+    assert!(big < u64::MAX);
+    let lazy = Lazy::new(|| Version::parse("1.2.3"));
+    assert!(lazy.value().as_ref().is_ok_and(|v| *v > Version::new(1, 2).unwrap()));
+    Ok(())
+}
