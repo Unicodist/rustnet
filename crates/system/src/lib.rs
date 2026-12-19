@@ -10,6 +10,7 @@
 //! | `System.TimeSpan`            | [`TimeSpan`]                              |
 //! | `System.DateTime`            | [`DateTime`], [`DateTimeKind`], [`DayOfWeek`] |
 //! | `System.Text.StringBuilder`  | [`StringBuilder`]                         |
+//! | `System.Text.Encoding`       | [`Encoding`], [`Decoder`]                 |
 //! | `System.String` statics      | [`string`] module                         |
 //! | `System.String` methods      | [`StringExtensions`]                      |
 //! | `System.IDisposable`, `using`| [`IDisposable`], [`Using`], [`using()`]   |
@@ -27,6 +28,7 @@ mod date_format;
 mod date_time;
 mod date_time_offset;
 mod disposable;
+mod encoding;
 mod exception;
 pub mod globalization;
 mod guid;
@@ -40,6 +42,7 @@ pub use convert::{Base64FormattingOptions, Convert, ConvertToBase, IConvertible,
 pub use date_time::{DateTime, DateTimeKind, DayOfWeek};
 pub use date_time_offset::DateTimeOffset;
 pub use disposable::{DisposeAsyncFuture, DisposedFlag, IAsyncDisposable, IDisposable, Using, using, using_async};
+pub use encoding::{Decoder, Encoding};
 pub use exception::{Exception, ExceptionKind};
 pub use guid::Guid;
 pub use math::{Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding};
