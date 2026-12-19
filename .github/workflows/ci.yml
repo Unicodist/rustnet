@@ -104,6 +104,8 @@ jobs:
         run: cargo miri test -p rustnet-collections --lib -- linked_list priority_queue object_model
       - name: Miri over the lock-free parts of the concurrent collections
         run: cargo miri test -p rustnet-collections-concurrent --lib -- queue bag stack
+      - name: Miri over the async iterator hand-off
+        run: cargo miri test -p rustnet-linq-async --lib --no-default-features
 
   loom:
     runs-on: ubuntu-latest

@@ -1,0 +1,24 @@
+[package]
+name = "rustnet-linq-async"
+description = "System.Linq.AsyncEnumerable: IAsyncEnumerable query operators over any Stream, plus async iterators with yield_return."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["threading"]
+## `with_cancellation(token)` using rustnet-threading's `CancellationToken`.
+threading = ["dep:rustnet-threading"]
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-collections.workspace = true
+rustnet-linq.workspace = true
+rustnet-threading = { workspace = true, optional = true }
+futures-core.workspace = true
+pin-project-lite.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros", "sync"] }

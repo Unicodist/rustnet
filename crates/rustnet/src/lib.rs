@@ -5,7 +5,7 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
-//! `concurrent`, `linq`, `io`, `dependency-injection`, `options`, `configuration` with its JSON,
+//! `concurrent`, `linq`, `linq-async`, `io`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, and `logging-console`, `logging-debug` and `logging-log` add log providers), so an
@@ -112,6 +112,19 @@ pub mod system {
         pub use rustnet_linq::{
             DefaultIfEmpty, Enumerable, Grouping, IEnumerable, Lookup, OrderedEnumerable, RangeIterator,
         };
+        #[cfg(feature = "linq-async")]
+        pub use rustnet_linq_async::{
+            AsyncEnumerable, IAsyncEnumerable, OrderedAsyncEnumerable, ToAsyncEnumerable, Yielder, async_enumerable,
+            try_async_enumerable,
+        };
+
+        /// The stream types returned by the `IAsyncEnumerable` operators, plus
+        /// `Stream` itself for implementing async sequences by hand.
+        #[cfg(feature = "linq-async")]
+        pub mod async_streams {
+            pub use rustnet_linq_async::adapters::*;
+            pub use rustnet_linq_async::{AsyncIterator, NextAsync, Stream, TryAsyncIterator, YieldReturn};
+        }
     }
 }
 
