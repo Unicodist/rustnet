@@ -7,6 +7,7 @@ use std::process::Command;
 use clap::{Args, ValueEnum};
 
 use crate::error::{CliError, CliResult};
+use crate::toolchain::Toolchain;
 
 /// `-c|--configuration`: `Debug` and `Release` map to cargo's `dev` and
 /// `release` profiles; any other name is a custom `[profile.<name>]`.
@@ -139,16 +140,22 @@ impl BuildOptions {
         self.runtime.as_deref().map(target_triple)
     }
 
+    /// The target triple to build for, readied with the toolchain (see
+    /// [`Toolchain::prepare_target`]).
+    pub fn resolve_target(&self, toolchain: &Toolchain) -> CliResult<Option<String>> {
+        self.target().map(|t| toolchain.prepare_target(t)).transpose()
+    }
+
     /// Adds the flags for these options to a cargo command, building with
-    /// `configuration`.
-    pub fn apply(&self, command: &mut Command, configuration: &Configuration) {
+    /// `configuration` for `target` (from [`resolve_target`](Self::resolve_target)).
+    pub fn apply(&self, command: &mut Command, configuration: &Configuration, target: Option<&str>) {
         command.args(configuration.cargo_args());
-        self.apply_without_profile(command);
+        self.apply_without_profile(command, target);
     }
 
     /// Adds every flag but the profile (for commands without profiles, like `cargo fetch`).
-    pub fn apply_without_profile(&self, command: &mut Command) {
-        if let Some(target) = self.target() {
+    pub fn apply_without_profile(&self, command: &mut Command, target: Option<&str>) {
+        if let Some(target) = target {
             command.args(["--target", target]);
         }
         if let Some(flag) = self.verbosity.and_then(Verbosity::cargo_arg) {
@@ -218,13 +225,13 @@ mod tests {
             no_restore: true,
         };
         let mut command = Command::new("cargo");
-        options.apply(&mut command, &options.configuration_or(Configuration::Debug));
+        options.apply(&mut command, &options.configuration_or(Configuration::Debug), options.target());
         assert_eq!(args(&command), ["--release", "--target", "x86_64-unknown-linux-musl", "--verbose", "--offline"]);
 
         let quiet =
             BuildOptions { configuration: None, runtime: None, verbosity: Some(Verbosity::Quiet), no_restore: false };
         let mut command = Command::new("cargo");
-        quiet.apply(&mut command, &quiet.configuration_or(Configuration::Debug));
+        quiet.apply(&mut command, &quiet.configuration_or(Configuration::Debug), quiet.target());
         assert_eq!(args(&command), ["--quiet"]);
     }
 

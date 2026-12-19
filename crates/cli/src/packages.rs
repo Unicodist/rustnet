@@ -388,6 +388,7 @@ pub fn add_reference(args: &ReferenceArgs) -> CliResult {
     let toolchain = toolchain::ensure()?;
     let manifest = resolve_project(&toolchain, args.project.as_deref())?;
     let reference = manifest_path(Some(&args.reference))?.unwrap_or_default();
+    let reference = std::path::absolute(&reference).map_err(|e| CliError::io("resolve the reference path", &e))?;
     let directory = reference.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let mut command = toolchain.cargo("add");
     command.arg("--manifest-path").arg(&manifest).arg("--path").arg(&directory);

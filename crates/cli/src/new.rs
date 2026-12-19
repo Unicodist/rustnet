@@ -98,15 +98,20 @@ pub fn run(args: &NewArgs) -> CliResult {
         (None, Some(name)) => cwd.join(name),
         (None, None) => cwd.clone(),
     };
-    let display_name = match &args.name {
-        Some(name) => name.clone(),
-        None => output
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .ok_or_else(|| CliError::new("could not work out a project name; pass --name"))?,
+    let is_project = template.files.iter().any(|(path, _)| *path == "Cargo.toml");
+    // Item templates (gitignore) don't use the name, so don't require a valid one.
+    let (package, dependency) = if is_project {
+        let display_name = match &args.name {
+            Some(name) => name.clone(),
+            None => output
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .ok_or_else(|| CliError::new("could not work out a project name; pass --name"))?,
+        };
+        (package_name(&display_name)?, rustnet_dependency(args.rustnet_path.as_deref(), &cwd)?)
+    } else {
+        (String::new(), String::new())
     };
-    let package = package_name(&display_name)?;
-    let dependency = rustnet_dependency(args.rustnet_path.as_deref(), &cwd)?;
 
     let files: Vec<(PathBuf, String)> = template
         .files
@@ -133,7 +138,7 @@ pub fn run(args: &NewArgs) -> CliResult {
     println!("The template \"{}\" was created successfully.", template.name);
 
     let manifest = output.join("Cargo.toml");
-    if args.no_restore || !template.files.iter().any(|(path, _)| *path == "Cargo.toml") {
+    if args.no_restore || !is_project {
         return Ok(0);
     }
     println!();

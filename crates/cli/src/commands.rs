@@ -131,9 +131,10 @@ fn cargo_for(
     options: &BuildOptions,
 ) -> CliResult<Command> {
     let manifest = manifest_path(project)?;
+    let target = options.resolve_target(toolchain)?;
     let mut command = toolchain.cargo(subcommand);
     apply_manifest(&mut command, manifest.as_deref());
-    options.apply(&mut command, &options.configuration_or(Configuration::Debug));
+    options.apply(&mut command, &options.configuration_or(Configuration::Debug), target.as_deref());
     Ok(command)
 }
 
@@ -187,7 +188,8 @@ pub fn clean(args: &BuildArgs) -> CliResult {
             other => other.cargo_args(),
         });
     }
-    args.options.apply_without_profile(&mut command);
+    let target = args.options.target().map(|t| toolchain.target_name(t));
+    args.options.apply_without_profile(&mut command, target.as_deref());
     command.args(&args.cargo_args);
     run_status(command)
 }
@@ -195,9 +197,10 @@ pub fn clean(args: &BuildArgs) -> CliResult {
 pub fn restore(args: &BuildArgs) -> CliResult {
     let toolchain = toolchain::ensure()?;
     let manifest = manifest_path(args.project.as_deref())?;
+    let target = args.options.resolve_target(&toolchain)?;
     let mut command = toolchain.cargo("fetch");
     apply_manifest(&mut command, manifest.as_deref());
-    args.options.apply_without_profile(&mut command);
+    args.options.apply_without_profile(&mut command, target.as_deref());
     command.args(&args.cargo_args);
     run_status(command)
 }
@@ -273,12 +276,13 @@ pub fn publish(args: &PublishArgs) -> CliResult {
     let manifest = project_manifest(&toolchain, manifest.as_deref())?;
     let metadata = metadata(&toolchain, Some(&manifest), true, options.no_restore)?;
     let members: Vec<&Value> = metadata["workspace_members"].as_array().map(|m| m.iter().collect()).unwrap_or_default();
+    let target = options.resolve_target(&toolchain)?;
 
     let output = match &args.output {
         Some(output) => output.clone(),
         None => {
             let mut dir = PathBuf::from(metadata["target_directory"].as_str().unwrap_or("target"));
-            if let Some(target) = options.target() {
+            if let Some(target) = &target {
                 dir.push(target);
             }
             dir.join(configuration.output_dir_name()).join("publish")
@@ -287,7 +291,7 @@ pub fn publish(args: &PublishArgs) -> CliResult {
 
     let mut command = toolchain.cargo("build");
     command.arg("--manifest-path").arg(&manifest);
-    options.apply(&mut command, &configuration);
+    options.apply(&mut command, &configuration, target.as_deref());
     command.args(["--message-format", "json-render-diagnostics"]).args(&args.build.cargo_args);
     command.stdout(Stdio::piped());
     let mut child = command.spawn().map_err(|e| CliError::io("run cargo build", &e))?;
