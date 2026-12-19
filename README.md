@@ -29,6 +29,21 @@ fn main() -> rustnet::system::Result<()> {
 }
 ```
 
+## Command-line tool
+
+`rustnet` works like the `dotnet` CLI, and installs from npm without a Rust
+install (it sets up a private toolchain on first use if the machine has none):
+
+```sh
+npm install -g @rustnet/cli
+rustnet new console -n HelloApp
+cd HelloApp
+rustnet run
+```
+
+See [npm/README.md](npm/README.md) for every command, and
+`.github/workflows/release-cli.yml` for building and publishing the packages.
+
 ## Crates
 
 | Crate | .NET namespace | Contents |
@@ -42,6 +57,7 @@ fn main() -> rustnet::system::Result<()> {
 | [`rustnet-threading`](crates/threading) | `System.Threading`, `System.Threading.Tasks` | `Task`, `ValueTask`, `TaskCompletionSource`, `CancellationToken`, `SemaphoreSlim`, `Timer`, `PeriodicTimer` (feature `threading`) |
 | [`rustnet-extensions-primitives`](crates/extensions/primitives) | `Microsoft.Extensions.Primitives` | `IChangeToken`, `ChangeToken::on_change`, `CompositeChangeToken` |
 | [`rustnet-extensions-options`](crates/extensions/options) | `Microsoft.Extensions.Options` | `IOptions`, `IOptionsSnapshot`, `IOptionsMonitor`, `services.configure::<T>()`, `OptionsBuilder`, validation |
+| [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package` |
 | [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter` |
 
 ## Coming from C#

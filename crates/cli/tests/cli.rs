@@ -1,0 +1,138 @@
+//! End-to-end tests of the `rustnet` executable.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn rustnet(cwd: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rustnet"));
+    command.current_dir(cwd);
+    command
+}
+
+fn run(command: &mut Command) -> Output {
+    command.output().expect("rustnet runs")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn version_and_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(rustnet(dir.path()).arg("--version"));
+    assert!(out.status.success());
+    assert_eq!(text(&out.stdout).trim(), concat!("rustnet ", env!("CARGO_PKG_VERSION")));
+
+    let out = run(&mut rustnet(dir.path()));
+    assert!(!out.status.success(), "no arguments prints help and fails like dotnet");
+    assert!(text(&out.stderr).contains("Usage: rustnet"));
+}
+
+#[test]
+fn new_lists_templates() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [&["new"][..], &["new", "list"]] {
+        let out = run(rustnet(dir.path()).args(args));
+        assert!(out.status.success());
+        let stdout = text(&out.stdout);
+        assert!(stdout.contains("console") && stdout.contains("classlib"), "{stdout}");
+    }
+    let out = run(rustnet(dir.path()).args(["new", "webforms"]));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("no template named 'webforms'"));
+}
+
+#[test]
+fn new_creates_a_project_and_refuses_to_overwrite_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(rustnet(dir.path()).args(["new", "console", "-n", "Contoso.App", "--no-restore"]));
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("The template \"Console App\" was created successfully."));
+
+    let project = dir.path().join("Contoso.App");
+    let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("name = \"contoso-app\""), "{manifest}");
+    assert!(manifest.contains("rustnet = { git = \"https://github.com/Unicodist/rustnet\""), "{manifest}");
+    assert!(project.join("src/main.rs").is_file());
+    assert_eq!(std::fs::read_to_string(project.join(".gitignore")).unwrap(), "/target\n");
+
+    let out = run(rustnet(dir.path()).args(["new", "console", "-n", "Contoso.App", "--no-restore"]));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("--force"));
+    let out = run(rustnet(dir.path()).args(["new", "console", "-n", "Contoso.App", "--no-restore", "--force"]));
+    assert!(out.status.success());
+}
+
+#[test]
+fn new_without_a_name_uses_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("Billing");
+    std::fs::create_dir(&project).unwrap();
+    let out = run(rustnet(&project).args(["new", "classlib", "--no-restore"]));
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("name = \"billing\""), "{manifest}");
+    assert!(std::fs::read_to_string(project.join("src/lib.rs")).unwrap().contains("The `billing` library"));
+}
+
+#[test]
+fn missing_toolchain_is_reported_when_auto_install_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(rustnet(dir.path())
+        .args(["build"])
+        .env_clear()
+        .env("PATH", dir.path())
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("RUSTNET_TOOLCHAIN_DIR", dir.path().join("toolchain"))
+        .env("RUSTNET_NO_AUTO_INSTALL", "1"));
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("the Rust toolchain (cargo) was not found"), "{stderr}");
+    assert!(!dir.path().join("toolchain").exists(), "nothing is installed");
+}
+
+/// Creates console and classlib projects against this checkout, then
+/// builds, runs, tests and publishes them through the CLI.
+#[test]
+fn projects_build_run_test_and_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    // Share a target directory between runs so the framework compiles once.
+    let target = repo_root().join("target").join("cli-e2e");
+    let cli = |args: &[&str]| {
+        let out = run(rustnet(dir.path()).args(args).env("CARGO_TARGET_DIR", &target));
+        assert!(out.status.success(), "rustnet {args:?} failed:\n{}\n{}", text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let root = repo_root();
+    let root = root.to_str().unwrap();
+
+    cli(&["new", "console", "-n", "App", "--rustnet-path", root, "--no-restore"]);
+    let stdout = cli(&["run", "--project", "App", "-v", "q"]);
+    assert_eq!(stdout, "Hello, World!\n");
+
+    let publish = dir.path().join("publish");
+    let stdout = cli(&["publish", "App", "-v", "q", "-o", publish.to_str().unwrap()]);
+    assert!(stdout.contains("app -> "), "{stdout}");
+    let executable = publish.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let out = run(&mut Command::new(&executable));
+    assert_eq!(text(&out.stdout), "Hello, World!\n");
+
+    cli(&["new", "classlib", "-n", "Lib", "--rustnet-path", root, "--no-restore"]);
+    let stdout = cli(&["test", "Lib", "-v", "q"]);
+    assert!(stdout.contains("test result: ok. 1 passed"), "{stdout}");
+
+    cli(&["add", "reference", "Lib", "--project", "App"]);
+    let stdout = cli(&["list", "reference", "App"]);
+    assert!(stdout.contains("Lib"), "{stdout}");
+    cli(&["add", "package", "System.Threading.Tasks", "--project", "App", "--no-restore"]);
+    let manifest = std::fs::read_to_string(dir.path().join("App/Cargo.toml")).unwrap();
+    assert!(manifest.contains("features = [\"threading\"]"), "{manifest}");
+    cli(&["remove", "package", "System.Threading.Tasks", "--project", "App"]);
+    cli(&["remove", "reference", "Lib", "--project", "App"]);
+}

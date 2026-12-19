@@ -1,0 +1,22 @@
+{
+  "name": "@rustnet/cli",
+  "version": "0.0.0-dev",
+  "description": "The rustnet command-line tool: create, build, run, test and publish rustnet apps, like the dotnet CLI. No Rust install needed.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Unicodist/rustnet.git",
+    "directory": "npm/cli"
+  },
+  "homepage": "https://github.com/Unicodist/rustnet#readme",
+  "bugs": "https://github.com/Unicodist/rustnet/issues",
+  "keywords": ["rustnet", "dotnet", "rust", "cli", "cargo"],
+  "bin": {
+    "rustnet": "bin/rustnet.js"
+  },
+  "files": ["bin/rustnet.js"],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {}
+}

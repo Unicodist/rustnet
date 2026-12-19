@@ -1,0 +1,27 @@
+[package]
+name = "rustnet-cli"
+description = "The rustnet command-line tool: create, build, run, test and publish rustnet apps, like the dotnet CLI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords = ["dotnet", "cli", "rustnet"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "rustnet"
+path = "src/main.rs"
+# The umbrella crate is also called `rustnet`; documenting both would collide.
+doc = false
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
+serde_json = "1"
+toml_edit = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
