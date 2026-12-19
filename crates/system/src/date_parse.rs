@@ -337,6 +337,9 @@ struct State {
     capture_offset: bool,
     rfc1123: bool,
     utc_sort: bool,
+    /// A general `Parse`: .NET's lexer reads `GMT` and `Z` (either case) as
+    /// UTC designators wherever they appear.
+    general: bool,
 }
 
 fn check_new(current: &mut i32, value: i32, ch: char) -> Result<(), Failure> {
@@ -503,7 +506,7 @@ fn parse_by_format(str: &mut Cursor, format: &mut Cursor, st: &mut State) -> Res
             str.index -= 1;
         }
         'K' => {
-            if str.match_char('Z') {
+            if str.match_char('Z') || (st.general && str.match_char('z')) {
                 if st.flags.time_zone_used && st.offset != 0 {
                     return Err(Failure::RepeatPattern('K'));
                 }
@@ -536,7 +539,11 @@ fn parse_by_format(str: &mut Cursor, format: &mut Cursor, st: &mut State) -> Res
                     return Err(bad);
                 }
             }
-            if st.capture_offset && ((st.rfc1123 && literal == "GMT") || (st.utc_sort && literal == "Z")) {
+            if st.general && (literal == "GMT" || literal == "Z") {
+                st.flags.time_zone_used = true;
+                st.flags.time_zone_utc = true;
+                st.offset = 0;
+            } else if st.capture_offset && ((st.rfc1123 && literal == "GMT") || (st.utc_sort && literal == "Z")) {
                 st.flags.time_zone_used = true;
                 st.offset = 0;
             }
@@ -674,6 +681,7 @@ fn new_state(styles: DateTimeStyles, capture_offset: bool) -> State {
         capture_offset,
         rfc1123: false,
         utc_sort: false,
+        general: false,
     }
 }
 
@@ -731,6 +739,8 @@ fn finish(mut st: State, styles: DateTimeStyles) -> Result<Parsed, Failure> {
     }
     let time_only = st.year == -1 && st.month == -1 && st.day == -1;
     check_default_date_time(&mut st, styles)?;
+    // .NET 11: per ISO 8601, 24:00:00 is the end of the day (the next day's
+    // midnight), but only with zero minutes, seconds and fraction.
     let mut end_of_day = false;
     if st.hour == 24 {
         if st.minute != 0 || st.second != 0 || st.fraction > 0 {
@@ -779,7 +789,8 @@ pub(crate) fn parse_exact_multiple(
     Err(Failure::BadDateTime)
 }
 
-/// `GetDateTimeNow`.
+/// `GetDateTimeNow`, as in .NET 11: `AssumeUniversal` reads the UTC clock
+/// for `DateTime` too.
 fn now_for(st: &State, styles: DateTimeStyles) -> DateTime {
     if st.capture_offset && st.flags.time_zone_used {
         let ticks = (DateTime::utc_now().ticks() + st.offset).clamp(0, MAX_TICKS);
@@ -1057,6 +1068,11 @@ fn parse_iso(b: &[u8], roundtrip: bool, mut st: State, styles: DateTimeStyles) -
             st.flags.time_zone_utc = true;
             st.offset = 0;
         }
+        Some(b'z') if i + 1 == b.len() && !roundtrip => {
+            st.flags.time_zone_used = true;
+            st.flags.time_zone_utc = true;
+            st.offset = 0;
+        }
         Some(&sign @ (b'+' | b'-')) if i + 6 == b.len() && b[i + 3] == b':' => {
             let hours = i64::from(digits(b, i + 1, 2)?);
             let minutes = i64::from(digits(b, i + 4, 2)?);
@@ -1142,7 +1158,9 @@ fn parse_patterns(input: &[char], styles: DateTimeStyles, capture_offset: bool, 
         if !fits || pattern.lead != starts {
             continue;
         }
-        match parse_chars(input, &pattern.chars, new_state(styles, capture_offset), styles) {
+        let mut st = new_state(styles, capture_offset);
+        st.general = true;
+        match parse_chars(input, &pattern.chars, st, styles) {
             Ok(parsed) => return Ok(parsed),
             // A pattern that matched the text but failed a range or calendar
             // check reports that reason, as .NET's parser would.
@@ -1188,6 +1206,8 @@ mod tests {
             "2026-03-07T14:05:60",
             "2026-03-07T14:05+15:00",
             "2026-03-07T14:05:09.Z",
+            "2026-03-07T14:05:09z",
+            "2026-03-07T14:05z",
         ];
         let styles = [
             DateTimeStyles::NONE,
@@ -1204,7 +1224,9 @@ mod tests {
                     let chars: Vec<char> = input.chars().collect();
                     let slow = patterns.iter().find_map(|p| {
                         let p: Vec<char> = p.chars().collect();
-                        parse_chars(&chars, &p, new_state(style, capture), style).ok()
+                        let mut st = new_state(style, capture);
+                        st.general = true;
+                        parse_chars(&chars, &p, st, style).ok()
                     });
                     let fast = parse_iso(input.as_bytes(), false, new_state(style, capture), style);
                     if let Some(fast) = fast {
@@ -1291,6 +1313,30 @@ mod tests {
         assert!(parse_exact("2026-03-07 ", "yyyy-MM-dd", DateTimeStyles::ALLOW_TRAILING_WHITE, false).is_ok());
         // Non-breaking spaces match a pattern space.
         assert!(exact("2026\u{00A0}03", "yyyy MM").is_ok());
+    }
+
+    /// .NET's general parser reads `GMT` and `Z`/`z` as UTC; exact `r`/`u`
+    /// only mark an offset for `DateTimeOffset`.
+    #[test]
+    fn general_utc_designators() {
+        let none = DateTimeStyles::NONE;
+        let rt = DateTimeStyles::ROUNDTRIP_KIND;
+        for s in ["Sat, 07 Mar 2026 14:05:09 GMT", "2026-03-07 14:05:09Z", "2026-03-07T14:05:09z", "2026-03-07T14:05z"]
+        {
+            let dto = parse_general(s, none, true, Want::Any).unwrap();
+            assert_eq!(dto.offset, 0, "{s}");
+            assert!(dto.flags.time_zone_used, "{s}");
+            let utc = parse_general(s, rt, false, Want::Any).unwrap();
+            assert_eq!(utc.date.kind(), DateTimeKind::Utc, "{s}");
+            assert_eq!(utc.date.hour(), 14, "{s}");
+            assert_eq!(parse_general(s, none, false, Want::Any).unwrap().date.kind(), DateTimeKind::Local, "{s}");
+        }
+        // Exact parsing keeps .NET's rules: `K` takes only an uppercase Z, and
+        // `r` leaves a DateTime unspecified.
+        assert!(parse_exact("2026-03-07T14:05:09z", "o", none, false).is_err());
+        let r = parse_exact("Sat, 07 Mar 2026 14:05:09 GMT", "r", none, false).unwrap();
+        assert_eq!(r.date.kind(), DateTimeKind::Unspecified);
+        assert_eq!(parse_exact("Sat, 07 Mar 2026 14:05:09 GMT", "r", none, true).unwrap().offset, 0);
     }
 
     #[test]
