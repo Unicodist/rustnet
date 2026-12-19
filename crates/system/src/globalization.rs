@@ -7,6 +7,7 @@
 //! customised (separators, symbols, patterns, group sizes) and passed as the
 //! provider to any `*_with_provider` / `*_styles_provider` member.
 
+pub use crate::time_span_text::TimeSpanStyles;
 use crate::{Exception, Result};
 use std::borrow::Cow;
 use std::fmt;

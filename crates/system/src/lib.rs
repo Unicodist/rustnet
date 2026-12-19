@@ -52,6 +52,7 @@ mod random;
 mod text;
 mod time_only;
 mod time_span;
+mod time_span_text;
 mod time_zone_info;
 mod version;
 

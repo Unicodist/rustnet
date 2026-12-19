@@ -33,7 +33,9 @@ pub mod system {
 
     /// `System.Globalization`
     pub mod globalization {
-        pub use rustnet_system::globalization::{DateTimeStyles, IFormatProvider, NumberFormatInfo, NumberStyles};
+        pub use rustnet_system::globalization::{
+            DateTimeStyles, IFormatProvider, NumberFormatInfo, NumberStyles, TimeSpanStyles,
+        };
     }
 
     /// `System.Text`
