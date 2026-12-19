@@ -1,10 +1,10 @@
 //! `ConfigurationProvider`: the base the built-in providers share.
 
 use crate::key::{ConfigurationKeyComparer, Key, KeyRef, strip_prefix_ignore_case};
+use hashbrown::{HashMap, HashSet};
 use rustnet_extensions_configuration_abstractions::{ConfigurationReloadToken, IConfigurationProvider};
 use rustnet_extensions_primitives::IChangeToken;
 use rustnet_system::Result;
-use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 
@@ -98,7 +98,7 @@ impl<K: Into<String> + AsRef<str>, V: Into<String>> FromIterator<(K, Option<V>)>
 ///         self.0.set_data(data);
 ///         Ok(())
 ///     }
-///     fn try_get(&self, key: &str) -> Option<String> { self.0.try_get(key) }
+///     fn try_get(&self, key: &str) -> Option<Option<String>> { self.0.try_get(key) }
 ///     fn set(&self, key: &str, value: Option<&str>) { self.0.set(key, value) }
 ///     fn get_reload_token(&self) -> Arc<dyn IChangeToken> { self.0.get_reload_token() }
 ///     fn get_child_keys(&self, earlier: Vec<String>, parent: Option<&str>) -> Vec<String> {
@@ -108,7 +108,7 @@ impl<K: Into<String> + AsRef<str>, V: Into<String>> FromIterator<(K, Option<V>)>
 ///
 /// let p = ConstantProvider(ConfigurationProvider::new());
 /// p.load()?;
-/// assert_eq!(p.try_get("answer").as_deref(), Some("42"));
+/// assert_eq!(p.try_get("answer"), Some(Some("42".to_owned())));
 /// # Ok::<(), rustnet_system::Exception>(())
 /// ```
 pub struct ConfigurationProvider {
@@ -151,9 +151,9 @@ impl ConfigurationProvider {
         previous.on_reload();
     }
 
-    /// `TryGet(key)`
-    pub fn try_get(&self, key: &str) -> Option<String> {
-        self.data().get(key).flatten().map(str::to_owned)
+    /// `TryGet(key)`: `Some(None)` for a key set to null.
+    pub fn try_get(&self, key: &str) -> Option<Option<String>> {
+        self.data().get(key).map(|v| v.map(str::to_owned))
     }
 
     /// `Set(key, value)`
@@ -167,19 +167,32 @@ impl ConfigurationProvider {
     }
 
     /// `GetChildKeys(earlierKeys, parentPath)`
+    ///
+    /// Unlike .NET, which returns one entry per matching key (the root then
+    /// removes duplicates), this adds each child key once, and only if
+    /// `earlier_keys` does not already have it (ignoring case): the root
+    /// sees the same distinct children, without allocating and sorting a
+    /// string for every key under the parent.
     pub fn get_child_keys(&self, mut earlier_keys: Vec<String>, parent_path: Option<&str>) -> Vec<String> {
         {
             let data = self.data();
-            match parent_path {
-                None => earlier_keys.extend(data.iter().map(|(k, _)| segment(k).to_owned())),
-                Some(parent) => {
-                    for (k, _) in data.iter() {
-                        if let Some(rest) = strip_prefix_ignore_case(k, parent).and_then(|r| r.strip_prefix(':')) {
-                            earlier_keys.push(segment(rest).to_owned());
-                        }
-                    }
+            let mut seen: HashSet<&KeyRef> = earlier_keys.iter().map(|k| KeyRef::new(k)).collect();
+            let mut added: Vec<&str> = Vec::new();
+            let children: Box<dyn Iterator<Item = &str>> =
+                match parent_path {
+                    None => Box::new(data.iter().map(|(k, _)| k)),
+                    Some(parent) => Box::new(data.iter().filter_map(move |(k, _)| {
+                        strip_prefix_ignore_case(k, parent).and_then(|r| r.strip_prefix(':'))
+                    })),
+                };
+            for key in children {
+                let child = segment(key);
+                if seen.insert(KeyRef::new(child)) {
+                    added.push(child);
                 }
             }
+            drop(seen);
+            earlier_keys.extend(added.into_iter().map(str::to_owned));
         }
         earlier_keys.sort_by(|a, b| ConfigurationKeyComparer::compare(a, b));
         earlier_keys
@@ -215,7 +228,7 @@ impl fmt::Debug for ConfigurationProvider {
 macro_rules! forward_configuration_provider {
     ($ty:ty, $field:ident, |$this:ident| $load:expr) => {
         impl $crate::__private::IConfigurationProvider for $ty {
-            fn try_get(&self, key: &str) -> ::std::option::Option<::std::string::String> {
+            fn try_get(&self, key: &str) -> ::std::option::Option<::std::option::Option<::std::string::String>> {
                 self.$field.try_get(key)
             }
             fn set(&self, key: &str, value: ::std::option::Option<&str>) {
@@ -243,7 +256,7 @@ macro_rules! forward_configuration_provider {
 }
 
 impl IConfigurationProvider for ConfigurationProvider {
-    fn try_get(&self, key: &str) -> Option<String> {
+    fn try_get(&self, key: &str) -> Option<Option<String>> {
         ConfigurationProvider::try_get(self, key)
     }
     fn set(&self, key: &str, value: Option<&str>) {
@@ -279,13 +292,16 @@ mod tests {
         let p = ConfigurationProvider::with_data(data);
         assert_eq!(p.get_child_keys(vec![], Some("a")), ["2", "10", "B", "c"]);
         let top: Vec<String> = p.get_child_keys(vec!["Y".into()], None).iter().map(|k| k.to_uppercase()).collect();
-        assert_eq!(top, ["A", "A", "A", "A", "AB", "Y", "Z"]);
+        assert_eq!(top, ["A", "AB", "Y", "Z"]);
+        // A key the earlier providers already returned is not added again.
+        assert_eq!(p.get_child_keys(vec!["a".into()], None), ["a", "Ab", "Z"]);
         assert_eq!(p.get_child_keys(vec![], Some("a:c")), ["d"]);
         assert!(p.get_child_keys(vec![], Some("missing")).is_empty());
-        assert_eq!(p.try_get("a:10"), None);
+        assert_eq!(p.try_get("a:10"), Some(None));
+        assert_eq!(p.try_get("a:11"), None);
         assert_eq!(p.data().get("a:10"), Some(None));
         p.set("NEW", Some("v"));
-        assert_eq!(p.try_get("new").as_deref(), Some("v"));
+        assert_eq!(p.try_get("new"), Some(Some("v".to_owned())));
     }
 
     #[test]

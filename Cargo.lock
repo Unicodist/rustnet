@@ -638,6 +638,7 @@ name = "rustnet-extensions-configuration"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "hashbrown 0.16.1",
  "rustnet-extensions-configuration-abstractions",
  "rustnet-extensions-primitives",
  "rustnet-system",

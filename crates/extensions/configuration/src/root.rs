@@ -141,7 +141,9 @@ pub trait ConfigurationRootExtensions: IConfigurationRoot {
             }
             let found = providers.iter().rev().find_map(|p| p.try_get(section.path()).map(|v| (v, p.display_name())));
             match found {
-                Some((value, provider)) => out.push_str(&format!("{}={} ({})\n", section.key(), value, provider)),
+                Some((value, provider)) => {
+                    out.push_str(&format!("{}={} ({})\n", section.key(), value.as_deref().unwrap_or(""), provider))
+                }
                 None => out.push_str(&format!("{}:\n", section.key())),
             }
             stack.extend(section.get_children().into_iter().rev().map(|s| (depth + 1, s)));

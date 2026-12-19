@@ -70,8 +70,13 @@ pub trait IConfigurationRoot: IConfiguration {
 /// `ConfigurationProvider` type in the implementation crate does this for
 /// you.
 pub trait IConfigurationProvider: Send + Sync {
-    /// `TryGet(key, out value)`
-    fn try_get(&self, key: &str) -> Option<String>;
+    /// `TryGet(key, out value)`: `None` when this provider does not have
+    /// `key`, `Some(None)` when it has the key set to null.
+    ///
+    /// A provider that has the key, even as null, hides the value of every
+    /// earlier provider, as in .NET (a `null` in `appsettings.Production.json`
+    /// clears the value from `appsettings.json`).
+    fn try_get(&self, key: &str) -> Option<Option<String>>;
 
     /// `Set(key, value)`
     fn set(&self, key: &str, value: Option<&str>);

@@ -45,9 +45,16 @@ pub fn eq_ignore_case(a: &str, b: &str) -> bool {
 /// `key` without `prefix`, compared ignoring case; `None` if it does not
 /// start with it.
 pub fn strip_prefix_ignore_case<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
-    if key.is_ascii() && prefix.is_ascii() {
-        let head = key.get(..prefix.len())?;
-        return head.eq_ignore_ascii_case(prefix).then(|| &key[prefix.len()..]);
+    if prefix.is_ascii() {
+        // Only the head of `key` matters: no need to scan the rest.
+        let head = key.as_bytes().get(..prefix.len())?;
+        if head.eq_ignore_ascii_case(prefix.as_bytes()) {
+            // `head` equals ASCII bytes, so it ends on a char boundary.
+            return Some(&key[prefix.len()..]);
+        }
+        if head.is_ascii() {
+            return None;
+        }
     }
     let mut rest = key.char_indices();
     for p in prefix.chars() {
@@ -84,8 +91,15 @@ impl Eq for KeyRef {}
 impl Hash for KeyRef {
     fn hash<H: Hasher>(&self, state: &mut H) {
         if self.0.is_ascii() {
-            for b in self.0.bytes() {
-                state.write_u8(b.to_ascii_uppercase());
+            // Uppercase into a stack buffer and hash in chunks: one
+            // `write` per 64 bytes instead of one per byte.
+            let mut buf = [0u8; 64];
+            for chunk in self.0.as_bytes().chunks(buf.len()) {
+                let out = &mut buf[..chunk.len()];
+                for (o, b) in out.iter_mut().zip(chunk) {
+                    *o = b.to_ascii_uppercase();
+                }
+                state.write(out);
             }
         } else {
             for c in self.0.chars().map(fold) {
@@ -223,6 +237,8 @@ mod tests {
         assert_eq!(strip_prefix_ignore_case("Äa:b", "äA:"), Some("b"));
         assert_eq!(strip_prefix_ignore_case("Äa", "äA"), Some(""));
         assert_eq!(strip_prefix_ignore_case("é", "e"), None);
+        assert_eq!(strip_prefix_ignore_case("A\u{e9}:x", "a"), Some("\u{e9}:x"));
+        assert_eq!(strip_prefix_ignore_case("\u{e9}", "\u{c9}"), Some(""));
     }
 
     #[test]

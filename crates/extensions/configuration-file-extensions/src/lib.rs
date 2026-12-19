@@ -240,7 +240,7 @@ impl<P: FileConfigurationParser> FileConfigurationProvider<P> {
 }
 
 impl<P: FileConfigurationParser> IConfigurationProvider for FileConfigurationProvider<P> {
-    fn try_get(&self, key: &str) -> Option<String> {
+    fn try_get(&self, key: &str) -> Option<Option<String>> {
         self.base.try_get(key)
     }
 

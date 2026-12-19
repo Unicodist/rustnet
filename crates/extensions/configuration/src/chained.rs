@@ -43,8 +43,9 @@ impl ChainedConfigurationProvider {
 }
 
 impl IConfigurationProvider for ChainedConfigurationProvider {
-    fn try_get(&self, key: &str) -> Option<String> {
-        self.configuration.get(key)
+    fn try_get(&self, key: &str) -> Option<Option<String>> {
+        // .NET: `value = _config[key]; return value is not null;`
+        self.configuration.get(key).map(Some)
     }
 
     fn set(&self, key: &str, value: Option<&str>) {

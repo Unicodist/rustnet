@@ -81,7 +81,7 @@ fn set_writes_to_every_provider() -> Result<()> {
     c.set("Name", Some("changed"))?;
     assert_eq!(c.get("name").as_deref(), Some("changed"));
     for p in c.providers() {
-        assert_eq!(p.try_get("Name").as_deref(), Some("changed"));
+        assert_eq!(p.try_get("Name"), Some(Some("changed".to_owned())));
     }
     c.get_section("Logging").set("New", Some("x"))?;
     assert_eq!(c.get("Logging:New").as_deref(), Some("x"));
@@ -228,4 +228,16 @@ fn concurrent_reads_during_reload() {
     for h in handles {
         h.join().unwrap();
     }
+}
+
+#[test]
+fn a_null_in_a_later_provider_hides_earlier_values() -> Result<()> {
+    let config = ConfigurationBuilder::new()
+        .add_in_memory_collection([("Key", "base"), ("Other", "kept")])
+        .add(MemoryConfigurationSource { initial_data: vec![("Key".to_owned(), None)] })
+        .build()?;
+    assert_eq!(config.get("Key"), None);
+    assert_eq!(config.get("Other").as_deref(), Some("kept"));
+    assert!(config.get_debug_view().contains("Key= (MemoryConfigurationProvider)"), "{}", config.get_debug_view());
+    Ok(())
 }

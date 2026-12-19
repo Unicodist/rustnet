@@ -142,7 +142,7 @@ impl CommandLineConfigurationProvider {
 }
 
 impl IConfigurationProvider for CommandLineConfigurationProvider {
-    fn try_get(&self, key: &str) -> Option<String> {
+    fn try_get(&self, key: &str) -> Option<Option<String>> {
         self.base.try_get(key)
     }
     fn set(&self, key: &str, value: Option<&str>) {

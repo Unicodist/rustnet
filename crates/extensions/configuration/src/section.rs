@@ -1,12 +1,12 @@
 //! `ConfigurationSection` and the tree walk shared by roots and sections.
 
 use crate::key::Key;
+use hashbrown::HashSet;
 use rustnet_extensions_configuration_abstractions::{
     ConfigurationPath, IConfiguration, IConfigurationProvider, IConfigurationRoot, IConfigurationSection, combine_path,
 };
 use rustnet_extensions_primitives::IChangeToken;
 use rustnet_system::{Exception, Result};
-use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -75,9 +75,10 @@ impl fmt::Debug for ConfigurationSection {
     }
 }
 
-/// The value of `key`: the last provider that has it wins.
+/// The value of `key`: the last provider that has it wins, even when it
+/// has it set to null.
 pub(crate) fn get_value(providers: &[Arc<dyn IConfigurationProvider>], key: &str) -> Option<String> {
-    providers.iter().rev().find_map(|p| p.try_get(key))
+    providers.iter().rev().find_map(|p| p.try_get(key)).flatten()
 }
 
 /// Sets `key` in every provider.
