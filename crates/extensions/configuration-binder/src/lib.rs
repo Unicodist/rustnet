@@ -58,7 +58,11 @@
 //!   the object and binds what is there.
 //! - **Collections append**, as in .NET: binding `Vec` items from
 //!   configuration adds them after the instance's existing items. Maps
-//!   merge by key.
+//!   merge by key. Fixed-length tuples and arrays cannot grow, so the
+//!   element at `Key:2` replaces element 2.
+//! - **`#[serde(alias)]`** works with [`deserialize`](ConfigurationBinder::deserialize)
+//!   only: when merging, the starting value already holds the field under
+//!   its real name, so configuring the alias too is a duplicate field.
 //! - **Scalars** parse from strings with surrounding whitespace ignored;
 //!   `bool` accepts `true`/`false` in any case, and enum variants match
 //!   ignoring case. A value that does not parse fails with

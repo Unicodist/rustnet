@@ -188,6 +188,32 @@ impl<'a> NodeDe<'a> {
         items
     }
 
+    /// Children for a fixed-length sequence (tuple, array): the configured
+    /// element at index `i` replaces the existing one, since the length
+    /// cannot grow. Configured keys that are not an index below `len` are
+    /// unknown configuration.
+    fn tuple_items(&self, len: usize) -> Result<Vec<NodeDe<'a>>, BindError> {
+        let mut slots: Vec<(Option<&'a BaseNode>, Option<&'a ConfigNode>)> = vec![(None, None); len];
+        if let Some(BaseNode::Seq(base)) = self.src.base {
+            for (slot, b) in slots.iter_mut().zip(base) {
+                slot.0 = Some(b);
+            }
+        }
+        let mut unknown = Vec::new();
+        if let Some(config) = self.src.config {
+            for (key, c) in &config.children {
+                match key.parse::<usize>() {
+                    Ok(i) if i < len && key.bytes().all(|b| b.is_ascii_digit()) => slots[i].1 = Some(c),
+                    _ => unknown.push(key.clone()),
+                }
+            }
+        }
+        if self.src.options.error_on_unknown_configuration && !unknown.is_empty() {
+            return Err(BindError::unknown(&self.path, &format!("a sequence of length {len}"), &unknown));
+        }
+        Ok(slots.into_iter().enumerate().map(|(i, (b, c))| self.child(&i.to_string(), b, c)).collect())
+    }
+
     /// Children for a map: existing entries, overlaid by configured entries
     /// with the same key (ignoring case), then new configured entries.
     fn map_entries(&self) -> Vec<(String, NodeDe<'a>)> {
@@ -219,8 +245,15 @@ impl<'a> NodeDe<'a> {
     ) -> Result<Vec<(String, NodeDe<'a>)>, BindError> {
         // (field name, existing value, configured value, configured key spelling)
         type Entry<'a> = (String, Option<&'a BaseNode>, Option<&'a ConfigNode>, Option<&'a str>);
+        // Only fields serde deserializes: a `#[serde(skip_deserializing)]`
+        // field is serialized but must not be handed back (it would be an
+        // unknown field under `deny_unknown_fields`).
         let mut entries: Vec<Entry<'a>> = match self.src.base {
-            Some(BaseNode::Map(m)) => m.iter().map(|(k, b)| (k.clone(), Some(b), None, None)).collect(),
+            Some(BaseNode::Map(m)) => m
+                .iter()
+                .filter(|(k, _)| fields.contains(&k.as_str()))
+                .map(|(k, b)| (k.clone(), Some(b), None, None))
+                .collect(),
             _ => Vec::new(),
         };
         let mut unknown = Vec::new();
@@ -324,17 +357,17 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
         visitor.visit_seq(SeqAccess { items: self.seq_items().into_iter() })
     }
 
-    fn deserialize_tuple<V: Visitor<'de>>(self, _: usize, visitor: V) -> Result<V::Value, BindError> {
-        self.deserialize_seq(visitor)
+    fn deserialize_tuple<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, BindError> {
+        visitor.visit_seq(SeqAccess { items: self.tuple_items(len)?.into_iter() })
     }
 
     fn deserialize_tuple_struct<V: Visitor<'de>>(
         self,
         _: &'static str,
-        _: usize,
+        len: usize,
         visitor: V,
     ) -> Result<V::Value, BindError> {
-        self.deserialize_seq(visitor)
+        self.deserialize_tuple(len, visitor)
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
@@ -348,7 +381,19 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
         visitor: V,
     ) -> Result<V::Value, BindError> {
         let entries = self.struct_entries(fields, name)?;
-        visitor.visit_map(MapAccess { entries: entries.into_iter(), value: None, typed_keys: false })
+        let merged = self.src.base.is_some();
+        visitor.visit_map(MapAccess { entries: entries.into_iter(), value: None, typed_keys: false }).map_err(|e| {
+            // Merging with the existing value hands serde the field under its
+            // primary name; a configured `#[serde(alias)]` then duplicates it.
+            if merged && e.message().starts_with("duplicate field") {
+                e.with_hint(
+                    "a field set through a #[serde(alias)] cannot be bound into an existing value; \
+                     use the field's name in configuration, or deserialize::<T>()",
+                )
+            } else {
+                e
+            }
+        })
     }
 
     fn deserialize_enum<V: Visitor<'de>>(

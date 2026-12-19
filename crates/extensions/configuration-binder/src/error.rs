@@ -36,6 +36,16 @@ impl BindError {
         }
     }
 
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Appends an explanation to the message.
+    pub(crate) fn with_hint(mut self, hint: &str) -> Self {
+        self.message = format!("{} ({hint})", self.message);
+        self
+    }
+
     /// Attaches the path where an unlocated error (from a serde visitor,
     /// such as a missing field) happened.
     pub(crate) fn at(mut self, path: &str) -> Self {

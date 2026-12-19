@@ -211,3 +211,60 @@ fn values_containing_secrets_are_not_in_messages() {
     let err = config(&[("Port", "hunter2")]).get_as::<Endpoint>().unwrap_err();
     assert!(!err.message().contains("hunter2"));
 }
+
+#[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
+struct Fixed {
+    pair: (u16, u16),
+    arr: [u8; 3],
+    #[serde(default)]
+    list: Vec<u8>,
+}
+
+#[test]
+fn tuples_and_arrays_are_overlaid_by_index() -> Result<()> {
+    let config = ConfigurationBuilder::new()
+        .add_in_memory_collection([("O:Pair:0", "5"), ("O:Pair:1", "6"), ("O:Arr:1", "8"), ("O:List:0", "1")])
+        .build()?;
+    let mut value = Fixed { pair: (1, 2), arr: [1, 2, 3], list: vec![9] };
+    config.get_section("O").bind(&mut value)?;
+    assert_eq!(value, Fixed { pair: (5, 6), arr: [1, 8, 3], list: vec![9, 1] });
+    assert_eq!(config.get_section("O").get_as::<Fixed>()?.unwrap().arr, [0, 8, 0]);
+
+    let strict = BinderOptions::new().error_on_unknown_configuration(true);
+    let bad = ConfigurationBuilder::new().add_in_memory_collection([("O:Arr:3", "1")]).build()?;
+    assert!(bad.get_section("O").get_as::<Fixed>()?.unwrap().arr == [0, 0, 0]);
+    let err = bad.get_section("O").get_as_with::<Fixed>(strict).unwrap_err();
+    assert!(err.message().contains("'3'"), "{err}");
+    Ok(())
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WithSkipped {
+    port: u16,
+    #[serde(skip_deserializing)]
+    computed: u32,
+}
+
+#[test]
+fn skip_deserializing_fields_are_not_handed_back() -> Result<()> {
+    let config = ConfigurationBuilder::new().add_in_memory_collection([("S:Port", "1")]).build()?;
+    let value: WithSkipped = config.get_section("S").get_as()?.unwrap();
+    assert_eq!((value.port, value.computed), (1, 0));
+    Ok(())
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+struct WithAlias {
+    #[serde(alias = "legacy_port")]
+    port: u16,
+}
+
+#[test]
+fn aliases_work_without_a_base_and_explain_themselves_with_one() -> Result<()> {
+    let config = ConfigurationBuilder::new().add_in_memory_collection([("A:LegacyPort", "5")]).build()?;
+    assert_eq!(config.get_section("A").deserialize::<WithAlias>()?.port, 5);
+    let err = config.get_section("A").get_as::<WithAlias>().unwrap_err();
+    assert!(err.message().contains("#[serde(alias)]"), "{err}");
+    Ok(())
+}
