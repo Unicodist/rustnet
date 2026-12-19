@@ -735,6 +735,7 @@ dependencies = [
  "rustnet-extensions-configuration-json",
  "rustnet-extensions-dependency-injection",
  "rustnet-extensions-logging",
+ "rustnet-extensions-logging-configuration",
  "rustnet-extensions-logging-console",
  "rustnet-extensions-logging-debug",
  "rustnet-extensions-logging-log",
@@ -905,6 +906,27 @@ dependencies = [
  "rustnet-extensions-dependency-injection-abstractions",
  "rustnet-extensions-logging-macros",
  "rustnet-system",
+ "serde",
+]
+
+[[package]]
+name = "rustnet-extensions-logging-configuration"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-configuration",
+ "rustnet-extensions-configuration-abstractions",
+ "rustnet-extensions-configuration-binder",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-logging-console",
+ "rustnet-extensions-logging-debug",
+ "rustnet-extensions-options",
+ "rustnet-extensions-options-configuration-extensions",
+ "rustnet-extensions-primitives",
+ "rustnet-system",
+ "serde",
 ]
 
 [[package]]
@@ -912,11 +934,14 @@ name = "rustnet-extensions-logging-console"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "rustnet-extensions-configuration",
  "rustnet-extensions-dependency-injection",
  "rustnet-extensions-dependency-injection-abstractions",
  "rustnet-extensions-logging",
+ "rustnet-extensions-logging-configuration",
  "rustnet-extensions-options",
  "rustnet-system",
+ "serde",
 ]
 
 [[package]]

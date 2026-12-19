@@ -60,6 +60,9 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features logging-console -- -D warnings
           cargo clippy -p rustnet --no-default-features --features logging-debug -- -D warnings
           cargo clippy -p rustnet --no-default-features --features logging-log -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features logging-configuration -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features logging-configuration,logging-console -- -D warnings
+          cargo clippy -p rustnet-extensions-logging-console --features configuration -- -D warnings
           cargo clippy -p rustnet-extensions-logging-abstractions --no-default-features -- -D warnings
           cargo clippy -p rustnet-extensions-logging-abstractions --features max_level_warning -- -D warnings
           cargo clippy -p rustnet-extensions-dependency-injection-abstractions --no-default-features -- -D warnings

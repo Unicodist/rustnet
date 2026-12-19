@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 /// `ConsoleLoggerQueueFullMode`: what happens when the output queue is full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "configuration", derive(serde::Serialize, serde::Deserialize))]
 pub enum ConsoleLoggerQueueFullMode {
     /// Block the logging thread until there is room (the default).
     #[default]
@@ -18,6 +19,7 @@ pub enum ConsoleLoggerQueueFullMode {
 
 /// `ConsoleLoggerOptions`
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "configuration", derive(serde::Serialize, serde::Deserialize))]
 pub struct ConsoleLoggerOptions {
     /// `FormatterName`: `simple` (default), `systemd`, `json` or a custom
     /// formatter's name.
@@ -44,6 +46,7 @@ impl Default for ConsoleLoggerOptions {
 
 /// `LoggerColorBehavior`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "configuration", derive(serde::Serialize, serde::Deserialize))]
 pub enum LoggerColorBehavior {
     /// Colors unless the output is redirected or `NO_COLOR` is set.
     #[default]
@@ -56,6 +59,7 @@ pub enum LoggerColorBehavior {
 
 /// `ConsoleFormatterOptions`: the options every built-in formatter has.
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "configuration", derive(serde::Serialize, serde::Deserialize))]
 pub struct ConsoleFormatterOptions {
     /// `IncludeScopes`
     pub include_scopes: bool,
@@ -67,6 +71,7 @@ pub struct ConsoleFormatterOptions {
 
 /// `SimpleConsoleFormatterOptions`
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "configuration", derive(serde::Serialize, serde::Deserialize))]
 pub struct SimpleConsoleFormatterOptions {
     /// `IncludeScopes`
     pub include_scopes: bool,
@@ -93,15 +98,18 @@ pub enum JsonEncoder {
 
 /// `JsonWriterOptions`
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(feature = "configuration", derive(serde::Serialize, serde::Deserialize))]
 pub struct JsonWriterOptions {
     /// `Indented`
     pub indented: bool,
-    /// `Encoder`
+    /// `Encoder` (not read from configuration, as in .NET)
+    #[cfg_attr(feature = "configuration", serde(skip))]
     pub encoder: JsonEncoder,
 }
 
 /// `JsonConsoleFormatterOptions`
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "configuration", derive(serde::Serialize, serde::Deserialize))]
 pub struct JsonConsoleFormatterOptions {
     /// `IncludeScopes`
     pub include_scopes: bool,

@@ -1,7 +1,7 @@
 //! `ConsoleFormatter` and the helpers the built-in formatters share.
 
 use rustnet_extensions_logging::{IExternalScopeProvider, LogEntry, LogLevel};
-use rustnet_system::DateTime;
+use rustnet_system::DateTimeOffset;
 use std::fmt::Write;
 
 /// `ConsoleFormatterNames`
@@ -36,13 +36,13 @@ pub trait ConsoleFormatter: Send + Sync {
 /// `Environment.NewLine`
 pub(crate) const NEW_LINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
-/// The timestamp prefix for a format, or `None` when there is none.
-///
-/// Local time needs `TimeZoneInfo`, which rustnet-system does not have
-/// yet, so timestamps are UTC until it lands.
-pub(crate) fn timestamp(format: Option<&str>, _use_utc: bool) -> Option<String> {
+/// The timestamp prefix for a format, or `None` when there is none: the
+/// current `DateTimeOffset`, local unless `use_utc`, as .NET formats it
+/// (so `zzz` gives the offset).
+pub(crate) fn timestamp(format: Option<&str>, use_utc: bool) -> Option<String> {
     let format = format?;
-    DateTime::utc_now().to_string_format(format).ok()
+    let now = if use_utc { DateTimeOffset::utc_now() } else { DateTimeOffset::now() };
+    now.to_string_format(format).ok()
 }
 
 /// Appends `message`, replacing each line break with `replacement`.
@@ -75,4 +75,18 @@ pub(crate) fn short_level(level: LogLevel) -> Option<&'static str> {
         LogLevel::Critical => "crit",
         LogLevel::None => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_use_dotnet_formats_in_local_or_utc_time() {
+        assert_eq!(timestamp(None, false), None);
+        let utc = timestamp(Some("zzz"), true).unwrap();
+        assert_eq!(utc, "+00:00");
+        let local = timestamp(Some("yyyy-MM-ddTHH:mm:sszzz"), false).unwrap();
+        assert_eq!(local.len(), 25, "{local}");
+    }
 }

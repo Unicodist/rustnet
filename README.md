@@ -73,6 +73,7 @@ See [npm/README.md](npm/README.md) for every command, and
 | [`rustnet-extensions-logging-console`](crates/extensions/logging-console) | `Microsoft.Extensions.Logging.Console` | `add_console()`, simple, systemd and JSON formatters (feature `logging-console`) |
 | [`rustnet-extensions-logging-debug`](crates/extensions/logging-debug) | `Microsoft.Extensions.Logging.Debug` | `add_debug()` (feature `logging-debug`) |
 | [`rustnet-extensions-logging-log`](crates/extensions/logging-log) | — | Bridges to and from the `log` crate (feature `logging-log`) |
+| [`rustnet-extensions-logging-configuration`](crates/extensions/logging-configuration) | `Microsoft.Extensions.Logging.Configuration` | `add_configuration(config.get_section("Logging"))`: levels and provider options from configuration, with reload (feature `logging-configuration`) |
 
 ## Coming from C#
 

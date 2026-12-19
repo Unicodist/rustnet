@@ -15,7 +15,7 @@ use rustnet_extensions_dependency_injection_abstractions::{
 };
 use rustnet_extensions_logging::{
     EventId, IExternalScopeProvider, ILogger, ILoggerProvider, ISupportExternalScope, LogEntry, LogLevel, LogState,
-    LoggerScope, ScopeState,
+    LoggerScope, ProviderAlias, ScopeState,
 };
 use rustnet_extensions_options::IOptionsMonitor;
 use rustnet_system::{Exception, Result};
@@ -149,13 +149,17 @@ impl Injectable for ConsoleLoggerProvider {
     }
 }
 
+impl ProviderAlias for ConsoleLoggerProvider {
+    const ALIAS: Option<&'static str> = Some("Console");
+}
+
 impl ILoggerProvider for ConsoleLoggerProvider {
     fn create_logger(&self, category_name: &str) -> Arc<dyn ILogger> {
         Arc::new(ConsoleLogger { category: category_name.into(), shared: self.shared.clone() })
     }
 
     fn alias(&self) -> Option<&'static str> {
-        Some("Console")
+        <Self as ProviderAlias>::ALIAS
     }
 
     fn as_support_external_scope(&self) -> Option<&dyn ISupportExternalScope> {

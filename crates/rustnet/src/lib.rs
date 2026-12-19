@@ -6,10 +6,10 @@
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
 //! `concurrent`, `linq`, `io`, `dependency-injection`, `options`, `configuration` with its JSON,
-//! environment-variable and command-line providers, `options-configuration` and `logging` are on
-//! by default; `threading` adds `Task`, `CancellationToken` and friends), so an app compiles only
-//! what it uses. See
-//! `ROADMAP.md` in the repository for what is coming next.
+//! environment-variable and command-line providers, `options-configuration`, `logging` and
+//! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
+//! friends, and `logging-console`, `logging-debug` and `logging-log` add log providers), so an
+//! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
 
@@ -169,12 +169,21 @@ pub mod microsoft {
         #[cfg(feature = "logging")]
         pub mod logging {
             pub use rustnet_extensions_logging::*;
+            #[cfg(feature = "logging-configuration")]
+            pub use rustnet_extensions_logging_configuration::LoggingBuilderConfigurationExtensions;
             #[cfg(feature = "logging-console")]
             pub use rustnet_extensions_logging_console::ConsoleLoggerExtensions;
             #[cfg(feature = "logging-debug")]
             pub use rustnet_extensions_logging_debug::DebugLoggerExtensions;
             #[cfg(feature = "logging-log")]
             pub use rustnet_extensions_logging_log::LogCrateLoggerExtensions;
+
+            /// `Microsoft.Extensions.Logging.Configuration` (feature
+            /// `logging-configuration`).
+            #[cfg(feature = "logging-configuration")]
+            pub mod configuration {
+                pub use rustnet_extensions_logging_configuration::*;
+            }
 
             /// `Microsoft.Extensions.Logging.Console`
             #[cfg(feature = "logging-console")]
@@ -226,6 +235,8 @@ pub mod prelude {
     };
     #[cfg(feature = "logging-console")]
     pub use crate::microsoft::extensions::logging::ConsoleLoggerExtensions;
+    #[cfg(feature = "logging-configuration")]
+    pub use crate::microsoft::extensions::logging::LoggingBuilderConfigurationExtensions;
     #[cfg(feature = "logging")]
     pub use crate::microsoft::extensions::logging::{
         EventId, ILogger, ILoggerFactory, LogLevel, Logger, LoggerFactory, LoggingBuilderExtensions,

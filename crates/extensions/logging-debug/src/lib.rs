@@ -19,7 +19,7 @@
 use rustnet_extensions_dependency_injection_abstractions::{IServiceProvider, Injectable, implements};
 use rustnet_extensions_logging::{
     EventId, ILogger, ILoggerProvider, ILoggingBuilder, LogLevel, LogState, LoggerScope, LoggingBuilderExtensions,
-    ScopeState,
+    ProviderAlias, ScopeState,
 };
 use rustnet_system::Exception;
 use std::fmt::Write;
@@ -37,13 +37,17 @@ impl Injectable for DebugLoggerProvider {
     }
 }
 
+impl ProviderAlias for DebugLoggerProvider {
+    const ALIAS: Option<&'static str> = Some("Debug");
+}
+
 impl ILoggerProvider for DebugLoggerProvider {
     fn create_logger(&self, category_name: &str) -> Arc<dyn ILogger> {
         Arc::new(DebugLogger { name: category_name.into() })
     }
 
     fn alias(&self) -> Option<&'static str> {
-        Some("Debug")
+        <Self as ProviderAlias>::ALIAS
     }
 }
 

@@ -32,8 +32,13 @@
 //! Entries are formatted on the logging thread and written by a background
 //! thread through a bounded queue (`max_queue_length`, 2500 by default);
 //! dropping the provider (with the last logger factory or service
-//! provider) writes what is queued. Timestamps are UTC until rustnet-system
-//! has local time zones.
+//! provider) writes what is queued. Timestamps are local time unless
+//! `use_utc_timestamp` is set.
+//!
+//! With the `configuration` feature (on through the umbrella crate's
+//! `logging-configuration`), `add_console()` binds `ConsoleLoggerOptions`
+//! from `Logging:Console` and the formatter options from
+//! `Logging:Console:FormatterOptions`, as .NET does.
 
 mod extensions;
 mod formatter;
@@ -46,6 +51,8 @@ mod simple;
 mod systemd;
 
 pub use extensions::ConsoleLoggerExtensions;
+#[cfg(feature = "configuration")]
+pub use extensions::FormatterOptionsSection;
 pub use formatter::{ConsoleFormatter, ConsoleFormatterNames};
 pub use json::JsonConsoleFormatter;
 pub use options::{

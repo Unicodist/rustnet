@@ -36,15 +36,58 @@ injectable_formatter!(SimpleConsoleFormatter, SimpleConsoleFormatterOptions);
 injectable_formatter!(SystemdConsoleFormatter, ConsoleFormatterOptions);
 injectable_formatter!(JsonConsoleFormatter, JsonConsoleFormatterOptions);
 
+#[cfg(feature = "configuration")]
+mod configuration {
+    use super::*;
+    use rustnet_extensions_dependency_injection_abstractions::ServiceCollection;
+    use rustnet_extensions_logging_configuration::{LoggerProviderOptions, ProviderConfigurationSection};
+
+    /// `Logging:Console:FormatterOptions`, which every built-in formatter's
+    /// options bind from (`ConsoleLoggerFormatterConfigureOptions`).
+    pub struct FormatterOptionsSection;
+
+    impl ProviderConfigurationSection for FormatterOptionsSection {
+        const KEY: Option<&'static str> = Some("FormatterOptions");
+    }
+
+    pub(super) fn register(services: &mut ServiceCollection) {
+        LoggerProviderOptions::register_provider_options::<ConsoleLoggerOptions, ConsoleLoggerProvider>(services);
+        LoggerProviderOptions::register_provider_options_from::<
+            SimpleConsoleFormatterOptions,
+            ConsoleLoggerProvider,
+            FormatterOptionsSection,
+        >(services);
+        LoggerProviderOptions::register_provider_options_from::<
+            ConsoleFormatterOptions,
+            ConsoleLoggerProvider,
+            FormatterOptionsSection,
+        >(services);
+        LoggerProviderOptions::register_provider_options_from::<
+            JsonConsoleFormatterOptions,
+            ConsoleLoggerProvider,
+            FormatterOptionsSection,
+        >(services);
+    }
+}
+
+#[cfg(feature = "configuration")]
+pub use configuration::FormatterOptionsSection;
+
 /// `ConsoleLoggerExtensions`
 pub trait ConsoleLoggerExtensions: ILoggingBuilder {
     /// `AddConsole()`: adds the console provider and the built-in formatters.
+    /// With the `configuration` feature, `ConsoleLoggerOptions` also bind
+    /// from `Logging:Console` and the formatter options from
+    /// `Logging:Console:FormatterOptions` of the configuration given to
+    /// `add_configuration`, and follow its reloads.
     fn add_console(&mut self) -> &mut Self {
         let services = self.services();
         services.add_options::<ConsoleLoggerOptions>();
         services.add_options::<SimpleConsoleFormatterOptions>();
         services.add_options::<ConsoleFormatterOptions>();
         services.add_options::<JsonConsoleFormatterOptions>();
+        #[cfg(feature = "configuration")]
+        configuration::register(services);
         for descriptor in [
             ServiceDescriptor::singleton::<dyn ConsoleFormatter, SimpleConsoleFormatter>(),
             ServiceDescriptor::singleton::<dyn ConsoleFormatter, SystemdConsoleFormatter>(),
@@ -88,7 +131,10 @@ pub trait ConsoleLoggerExtensions: ILoggingBuilder {
 
     /// `AddConsoleFormatter<TFormatter, TOptions>(options => ...)`: registers
     /// a custom formatter (select it with `formatter_name`) and configures
-    /// its options type.
+    /// its options type. To also bind those options from
+    /// `Logging:Console:FormatterOptions` (feature `configuration`), call
+    /// `LoggerProviderOptions::register_provider_options_from::<O,
+    /// ConsoleLoggerProvider, FormatterOptionsSection>(services)`.
     fn add_console_formatter<F, O>(&mut self, configure: impl Fn(&mut O) + Send + Sync + 'static) -> &mut Self
     where
         F: Injectable + ServiceCast<dyn ConsoleFormatter>,

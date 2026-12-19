@@ -1,0 +1,26 @@
+[package]
+name = "rustnet-extensions-logging-configuration"
+description = "Microsoft.Extensions.Logging.Configuration for Rust: logging levels and provider options from the \"Logging\" configuration section."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-logging.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
+rustnet-extensions-primitives.workspace = true
+rustnet-extensions-configuration-abstractions.workspace = true
+rustnet-extensions-configuration.workspace = true
+rustnet-extensions-configuration-binder.workspace = true
+rustnet-extensions-options-configuration-extensions.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+rustnet-extensions-logging-abstractions = { workspace = true, features = ["serde"] }
+rustnet-extensions-logging-console = { workspace = true, features = ["configuration"] }
+rustnet-extensions-logging-debug.workspace = true

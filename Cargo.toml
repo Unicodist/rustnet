@@ -16,6 +16,7 @@ members = [
     "crates/extensions/logging-console",
     "crates/extensions/logging-debug",
     "crates/extensions/logging-log",
+    "crates/extensions/logging-configuration",
     "crates/threading",
     "crates/extensions/primitives",
     "crates/extensions/options",
@@ -74,3 +75,4 @@ rustnet-extensions-logging = { path = "crates/extensions/logging", version = "0.
 rustnet-extensions-logging-console = { path = "crates/extensions/logging-console", version = "0.1.0" }
 rustnet-extensions-logging-debug = { path = "crates/extensions/logging-debug", version = "0.1.0" }
 rustnet-extensions-logging-log = { path = "crates/extensions/logging-log", version = "0.1.0" }
+rustnet-extensions-logging-configuration = { path = "crates/extensions/logging-configuration", version = "0.1.0" }

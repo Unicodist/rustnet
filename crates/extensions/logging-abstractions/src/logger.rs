@@ -184,6 +184,22 @@ pub trait ILoggerProvider: Send + Sync {
     }
 }
 
+/// `[ProviderAlias("...")]`: the short name a logger provider's filter
+/// rules and configuration section use (`Logging:Console:...`). Implement it
+/// for providers whose options come from configuration (see
+/// `rustnet-extensions-logging-configuration`); keep
+/// [`ILoggerProvider::alias`] returning the same value.
+pub trait ProviderAlias: 'static {
+    /// The alias, such as `"Console"`. `None` when the provider has none.
+    const ALIAS: Option<&'static str>;
+
+    /// The provider's type name, which configuration also matches when it
+    /// is a single key. Defaults to [`std::any::type_name`].
+    fn provider_type_name() -> &'static str {
+        std::any::type_name::<Self>()
+    }
+}
+
 /// `ILoggerFactory`: creates loggers and owns the providers.
 pub trait ILoggerFactory: Send + Sync {
     /// `CreateLogger(categoryName)`: loggers are cached by category.

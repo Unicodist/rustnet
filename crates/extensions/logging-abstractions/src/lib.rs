@@ -76,7 +76,7 @@ pub use event_id::EventId;
 pub use log_level::LogLevel;
 pub use logger::{
     ILogger, ILoggerFactory, ILoggerProvider, LogEntry, Logger, LoggerExtensions, LoggerFactoryExtensions,
-    LoggerLevelExtensions, NullLogger, NullLoggerFactory, NullLoggerProvider, category_name_of,
+    LoggerLevelExtensions, NullLogger, NullLoggerFactory, NullLoggerProvider, ProviderAlias, category_name_of,
 };
 pub use scope::{
     IExternalScopeProvider, ISupportExternalScope, LoggerExternalScopeProvider, LoggerScope, LoggerScopeFutureExt,

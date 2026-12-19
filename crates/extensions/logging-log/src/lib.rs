@@ -30,7 +30,7 @@ use log::kv::{self, Key, Value, VisitSource};
 use rustnet_extensions_dependency_injection_abstractions::{IServiceProvider, Injectable, implements};
 use rustnet_extensions_logging::{
     EventId, ILogger, ILoggerFactory, ILoggerProvider, ILoggingBuilder, LogLevel, LogState, LogValue, LoggerScope,
-    LoggingBuilderExtensions, ScopeState,
+    LoggingBuilderExtensions, ProviderAlias, ScopeState,
 };
 use rustnet_system::Exception;
 use std::cell::Cell;
@@ -176,13 +176,17 @@ impl Injectable for LogCrateLoggerProvider {
     }
 }
 
+impl ProviderAlias for LogCrateLoggerProvider {
+    const ALIAS: Option<&'static str> = Some("Log");
+}
+
 impl ILoggerProvider for LogCrateLoggerProvider {
     fn create_logger(&self, category_name: &str) -> Arc<dyn ILogger> {
         Arc::new(LogCrateLogger { target: category_name.into() })
     }
 
     fn alias(&self) -> Option<&'static str> {
-        Some("Log")
+        <Self as ProviderAlias>::ALIAS
     }
 }
 

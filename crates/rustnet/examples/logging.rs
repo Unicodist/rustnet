@@ -1,11 +1,11 @@
 //! Logging the .NET way: `services.AddLogging(...)`, `ILogger<T>` injected
-//! into a service, structured message templates, scopes and filters.
+//! into a service, structured message templates, scopes, and levels and
+//! console options read from the `Logging` section of `appsettings.json`.
 //!
 //! ```csharp
 //! services.AddLogging(logging => logging
-//!     .AddSimpleConsole(o => { o.IncludeScopes = true; o.TimestampFormat = "HH:mm:ss "; })
-//!     .SetMinimumLevel(LogLevel.Debug)
-//!     .AddFilter("Noisy", LogLevel.Warning));
+//!     .AddConfiguration(config.GetSection("Logging"))
+//!     .AddSimpleConsole(o => o.TimestampFormat = "HH:mm:ss "));
 //! ```
 //!
 //! Run with `cargo run --example logging --features logging-console`.
@@ -35,17 +35,23 @@ impl OrderService {
     }
 }
 
+const APPSETTINGS: &str = r#"{
+  "Logging": {
+    "LogLevel": { "Default": "Debug", "Noisy": "Warning" },
+    "Console": { "FormatterOptions": { "IncludeScopes": true } }
+  }
+}"#;
+
 fn main() -> rustnet::system::Result<()> {
+    // An app would use `.add_json_file_with("appsettings.json", true, true)`.
+    let config = ConfigurationBuilder::new().add_json_stream(APPSETTINGS.as_bytes())?.build()?;
+
     let mut services = ServiceCollection::new();
     services
         .add_logging(|logging| {
             logging
-                .add_simple_console(|o| {
-                    o.include_scopes = true;
-                    o.timestamp_format = Some("HH:mm:ss ".into());
-                })
-                .set_minimum_level(LogLevel::Debug)
-                .add_filter("Noisy", LogLevel::Warning)
+                .add_configuration(config.get_section("Logging"))
+                .add_simple_console(|o| o.timestamp_format = Some("HH:mm:ss ".into()))
         })
         .add_singleton::<OrderService, OrderService>();
 

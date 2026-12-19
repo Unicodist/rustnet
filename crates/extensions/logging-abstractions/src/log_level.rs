@@ -98,6 +98,44 @@ impl fmt::Display for LogLevel {
     }
 }
 
+/// Serialized as its name (`"Warning"`); deserialized like
+/// [`LogLevel::parse`], from a name in any case or a number from 0 to 6, the
+/// way the .NET configuration binder reads enums.
+#[cfg(feature = "serde")]
+impl serde::Serialize for LogLevel {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for LogLevel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = LogLevel;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a LogLevel name or a number from 0 to 6")
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> std::result::Result<LogLevel, E> {
+                LogLevel::try_parse(value).ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(value), &self))
+            }
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<LogLevel, E> {
+                u8::try_from(value)
+                    .ok()
+                    .and_then(LogLevel::from_u8)
+                    .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Unsigned(value), &self))
+            }
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> std::result::Result<LogLevel, E> {
+                u64::try_from(value)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(value), &self))
+                    .and_then(|v| self.visit_u64(v))
+            }
+        }
+        deserializer.deserialize_str(Visitor)
+    }
+}
+
 impl FromStr for LogLevel {
     type Err = Exception;
     fn from_str(s: &str) -> Result<Self> {

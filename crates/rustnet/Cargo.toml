@@ -22,6 +22,7 @@ default = [
     "configuration-command-line",
     "options-configuration",
     "logging",
+    "logging-configuration",
 ]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
@@ -70,6 +71,15 @@ logging-console = ["logging", "dep:rustnet-extensions-logging-console"]
 logging-debug = ["logging", "dep:rustnet-extensions-logging-debug"]
 ## Bridges rustnet logging and the `log` crate both ways (`add_log_crate()`, `install`)
 logging-log = ["logging", "dep:rustnet-extensions-logging-log"]
+## `Microsoft.Extensions.Logging.Configuration`: `add_configuration(config.get_section("Logging"))`
+## reads log levels, and providers bind their options from it (`Logging:Console`)
+logging-configuration = [
+    "logging",
+    "configuration",
+    "dep:rustnet-extensions-logging-configuration",
+    "rustnet-extensions-logging/serde",
+    "rustnet-extensions-logging-console?/configuration",
+]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -95,6 +105,7 @@ rustnet-extensions-logging = { workspace = true, optional = true }
 rustnet-extensions-logging-console = { workspace = true, optional = true }
 rustnet-extensions-logging-debug = { workspace = true, optional = true }
 rustnet-extensions-logging-log = { workspace = true, optional = true }
+rustnet-extensions-logging-configuration = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
