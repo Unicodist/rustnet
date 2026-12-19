@@ -14,11 +14,11 @@
 /// The `System` namespace.
 pub mod system {
     pub use rustnet_system::{
-        Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DayOfWeek, DisposeAsyncFuture,
-        DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable, IConvertible, IDisposable, IFormattable,
-        INumberBase, IParsable, Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign,
-        MidpointRounding, Result, StringExtensions, TimeSpan, TypeCode, Using, string, throw, throw_if_null, using,
-        using_async,
+        AdjustmentRule, Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DateTimeOffset,
+        DayOfWeek, DisposeAsyncFuture, DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable, IConvertible,
+        IDisposable, IFormattable, INumberBase, IParsable, Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat,
+        MathMinMax, MathSign, MidpointRounding, Result, StringExtensions, TimeSpan, TimeZoneInfo, TransitionTime,
+        TypeCode, Using, ZonedTime, string, throw, throw_if_null, using, using_async,
     };
 
     /// `System.Globalization`
