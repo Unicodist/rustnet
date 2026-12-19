@@ -53,9 +53,9 @@ mod tests;
 ///
 /// # Environment variables on Unix
 ///
-/// As in .NET, the first call to [`set_environment_variable`] (or
-/// [`get_environment_variables`]) takes a private copy of the process
-/// environment, and every later read and write goes to that copy. The real
+/// As in .NET, the first call to [`set_environment_variable`] takes a
+/// private copy of the process environment, and every later read and write
+/// goes to that copy. The real
 /// environment of the process (`environ`) is never modified, because
 /// `setenv` is not thread-safe (it is why `std::env::set_var` is `unsafe`).
 /// So `std::env::var` does not see variables set here; read them with
@@ -65,7 +65,6 @@ mod tests;
 /// thread-safe there, so `std::env::var` sees the change too.
 ///
 /// [`set_environment_variable`]: Environment::set_environment_variable
-/// [`get_environment_variables`]: Environment::get_environment_variables
 /// [`get_environment_variable`]: Environment::get_environment_variable
 #[derive(Debug, Clone, Copy)]
 pub struct Environment;

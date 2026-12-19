@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_BUFFER_OVERFLOW, ERROR_ENVVAR_NOT_FOUND, ERROR_FILE_NOT_FOUND,
     ERROR_FILENAME_EXCED_RANGE, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
-    FILETIME, GetLastError, HANDLE,
+    FILETIME, GetLastError, HANDLE, SetLastError,
 };
 use windows_sys::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows_sys::Win32::Security::{
@@ -109,6 +109,10 @@ pub(super) fn get_variable(variable: &str) -> Option<String> {
     let name = wide(variable);
     let mut buf = vec![0u16; 128];
     loop {
+        // A successful call does not reset the last error, and 0 is also
+        // the length of an empty value, so clear it first.
+        // SAFETY: SetLastError has no preconditions.
+        unsafe { SetLastError(0) };
         // SAFETY: name is NUL-terminated; buf is writable for its length.
         let len = unsafe { GetEnvironmentVariableW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
         if len == 0 {
