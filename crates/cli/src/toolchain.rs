@@ -177,11 +177,10 @@ pub fn locate_user() -> Option<Toolchain> {
         env::var_os("CARGO").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| find_on_path("cargo")).or_else(
             || Some(user_cargo_home()?.join("bin").join(format!("cargo{EXE_SUFFIX}"))).filter(|p| p.is_file()),
         )?;
-    // Run from a neutral folder so a rust-toolchain.toml in the current one
-    // doesn't pick (or download) a different toolchain for the check.
+    // Checked from the current folder on purpose: a rust-toolchain.toml there
+    // picks the toolchain the build will use, so that is the one to check.
     let works = Command::new(&cargo)
         .arg("--version")
-        .current_dir(env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
