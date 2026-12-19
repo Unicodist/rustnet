@@ -23,6 +23,7 @@ use syn::{
 /// | `Arc<T>` | `get_required_service::<T>()` | `T` constructor parameter |
 /// | `Option<Arc<T>>` | `get_service::<T>()` | `T? t = null` |
 /// | `Vec<Arc<T>>` | `get_services::<T>()` | `IEnumerable<T>` |
+/// | any other `T: FromServiceProvider`, e.g. `Logger<Self>` | `T::from_service_provider(services)` | open generic such as `ILogger<T>` |
 /// | any, with `#[inject(default)]` | `Default::default()` | not injected |
 ///
 /// `#[inject(key = "name")]` (or an integer) resolves a keyed service, like
@@ -46,10 +47,18 @@ enum Shape {
     All(Type),
 }
 
+enum DependencyPlan {
+    None,
+    /// One `Dependency` expression.
+    One(TokenStream2),
+    /// The dependencies a `FromServiceProvider` field type reports.
+    Extend(Type),
+}
+
 struct FieldPlan {
     member: TokenStream2,
     resolve: TokenStream2,
-    dependency: Option<TokenStream2>,
+    dependency: DependencyPlan,
 }
 
 fn default_crate_path() -> syn::Result<Path> {
@@ -146,14 +155,27 @@ fn plan_field(index: usize, field: &syn::Field, krate: &Path) -> syn::Result<Fie
         if key.is_some() {
             return Err(syn::Error::new(field.span(), "`default` and `key` cannot be combined"));
         }
-        return Ok(FieldPlan { member, resolve: quote!(::core::default::Default::default()), dependency: None });
+        return Ok(FieldPlan {
+            member,
+            resolve: quote!(::core::default::Default::default()),
+            dependency: DependencyPlan::None,
+        });
     }
-    let shape = classify(&field.ty).ok_or_else(|| {
-        syn::Error::new(
-            field.ty.span(),
-            "injected fields must be Arc<T>, Option<Arc<T>> or Vec<Arc<T>>; mark other fields #[inject(default)]",
-        )
-    })?;
+    let Some(shape) = classify(&field.ty) else {
+        if key.is_some() {
+            return Err(syn::Error::new(
+                field.ty.span(),
+                "`key` needs an Arc<T>, Option<Arc<T>> or Vec<Arc<T>> field; \
+                 FromServiceProvider fields resolve their own services",
+            ));
+        }
+        let ty = &field.ty;
+        return Ok(FieldPlan {
+            member,
+            resolve: quote!(<#ty as #krate::FromServiceProvider>::from_service_provider(services)?),
+            dependency: DependencyPlan::Extend(ty.clone()),
+        });
+    };
     let key_opt = match &key {
         Some(k) => quote!(::core::option::Option::Some(#krate::ServiceKey::from(#k))),
         None => quote!(::core::option::Option::None),
@@ -167,7 +189,7 @@ fn plan_field(index: usize, field: &syn::Field, krate: &Path) -> syn::Result<Fie
         (Shape::All(t), Some(k)) => (quote!(services.get_keyed_services::<#t>(#k)?), quote!(All), t),
     };
     let dependency = quote!(#krate::Dependency::of::<#svc>(#krate::DependencyKind::#kind, #key_opt));
-    Ok(FieldPlan { member, resolve, dependency: Some(dependency) })
+    Ok(FieldPlan { member, resolve, dependency: DependencyPlan::One(dependency) })
 }
 
 fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
@@ -217,7 +239,21 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         }
         Fields::Unit => quote!(Self),
     };
-    let dependencies: Vec<&TokenStream2> = plans.iter().filter_map(|p| p.dependency.as_ref()).collect();
+    let direct: Vec<&TokenStream2> =
+        plans.iter().filter_map(|p| if let DependencyPlan::One(d) = &p.dependency { Some(d) } else { None }).collect();
+    let extended: Vec<&Type> = plans
+        .iter()
+        .filter_map(|p| if let DependencyPlan::Extend(t) = &p.dependency { Some(t) } else { None })
+        .collect();
+    let dependencies = if extended.is_empty() {
+        quote!(::std::vec![#(#direct),*])
+    } else {
+        quote!({
+            let mut dependencies = ::std::vec![#(#direct),*];
+            #(dependencies.extend(<#extended as #krate::FromServiceProvider>::dependencies());)*
+            dependencies
+        })
+    };
 
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
@@ -247,7 +283,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             }
 
             fn dependencies() -> ::std::vec::Vec<#krate::Dependency> {
-                ::std::vec![#(#dependencies),*]
+                #dependencies
             }
         }
         #(#casts)*

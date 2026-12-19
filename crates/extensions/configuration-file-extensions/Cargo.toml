@@ -1,0 +1,13 @@
+[package]
+name = "rustnet-extensions-configuration-file-extensions"
+description = "Microsoft.Extensions.Configuration.FileExtensions for Rust: file-based providers, base path, reload on change."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-primitives.workspace = true
+rustnet-extensions-configuration.workspace = true

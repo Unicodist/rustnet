@@ -1,0 +1,12 @@
+[package]
+name = "rustnet-extensions-configuration-abstractions"
+description = "Microsoft.Extensions.Configuration.Abstractions for Rust: IConfiguration, IConfigurationSection, IConfigurationProvider."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-primitives.workspace = true

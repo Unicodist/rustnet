@@ -2,8 +2,8 @@
 //!
 //! Like .NET, a `DateTime` is a count of 100-nanosecond ticks since
 //! 0001-01-01T00:00:00 in the proleptic Gregorian calendar, plus a
-//! [`DateTimeKind`]. Time zone conversion (`TimeZoneInfo`, `ToLocalTime`) is
-//! planned for a later phase, so this phase only produces UTC "now" values.
+//! [`DateTimeKind`]. `Local` values use the operating system's zone through
+//! [`TimeZoneInfo::local`](crate::TimeZoneInfo::local).
 
 use crate::{Exception, Result, TimeSpan};
 use std::fmt;
@@ -36,6 +36,12 @@ impl DayOfWeek {
     const ALL: [DayOfWeek; 7] =
         [Self::Sunday, Self::Monday, Self::Tuesday, Self::Wednesday, Self::Thursday, Self::Friday, Self::Saturday];
 
+    /// The day for a number 0–6 (0 = Sunday), wrapping larger numbers.
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    pub(crate) fn from_number(n: u32) -> DayOfWeek {
+        Self::ALL[(n % 7) as usize]
+    }
+
     fn name(self) -> &'static str {
         ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][self as usize]
     }
@@ -47,27 +53,13 @@ impl fmt::Display for DayOfWeek {
     }
 }
 
-const MONTH_NAMES: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 const DAYS_TO_MONTH_365: [i64; 13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
 const DAYS_TO_MONTH_366: [i64; 13] = [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366];
 const DAYS_PER_400_YEARS: i64 = 146_097;
 const DAYS_PER_100_YEARS: i64 = 36_524;
 const DAYS_PER_4_YEARS: i64 = 1_461;
-const MAX_TICKS: i64 = 3_155_378_975_999_999_999;
-const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+pub(crate) const MAX_TICKS: i64 = 3_155_378_975_999_999_999;
+pub(crate) const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 
 /// `System.DateTime`
 ///
@@ -83,15 +75,21 @@ const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 pub struct DateTime {
     ticks: i64,
     kind: DateTimeKind,
+    /// .NET's `KindLocalAmbiguousDst`: a `Local` value in a repeated hour that
+    /// was produced from daylight time, so converting it back to UTC uses the
+    /// daylight offset.
+    local_ambiguous_dst: bool,
 }
 
 impl DateTime {
     /// `DateTime.MinValue`
-    pub const MIN_VALUE: DateTime = DateTime { ticks: 0, kind: DateTimeKind::Unspecified };
+    pub const MIN_VALUE: DateTime = DateTime { ticks: 0, kind: DateTimeKind::Unspecified, local_ambiguous_dst: false };
     /// `DateTime.MaxValue`
-    pub const MAX_VALUE: DateTime = DateTime { ticks: MAX_TICKS, kind: DateTimeKind::Unspecified };
+    pub const MAX_VALUE: DateTime =
+        DateTime { ticks: MAX_TICKS, kind: DateTimeKind::Unspecified, local_ambiguous_dst: false };
     /// `DateTime.UnixEpoch`
-    pub const UNIX_EPOCH: DateTime = DateTime { ticks: UNIX_EPOCH_TICKS, kind: DateTimeKind::Utc };
+    pub const UNIX_EPOCH: DateTime =
+        DateTime { ticks: UNIX_EPOCH_TICKS, kind: DateTimeKind::Utc, local_ambiguous_dst: false };
 
     /// `new DateTime(year, month, day)`
     pub fn new(year: i32, month: u32, day: u32) -> Result<DateTime> {
@@ -129,7 +127,7 @@ impl DateTime {
         let ticks = days * TimeSpan::TICKS_PER_DAY
             + TimeSpan::from_hms(hour as i64, minute as i64, second as i64).ticks()
             + millisecond as i64 * TimeSpan::TICKS_PER_MILLISECOND;
-        Ok(Self { ticks, kind: DateTimeKind::Unspecified })
+        Ok(Self { ticks, kind: DateTimeKind::Unspecified, local_ambiguous_dst: false })
     }
 
     /// `new DateTime(ticks, kind)`
@@ -140,13 +138,58 @@ impl DateTime {
                 "Ticks must be between DateTime.MinValue.Ticks and DateTime.MaxValue.Ticks.",
             ));
         }
-        Ok(Self { ticks, kind })
+        Ok(Self { ticks, kind, local_ambiguous_dst: false })
     }
 
     /// `DateTime.UtcNow`
     pub fn utc_now() -> DateTime {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        Self { ticks: UNIX_EPOCH_TICKS + (since.as_nanos() / 100) as i64, kind: DateTimeKind::Utc }
+        Self {
+            ticks: UNIX_EPOCH_TICKS
+                + since.as_secs() as i64 * TimeSpan::TICKS_PER_SECOND
+                + i64::from(since.subsec_nanos() / 100),
+            kind: DateTimeKind::Utc,
+            local_ambiguous_dst: false,
+        }
+    }
+
+    /// `DateTime.Now`: the local time, with `Kind` `Local`.
+    pub fn now() -> DateTime {
+        Self::utc_now().to_local_time()
+    }
+
+    /// `DateTime.Today`: the local date at midnight, with `Kind` `Local`.
+    pub fn today() -> DateTime {
+        Self::now().date()
+    }
+
+    /// `ToLocalTime()`: `Local` values are returned as they are; `Utc` and
+    /// `Unspecified` values are treated as UTC and converted.
+    pub fn to_local_time(&self) -> DateTime {
+        if self.kind == DateTimeKind::Local {
+            return *self;
+        }
+        let (ticks, ambiguous) = crate::TimeZoneInfo::utc_to_local_ticks(self.ticks);
+        Self::local_with_ambiguity(ticks, ambiguous)
+    }
+
+    /// `ToUniversalTime()`: `Utc` values are returned as they are; `Local`
+    /// and `Unspecified` values are treated as local time and converted.
+    /// A skipped local time uses the standard offset, as in .NET.
+    pub fn to_universal_time(&self) -> DateTime {
+        if self.kind == DateTimeKind::Utc {
+            return *self;
+        }
+        Self::from_raw(crate::TimeZoneInfo::local_to_utc_ticks(*self), DateTimeKind::Utc)
+    }
+
+    /// `IsDaylightSavingTime()`: whether a `Local` (or `Unspecified`) value
+    /// falls in the local zone's daylight saving time.
+    pub fn is_daylight_saving_time(&self) -> bool {
+        if self.kind == DateTimeKind::Utc {
+            return false;
+        }
+        crate::TimeZoneInfo::local().is_daylight_saving_time(*self)
     }
 
     /// `DateTimeOffset.FromUnixTimeSeconds(s).UtcDateTime`
@@ -163,9 +206,24 @@ impl DateTime {
         (self.ticks - UNIX_EPOCH_TICKS).div_euclid(TimeSpan::TICKS_PER_SECOND)
     }
 
+    /// A value whose ticks are already range-checked.
+    pub(crate) const fn from_raw(ticks: i64, kind: DateTimeKind) -> DateTime {
+        DateTime { ticks, kind, local_ambiguous_dst: false }
+    }
+
+    /// A `Local` value that may sit in a repeated hour (`KindLocalAmbiguousDst`).
+    pub(crate) const fn local_with_ambiguity(ticks: i64, ambiguous_dst: bool) -> DateTime {
+        DateTime { ticks, kind: DateTimeKind::Local, local_ambiguous_dst: ambiguous_dst }
+    }
+
+    /// `DateTime.IsAmbiguousDaylightSavingTime()`
+    pub(crate) fn is_ambiguous_daylight_saving_time(&self) -> bool {
+        self.local_ambiguous_dst
+    }
+
     /// `DateTime.SpecifyKind(value, kind)`
     pub fn specify_kind(self, kind: DateTimeKind) -> DateTime {
-        Self { ticks: self.ticks, kind }
+        Self { ticks: self.ticks, kind, local_ambiguous_dst: false }
     }
 
     /// `DateTime.IsLeapYear(year)`
@@ -236,7 +294,7 @@ impl DateTime {
     }
     /// `Date`: the same day at midnight.
     pub fn date(&self) -> DateTime {
-        Self { ticks: self.ticks - self.ticks % TimeSpan::TICKS_PER_DAY, kind: self.kind }
+        Self { ticks: self.ticks - self.ticks % TimeSpan::TICKS_PER_DAY, ..*self }
     }
     /// `TimeOfDay`
     pub fn time_of_day(&self) -> TimeSpan {
@@ -255,7 +313,7 @@ impl DateTime {
                 "The added or subtracted value results in an un-representable DateTime.",
             )
         })?;
-        Ok(Self { ticks, kind: self.kind })
+        Ok(Self { ticks, ..*self })
     }
     /// `Subtract(value)`
     pub fn subtract(&self, value: TimeSpan) -> Result<DateTime> {
@@ -265,7 +323,7 @@ impl DateTime {
                 "The added or subtracted value results in an un-representable DateTime.",
             )
         })?;
-        Ok(Self { ticks, kind: self.kind })
+        Ok(Self { ticks, ..*self })
     }
 
     fn add_scaled(&self, value: f64, scale: i64, param: &str) -> Result<DateTime> {
@@ -315,7 +373,7 @@ impl DateTime {
         }
         let nd = d.min(Self::days_in_month(ny, nm)?);
         let days = date_to_days(ny, nm, nd)?;
-        Ok(Self { ticks: days * TimeSpan::TICKS_PER_DAY + self.ticks % TimeSpan::TICKS_PER_DAY, kind: self.kind })
+        Ok(Self { ticks: days * TimeSpan::TICKS_PER_DAY + self.ticks % TimeSpan::TICKS_PER_DAY, ..*self })
     }
 
     /// `AddYears(years)`
@@ -329,167 +387,17 @@ impl DateTime {
     /// `ToString(format)` in the invariant culture.
     ///
     /// Standard formats: `d`, `D`, `f`, `F`, `g`, `G`, `M`/`m`, `O`/`o`,
-    /// `R`/`r`, `s`, `t`, `T`, `u`, `U`, `Y`/`y`. Any other single character
-    /// is rejected with `FormatException`, as in .NET.
+    /// `R`/`r`, `s`, `t`, `T`, `u`, `U`, `Y`/`y`; any other single character
+    /// fails with `FormatException`, as in .NET.
     ///
-    /// Custom specifiers: `y`…`yyyyy`, `M`…`MMMM`, `d`…`dddd`, `h`, `hh`,
-    /// `H`, `HH`, `m`, `mm`, `s`, `ss`, `f`…`fffffff`, `F`…`FFFFFFF`, `t`,
-    /// `tt`, `g`, `K`, `z`, `zz`, `zzz`, `'literal'`, `"literal"`, `\c` and
-    /// `%c` (a lone custom specifier).
-    ///
-    /// Time zone offsets (`K`, `z`) are known only for `Utc` values (`Z` and
-    /// `+00:00`). A `Local` value has no known offset until `TimeZoneInfo`
-    /// lands (roadmap phase 7), so formatting it with `K`, `z` or `R` fails
-    /// with `FormatException` rather than writing a wrong time. `U` converts
-    /// to UTC in .NET, so it accepts only `Utc` values for now.
+    /// Custom specifiers: `y`…, `M`…`MMMM`, `d`…`dddd`, `h`, `hh`, `H`, `HH`,
+    /// `m`, `mm`, `s`, `ss`, `f`…`fffffff`, `F`…`FFFFFFF`, `t`, `tt`, `g`,
+    /// `K`, `z`, `zz`, `zzz`, `:`, `/`, `'literal'`, `"literal"`, `\c` and `%c`.
+    /// `K` and `z` use the local zone's offset for `Local` values (and `z`
+    /// for `Unspecified` ones, like .NET); `U` converts to UTC first.
     pub fn to_string_format(&self, format: &str) -> Result<String> {
-        let pattern = match format {
-            "" | "G" => "MM/dd/yyyy HH:mm:ss",
-            "d" => "MM/dd/yyyy",
-            "D" => "dddd, dd MMMM yyyy",
-            "f" => "dddd, dd MMMM yyyy HH:mm",
-            "F" => "dddd, dd MMMM yyyy HH:mm:ss",
-            "g" => "MM/dd/yyyy HH:mm",
-            "M" | "m" => "MMMM dd",
-            "O" | "o" => "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK",
-            "R" | "r" => {
-                if self.kind == DateTimeKind::Local {
-                    return Err(Exception::format(
-                        "The 'R' format needs the local time zone offset to convert to GMT, which is not supported yet.",
-                    ));
-                }
-                "ddd, dd MMM yyyy HH':'mm':'ss 'GMT'"
-            }
-            "s" => "yyyy'-'MM'-'dd'T'HH':'mm':'ss",
-            "t" => "HH:mm",
-            "T" => "HH:mm:ss",
-            "u" => "yyyy'-'MM'-'dd HH':'mm':'ss'Z'",
-            "U" => {
-                // .NET converts Local and Unspecified values to UTC first.
-                if self.kind != DateTimeKind::Utc {
-                    return Err(Exception::format(
-                        "The 'U' format needs the local time zone offset to convert to UTC, which is not supported yet.",
-                    ));
-                }
-                "dddd, dd MMMM yyyy HH:mm:ss"
-            }
-            "Y" | "y" => "yyyy MMMM",
-            other if other.chars().count() == 1 => {
-                return Err(Exception::format("Input string was not in a correct format."));
-            }
-            other => other,
-        };
-        self.format_custom(pattern)
-    }
-
-    fn format_custom(&self, pattern: &str) -> Result<String> {
-        use std::fmt::Write;
-        let invalid = || Exception::format("Input string was not in a correct format.");
-        let local_offset = || {
-            Exception::format(
-                "Formatting the offset of a Local DateTime needs TimeZoneInfo, which is not supported yet.",
-            )
-        };
-        let (year, month, day) = self.ymd();
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut out = String::with_capacity(pattern.len() + 16);
-        let mut i = 0;
-        let mut single = false;
-        while i < chars.len() {
-            let c = chars[i];
-            let mut run = 1;
-            // After `%`, exactly one character is formatted as a specifier.
-            while !single && i + run < chars.len() && chars[i + run] == c {
-                run += 1;
-            }
-            single = false;
-            // `write!` into a String cannot fail.
-            let _ = match c {
-                'y' => match run {
-                    1 => write!(out, "{}", year % 100),
-                    2 => write!(out, "{:02}", year % 100),
-                    n => write!(out, "{year:0n$}"),
-                },
-                'M' => match run {
-                    1 => write!(out, "{month}"),
-                    2 => write!(out, "{month:02}"),
-                    3 => write!(out, "{}", &MONTH_NAMES[month as usize - 1][..3]),
-                    _ => write!(out, "{}", MONTH_NAMES[month as usize - 1]),
-                },
-                'd' => match run {
-                    1 => write!(out, "{day}"),
-                    2 => write!(out, "{day:02}"),
-                    3 => write!(out, "{}", &self.day_of_week().name()[..3]),
-                    _ => write!(out, "{}", self.day_of_week().name()),
-                },
-                'H' => push_num(&mut out, self.hour(), run),
-                'h' => push_num(&mut out, (self.hour() + 11) % 12 + 1, run),
-                'm' => push_num(&mut out, self.minute(), run),
-                's' => push_num(&mut out, self.second(), run),
-                'f' | 'F' => {
-                    if run > 7 {
-                        return Err(invalid());
-                    }
-                    let frac = (self.ticks % TimeSpan::TICKS_PER_SECOND) / 10i64.pow(7 - run as u32);
-                    if c == 'f' {
-                        write!(out, "{frac:0run$}")
-                    } else if frac == 0 {
-                        // `F` drops trailing zeros, and a preceding '.' when nothing is left.
-                        if out.ends_with('.') {
-                            out.pop();
-                        }
-                        Ok(())
-                    } else {
-                        let digits = format!("{frac:0run$}");
-                        write!(out, "{}", digits.trim_end_matches('0'))
-                    }
-                }
-                't' => {
-                    let ampm = if self.hour() < 12 { "AM" } else { "PM" };
-                    write!(out, "{}", if run == 1 { &ampm[..1] } else { ampm })
-                }
-                'g' => write!(out, "A.D."),
-                'K' => {
-                    run = 1;
-                    match self.kind {
-                        DateTimeKind::Utc => write!(out, "Z"),
-                        DateTimeKind::Unspecified => Ok(()),
-                        DateTimeKind::Local => return Err(local_offset()),
-                    }
-                }
-                'z' => {
-                    if self.kind != DateTimeKind::Utc {
-                        return Err(local_offset());
-                    }
-                    write!(out, "{}", ["+0", "+00", "+00:00"][run.min(3) - 1])
-                }
-                '\'' | '"' => {
-                    let close = chars[i + 1..].iter().position(|&x| x == c).ok_or_else(invalid)?;
-                    out.extend(&chars[i + 1..i + 1 + close]);
-                    i += close + 2;
-                    continue;
-                }
-                '\\' => {
-                    out.push(*chars.get(i + 1).ok_or_else(invalid)?);
-                    i += 2;
-                    continue;
-                }
-                '%' => {
-                    // `%d` means the custom specifier `d` on its own; `%%` is invalid.
-                    if chars.get(i + 1).is_none_or(|&n| n == '%') {
-                        return Err(invalid());
-                    }
-                    i += 1;
-                    single = true;
-                    continue;
-                }
-                other => {
-                    run = 1;
-                    write!(out, "{other}")
-                }
-            };
-            i += run;
-        }
+        let mut out = String::with_capacity(32);
+        crate::date_format::format(&mut out, *self, format, None)?;
         Ok(out)
     }
 
@@ -551,12 +459,7 @@ fn parse_digits<T: FromStr>(s: &str, len: usize) -> Option<T> {
     if s.len() == len && s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
 }
 
-fn push_num(out: &mut String, value: u32, run: usize) -> std::fmt::Result {
-    use std::fmt::Write;
-    if run >= 2 { write!(out, "{value:02}") } else { write!(out, "{value}") }
-}
-
-fn date_to_days(year: i32, month: u32, day: u32) -> Result<i64> {
+pub(crate) fn date_to_days(year: i32, month: u32, day: u32) -> Result<i64> {
     if !(1..=9999).contains(&year) {
         return Err(Exception::argument_out_of_range("year", "Year must be between 1 and 9999."));
     }
@@ -575,7 +478,7 @@ fn date_to_days(year: i32, month: u32, day: u32) -> Result<i64> {
     Ok(y * 365 + y / 4 - y / 100 + y / 400 + table[month as usize - 1] + day as i64 - 1)
 }
 
-fn days_to_date(days: i64) -> (i32, u32, u32) {
+pub(crate) fn days_to_date(days: i64) -> (i32, u32, u32) {
     let mut n = days;
     let y400 = n / DAYS_PER_400_YEARS;
     n -= y400 * DAYS_PER_400_YEARS;
@@ -618,9 +521,11 @@ impl Ord for DateTime {
 }
 
 impl fmt::Display for DateTime {
-    /// The general ("G") format in the invariant culture: `MM/dd/yyyy HH:mm:ss`.
+    /// `ToString()`: the invariant "G" format, `MM/dd/yyyy HH:mm:ss`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.format_custom("MM/dd/yyyy HH:mm:ss").map_err(|_| fmt::Error)?)
+        let mut out = String::with_capacity(19);
+        crate::date_format::format(&mut out, *self, "", None).map_err(|_| fmt::Error)?;
+        f.write_str(&out)
     }
 }
 
@@ -658,14 +563,14 @@ impl crate::IFormattable for DateTime {
         format: &str,
         _provider: Option<&dyn crate::globalization::IFormatProvider>,
     ) -> Result<()> {
-        destination.push_str(&DateTime::to_string_format(self, format)?);
-        Ok(())
+        crate::date_format::format(destination, *self, format, None)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TimeZoneInfo;
 
     #[test]
     fn iformattable_appends() {
@@ -754,10 +659,20 @@ mod tests {
             assert!(d.to_string_format(bad).is_err(), "{bad}");
         }
         let local = d.specify_kind(DateTimeKind::Local);
-        assert!(local.to_string_format("o").is_err());
-        assert!(local.to_string_format("zz").is_err());
-        assert!(local.to_string_format("R").is_err());
-        assert!(d.specify_kind(DateTimeKind::Unspecified).to_string_format("U").is_err());
+        // Local values format with the local machine's offset for that instant.
+        let offset = TimeZoneInfo::local().get_utc_offset(local);
+        let sign = if offset.ticks() < 0 { '-' } else { '+' };
+        let expected =
+            format!("2026-03-07T14:05:09.0420000{sign}{:02}:{:02}", offset.hours().abs(), offset.minutes().abs());
+        assert_eq!(local.to_string_format("o").unwrap(), expected);
+        assert_eq!(local.to_string_format("%K").unwrap(), &expected[27..]);
+        // Like .NET, "R" and "u" do not convert a DateTime; "U" converts non-UTC values as local.
+        assert_eq!(local.to_string_format("R").unwrap(), "Sat, 07 Mar 2026 14:05:09 GMT");
+        let unspecified = d.specify_kind(DateTimeKind::Unspecified);
+        assert_eq!(
+            unspecified.to_string_format("U").unwrap(),
+            unspecified.to_universal_time().to_string_format("dddd, dd MMMM yyyy HH:mm:ss").unwrap()
+        );
         assert_eq!(d.to_string_format("U").unwrap(), "Saturday, 07 March 2026 14:05:09");
         assert_eq!(local.to_string_format("s").unwrap(), "2026-03-07T14:05:09");
         assert_eq!(

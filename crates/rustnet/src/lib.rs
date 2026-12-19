@@ -5,20 +5,22 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
-//! `linq`, `dependency-injection` and `options` are on by default; `threading` adds
-//! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
-//! `ROADMAP.md` in the repository for what is coming next.
+//! `concurrent`, `linq`, `io`, `dependency-injection`, `options`, `configuration` with its JSON,
+//! environment-variable and command-line providers, `options-configuration`, `logging` and
+//! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
+//! friends, and `logging-console`, `logging-debug` and `logging-log` add log providers), so an
+//! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
 
 /// The `System` namespace.
 pub mod system {
     pub use rustnet_system::{
-        Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DayOfWeek, DisposeAsyncFuture,
-        DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable, IConvertible, IDisposable, IFormattable,
-        INumberBase, IParsable, Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign,
-        MidpointRounding, Result, StringExtensions, TimeSpan, TypeCode, Using, string, throw, throw_if_null, using,
-        using_async,
+        AdjustmentRule, Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DateTimeOffset,
+        DayOfWeek, DisposeAsyncFuture, DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable, IConvertible,
+        IDisposable, IFormattable, INumberBase, IParsable, Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat,
+        MathMinMax, MathSign, MidpointRounding, Result, StringExtensions, TimeSpan, TimeZoneInfo, TransitionTime,
+        TypeCode, Using, ZonedTime, string, throw, throw_if_null, using, using_async,
     };
 
     /// `System.Globalization`
@@ -28,11 +30,11 @@ pub mod system {
 
     /// `System.Text`
     pub mod text {
-        pub use rustnet_system::StringBuilder;
+        pub use rustnet_system::{Decoder, Encoding, StringBuilder};
     }
 
     /// `System.Collections`
-    #[cfg(any(feature = "collections", feature = "immutable"))]
+    #[cfg(any(feature = "collections", feature = "immutable", feature = "concurrent"))]
     pub mod collections {
         /// `System.Collections.Generic`
         #[cfg(feature = "collections")]
@@ -47,6 +49,12 @@ pub mod system {
         #[cfg(feature = "collections")]
         pub mod object_model {
             pub use rustnet_collections::{ObservableCollection, ReadOnlyCollection, ReadOnlyDictionary};
+        }
+
+        /// `System.Collections.Concurrent`
+        #[cfg(feature = "concurrent")]
+        pub mod concurrent {
+            pub use rustnet_collections_concurrent::*;
         }
 
         /// `System.Collections.Immutable`
@@ -92,6 +100,12 @@ pub mod system {
         }
     }
 
+    /// `System.IO`
+    #[cfg(feature = "io")]
+    pub mod io {
+        pub use rustnet_io::*;
+    }
+
     /// `System.Linq`
     #[cfg(feature = "linq")]
     pub mod linq {
@@ -126,26 +140,129 @@ pub mod microsoft {
         #[cfg(feature = "options")]
         pub mod options {
             pub use rustnet_extensions_options::*;
+            /// `Microsoft.Extensions.Options.ConfigurationExtensions`
+            /// (feature `options-configuration`).
+            #[cfg(feature = "options-configuration")]
+            pub use rustnet_extensions_options_configuration_extensions::{
+                ConfigurationChangeTokenSource, NamedConfigureFromConfigurationOptions,
+                OptionsBuilderConfigurationExtensions, OptionsConfigurationServiceCollectionExtensions,
+            };
+        }
+
+        /// `Microsoft.Extensions.Configuration`: `ConfigurationBuilder`,
+        /// `ConfigurationManager`, `IConfiguration`, the binder, and the
+        /// enabled providers (`add_json_file`, `add_environment_variables`,
+        /// `add_command_line`, `add_in_memory_collection`). Like .NET, every
+        /// provider package adds to this one namespace.
+        #[cfg(feature = "configuration")]
+        pub mod configuration {
+            pub use rustnet_extensions_configuration::*;
+            pub use rustnet_extensions_configuration_binder::{BinderOptions, ConfigurationBinder};
+            #[cfg(feature = "configuration-command-line")]
+            pub use rustnet_extensions_configuration_command_line::*;
+            #[cfg(feature = "configuration-environment-variables")]
+            pub use rustnet_extensions_configuration_environment_variables::*;
+            #[cfg(feature = "configuration-json")]
+            pub use rustnet_extensions_configuration_file_extensions::*;
+            #[cfg(feature = "configuration-json")]
+            pub use rustnet_extensions_configuration_json::*;
+        }
+
+        /// `Microsoft.Extensions.Logging`: `ILogger`, `Logger<T>`,
+        /// `LoggerFactory`, filter rules, the log macros and
+        /// `services.add_logging(...)`. Providers are features:
+        /// `logging-console`, `logging-debug`, `logging-log`; their
+        /// `add_*` builder methods are re-exported here, as .NET puts
+        /// `AddConsole` in this namespace.
+        #[cfg(feature = "logging")]
+        pub mod logging {
+            pub use rustnet_extensions_logging::*;
+            #[cfg(feature = "logging-configuration")]
+            pub use rustnet_extensions_logging_configuration::LoggingBuilderConfigurationExtensions;
+            #[cfg(feature = "logging-console")]
+            pub use rustnet_extensions_logging_console::ConsoleLoggerExtensions;
+            #[cfg(feature = "logging-debug")]
+            pub use rustnet_extensions_logging_debug::DebugLoggerExtensions;
+            #[cfg(feature = "logging-log")]
+            pub use rustnet_extensions_logging_log::LogCrateLoggerExtensions;
+
+            /// `Microsoft.Extensions.Logging.Configuration` (feature
+            /// `logging-configuration`).
+            #[cfg(feature = "logging-configuration")]
+            pub mod configuration {
+                pub use rustnet_extensions_logging_configuration::*;
+            }
+
+            /// `Microsoft.Extensions.Logging.Console`
+            #[cfg(feature = "logging-console")]
+            pub mod console {
+                pub use rustnet_extensions_logging_console::*;
+            }
+
+            /// `Microsoft.Extensions.Logging.Debug`
+            #[cfg(feature = "logging-debug")]
+            pub mod debug {
+                pub use rustnet_extensions_logging_debug::*;
+            }
+
+            /// The bridge to and from the `log` crate.
+            #[cfg(feature = "logging-log")]
+            pub mod log_bridge {
+                pub use rustnet_extensions_logging_log::*;
+            }
         }
     }
 }
 
 /// The equivalent of the implicit global usings of a .NET project
-/// (`System`, `System.Collections.Generic`, `System.Linq`, `System.Text`,
-/// `System.Threading`, `System.Threading.Tasks`), for the enabled features.
+/// (`System`, `System.Collections.Generic`, `System.IO`, `System.Linq`,
+/// `System.Text`, `System.Threading`, `System.Threading.Tasks`), for the
+/// enabled features.
+///
+/// `System.IO` brings `File`, `Path` and `Directory`, which share names
+/// with `std::fs::File` and `std::path::Path`; an explicit `use` of the std
+/// type takes precedence over the prelude's glob import.
 pub mod prelude {
+    #[cfg(feature = "configuration-command-line")]
+    pub use crate::microsoft::extensions::configuration::CommandLineConfigurationExtensions;
+    #[cfg(feature = "configuration-environment-variables")]
+    pub use crate::microsoft::extensions::configuration::EnvironmentVariablesExtensions;
+    #[cfg(feature = "configuration")]
+    pub use crate::microsoft::extensions::configuration::{
+        ChainedBuilderExtensions, ConfigurationBinder, ConfigurationBuilder, ConfigurationExtensions,
+        ConfigurationManager, ConfigurationRootExtensions, IConfiguration, IConfigurationBuilder, IConfigurationRoot,
+        IConfigurationSection, MemoryConfigurationBuilderExtensions,
+    };
+    #[cfg(feature = "configuration-json")]
+    pub use crate::microsoft::extensions::configuration::{FileConfigurationExtensions, JsonConfigurationExtensions};
     #[cfg(feature = "dependency-injection")]
     pub use crate::microsoft::extensions::dependency_injection::{
-        IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
+        FromServiceProvider, IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
         ServiceCollectionContainerBuilderExtensions, ServiceDescriptor, ServiceLifetime, ServiceProvider,
         ServiceProviderExt, ServiceProviderOptions, ServiceScope,
+    };
+    #[cfg(feature = "logging-console")]
+    pub use crate::microsoft::extensions::logging::ConsoleLoggerExtensions;
+    #[cfg(feature = "logging-configuration")]
+    pub use crate::microsoft::extensions::logging::LoggingBuilderConfigurationExtensions;
+    #[cfg(feature = "logging")]
+    pub use crate::microsoft::extensions::logging::{
+        EventId, ILogger, ILoggerFactory, LogLevel, Logger, LoggerFactory, LoggingBuilderExtensions,
+        LoggingServiceCollectionExtensions, begin_scope, log_critical, log_debug, log_error, log_information,
+        log_trace, log_warning,
     };
     #[cfg(feature = "options")]
     pub use crate::microsoft::extensions::options::{
         IOptions, IOptionsMonitor, IOptionsSnapshot, OptionsServiceCollectionExtensions,
     };
+    #[cfg(feature = "options-configuration")]
+    pub use crate::microsoft::extensions::options::{
+        OptionsBuilderConfigurationExtensions, OptionsConfigurationServiceCollectionExtensions,
+    };
     #[cfg(feature = "collections")]
     pub use crate::system::collections::generic::*;
+    #[cfg(feature = "io")]
+    pub use crate::system::io::*;
     #[cfg(feature = "linq")]
     pub use crate::system::linq::*;
     pub use crate::system::text::*;

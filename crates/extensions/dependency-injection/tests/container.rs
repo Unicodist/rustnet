@@ -541,3 +541,47 @@ fn unrelated_resolutions_sharing_a_thread_are_not_cycles() -> Result<()> {
     assert_eq!(depth.load(Ordering::SeqCst), 2);
     Ok(())
 }
+
+/// An open-generic-style field (like `ILogger<T>`), built from the provider.
+struct Tagged<T> {
+    greeter: Arc<dyn IGreeter>,
+    _of: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T: 'static> FromServiceProvider for Tagged<T> {
+    fn from_service_provider(services: &dyn IServiceProvider) -> Result<Self> {
+        Ok(Tagged { greeter: services.get_required_service::<dyn IGreeter>()?, _of: std::marker::PhantomData })
+    }
+    fn dependencies() -> Vec<Dependency> {
+        vec![Dependency::of::<dyn IGreeter>(DependencyKind::Required, None)]
+    }
+}
+
+#[derive(Injectable)]
+struct UsesTagged {
+    tagged: Tagged<UsesTagged>,
+    missing: Option<Arc<NotRegistered>>,
+}
+
+struct NotRegistered;
+
+#[test]
+fn from_service_provider_fields_resolve_and_report_dependencies() -> Result<()> {
+    let deps = UsesTagged::dependencies();
+    assert_eq!(deps.len(), 2);
+    assert!(deps.iter().any(|d| d.id == ServiceIdentifier::of::<dyn IGreeter>() && d.kind == DependencyKind::Required));
+
+    let p = build(|s| {
+        s.add_singleton::<dyn IGreeter, English>().add_transient::<UsesTagged, UsesTagged>();
+    });
+    let svc = p.get_required_service::<UsesTagged>()?;
+    assert_eq!(svc.tagged.greeter.greet(), "hello");
+    assert!(svc.missing.is_none());
+
+    // validate_on_build sees through the field to its dependency.
+    let mut missing = ServiceCollection::new();
+    missing.add_transient::<UsesTagged, UsesTagged>();
+    let err = missing.build_service_provider_with_options(ServiceProviderOptions::STRICT).err().unwrap();
+    assert!(err.to_string().contains("IGreeter"), "{err}");
+    Ok(())
+}

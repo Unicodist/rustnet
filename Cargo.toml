@@ -4,14 +4,32 @@ members = [
     "crates/system",
     "crates/collections",
     "crates/collections-immutable",
+    "crates/collections-concurrent",
     "crates/linq",
+    "crates/io",
     "crates/extensions/dependency-injection-abstractions",
     "crates/extensions/dependency-injection",
     "crates/extensions/dependency-injection-macros",
+    "crates/extensions/logging-abstractions",
+    "crates/extensions/logging-macros",
+    "crates/extensions/logging",
+    "crates/extensions/logging-console",
+    "crates/extensions/logging-debug",
+    "crates/extensions/logging-log",
+    "crates/extensions/logging-configuration",
     "crates/threading",
     "crates/extensions/primitives",
     "crates/extensions/options",
+    "crates/extensions/configuration-abstractions",
+    "crates/extensions/configuration",
+    "crates/extensions/configuration-binder",
+    "crates/extensions/configuration-file-extensions",
+    "crates/extensions/configuration-json",
+    "crates/extensions/configuration-environment-variables",
+    "crates/extensions/configuration-command-line",
+    "crates/extensions/options-configuration-extensions",
     "crates/rustnet",
+    "crates/cli",
 ]
 
 [workspace.package]
@@ -26,15 +44,36 @@ atomic-waker = "1.1"
 futures-core = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.3"
 imbl = "7.1"
+crossbeam-utils = "0.8"
+hashbrown = { version = "0.16", default-features = false, features = ["default-hasher", "inline-more"] }
+parking_lot = "0.12"
 pin-project-lite = "0.2"
 tokio = { version = "1.43", default-features = false }
 rustnet-system = { path = "crates/system", version = "0.1.0" }
 rustnet-collections = { path = "crates/collections", version = "0.1.0" }
+rustnet-collections-concurrent = { path = "crates/collections-concurrent", version = "0.1.0" }
 rustnet-collections-immutable = { path = "crates/collections-immutable", version = "0.1.0" }
 rustnet-linq = { path = "crates/linq", version = "0.1.0" }
+rustnet-io = { path = "crates/io", version = "0.1.0" }
 rustnet-extensions-dependency-injection-abstractions = { path = "crates/extensions/dependency-injection-abstractions", version = "0.1.0" }
 rustnet-extensions-dependency-injection = { path = "crates/extensions/dependency-injection", version = "0.1.0" }
 rustnet-extensions-dependency-injection-macros = { path = "crates/extensions/dependency-injection-macros", version = "0.1.0" }
+rustnet-extensions-logging-abstractions = { path = "crates/extensions/logging-abstractions", version = "0.1.0" }
+rustnet-extensions-logging-macros = { path = "crates/extensions/logging-macros", version = "0.1.0" }
 rustnet-threading = { path = "crates/threading", version = "0.1.0" }
 rustnet-extensions-primitives = { path = "crates/extensions/primitives", version = "0.1.0" }
 rustnet-extensions-options = { path = "crates/extensions/options", version = "0.1.0" }
+rustnet-extensions-configuration-abstractions = { path = "crates/extensions/configuration-abstractions", version = "0.1.0" }
+rustnet-extensions-configuration = { path = "crates/extensions/configuration", version = "0.1.0" }
+rustnet-extensions-configuration-binder = { path = "crates/extensions/configuration-binder", version = "0.1.0" }
+rustnet-extensions-configuration-json = { path = "crates/extensions/configuration-json", version = "0.1.0" }
+rustnet-extensions-configuration-environment-variables = { path = "crates/extensions/configuration-environment-variables", version = "0.1.0" }
+rustnet-extensions-configuration-command-line = { path = "crates/extensions/configuration-command-line", version = "0.1.0" }
+rustnet-extensions-options-configuration-extensions = { path = "crates/extensions/options-configuration-extensions", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+rustnet-extensions-configuration-file-extensions = { path = "crates/extensions/configuration-file-extensions", version = "0.1.0" }
+rustnet-extensions-logging = { path = "crates/extensions/logging", version = "0.1.0" }
+rustnet-extensions-logging-console = { path = "crates/extensions/logging-console", version = "0.1.0" }
+rustnet-extensions-logging-debug = { path = "crates/extensions/logging-debug", version = "0.1.0" }
+rustnet-extensions-logging-log = { path = "crates/extensions/logging-log", version = "0.1.0" }
+rustnet-extensions-logging-configuration = { path = "crates/extensions/logging-configuration", version = "0.1.0" }

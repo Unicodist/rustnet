@@ -28,6 +28,11 @@ use std::sync::Arc;
 ///     Ok(format!("{name:?} {missing:?}"))
 /// }
 /// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be injected",
+    label = "injected fields must be Arc<T>, Option<Arc<T>>, Vec<Arc<T>> or a FromServiceProvider type",
+    note = "mark fields that are not dependencies #[inject(default)]"
+)]
 pub trait FromServiceProvider: Sized + Send + Sync + 'static {
     /// Resolves `Self` from `services`.
     fn from_service_provider(services: &dyn IServiceProvider) -> Result<Self>;

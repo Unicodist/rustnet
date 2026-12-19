@@ -1,0 +1,21 @@
+[package]
+name = "rustnet-extensions-configuration-json"
+description = "Microsoft.Extensions.Configuration.Json for Rust: appsettings.json files with comments, trailing commas and reload on change."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-primitives.workspace = true
+rustnet-extensions-configuration.workspace = true
+rustnet-extensions-configuration-file-extensions.workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "json"
+harness = false
