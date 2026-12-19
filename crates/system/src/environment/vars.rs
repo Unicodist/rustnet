@@ -50,7 +50,13 @@ pub(crate) fn get(variable: &str) -> Option<String> {
             if variable.is_empty() || variable.contains('=') {
                 return None;
             }
-            std::env::var_os(variable).map(|v| v.to_string_lossy().into_owned())
+            match std::env::var_os(variable) {
+                Some(value) => Some(value.to_string_lossy().into_owned()),
+                // A name that is not valid UTF-8 is listed with U+FFFD by
+                // `all()`; find it the same way so lookup and enumeration agree.
+                None if variable.contains('\u{FFFD}') => system_variables().remove(variable),
+                None => None,
+            }
         }
         Some(_) => cached().get(trim_at_nul(variable)).cloned(),
     }
