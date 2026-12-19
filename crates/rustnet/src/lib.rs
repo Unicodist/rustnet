@@ -17,13 +17,14 @@
 /// The `System` namespace.
 pub mod system {
     pub use rustnet_system::{
-        AdjustmentRule, Base64FormattingOptions, Convert, ConvertToBase, DateOnly, DateTime, DateTimeKind,
-        DateTimeOffset, DayOfWeek, DisposeAsyncFuture, DisposedFlag, Environment, EnvironmentVariableTarget, Exception,
-        ExceptionKind, Guid, IAsyncDisposable, IConvertible, IDisposable, IFormattable, INumberBase, IParsable, Lazy,
-        Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding,
-        OperatingSystem, PlatformID, ProcessCpuUsage, Random, RandomFloat, RandomInteger, Result, SharedRandom,
-        SpecialFolder, SpecialFolderOption, StringExtensions, TimeOnly, TimeSpan, TimeZoneInfo, TransitionTime,
-        TypeCode, Using, Version, ZonedTime, string, throw, throw_if_null, using, using_async,
+        AdjustmentRule, Base64FormattingOptions, CompositeFormat, Convert, ConvertToBase, DateOnly, DateTime,
+        DateTimeKind, DateTimeOffset, DayOfWeek, DisposeAsyncFuture, DisposedFlag, Environment,
+        EnvironmentVariableTarget, Exception, ExceptionKind, FormatArg, Guid, IAsyncDisposable, IConvertible,
+        ICustomFormatter, IDisposable, IFormattable, INumberBase, IParsable, Lazy, Math, MathAbs, MathBigMul,
+        MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding, OperatingSystem, PlatformID,
+        ProcessCpuUsage, Random, RandomFloat, RandomInteger, Result, SharedRandom, SpecialFolder, SpecialFolderOption,
+        StringExtensions, TimeOnly, TimeSpan, TimeZoneInfo, TransitionTime, TypeCode, Using, Version, ZonedTime,
+        append_format, string, string_format, string_format_with_provider, throw, throw_if_null, using, using_async,
     };
     #[cfg(feature = "uri")]
     pub use rustnet_uri::{
@@ -37,7 +38,7 @@ pub mod system {
 
     /// `System.Text`
     pub mod text {
-        pub use rustnet_system::{Decoder, Encoding, StringBuilder};
+        pub use rustnet_system::{CompositeFormat, Decoder, Encoding, StringBuilder};
     }
 
     /// `System.Collections`

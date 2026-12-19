@@ -12,6 +12,7 @@
 //! | `System.DateTimeOffset`, `TimeZoneInfo` | [`DateTimeOffset`], [`TimeZoneInfo`] |
 //! | `System.DateOnly`, `System.TimeOnly` | [`DateOnly`], [`TimeOnly`]       |
 //! | `System.Text.StringBuilder`  | [`StringBuilder`]                         |
+//! | `String.Format`, `AppendFormat`, `CompositeFormat`, `ICustomFormatter` | [`string_format!`], [`append_format!`], [`string::format`], [`CompositeFormat`], [`FormatArg`], [`ICustomFormatter`] |
 //! | `System.Text.Encoding`       | [`Encoding`], [`Decoder`]                 |
 //! | `System.String` statics      | [`string`] module                         |
 //! | `System.String` methods      | [`StringExtensions`]                      |
@@ -30,6 +31,7 @@
 //! the .NET names in `snake_case`, and members that throw in .NET return
 //! [`Result<T>`] with an [`Exception`] as the error.
 
+mod composite;
 mod convert;
 mod date_format;
 mod date_only;
@@ -53,6 +55,9 @@ mod time_span;
 mod time_zone_info;
 mod version;
 
+#[doc(hidden)]
+pub use composite::__private as __private_composite;
+pub use composite::{CompositeFormat, FormatArg, ICustomFormatter};
 pub use convert::{Base64FormattingOptions, Convert, ConvertToBase, IConvertible, TypeCode};
 pub use date_only::DateOnly;
 pub use date_time::{DateTime, DateTimeKind, DayOfWeek};

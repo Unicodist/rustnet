@@ -22,6 +22,13 @@ pub trait IFormatProvider {
     fn get_number_format(&self) -> Option<&NumberFormatInfo> {
         None
     }
+
+    /// `GetFormat(typeof(ICustomFormatter))`: a formatter that composite
+    /// formatting ([`string::format`](crate::string::format)) asks first for
+    /// every format item.
+    fn get_custom_formatter(&self) -> Option<&dyn crate::ICustomFormatter> {
+        None
+    }
 }
 
 /// `System.Globalization.NumberStyles`: which elements may appear in a
