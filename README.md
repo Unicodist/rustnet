@@ -49,7 +49,7 @@ See [npm/README.md](npm/README.md) for every command, and
 | Crate | .NET namespace | Contents |
 |-------|----------------|----------|
 | [`rustnet`](crates/rustnet) | all | Umbrella crate laid out by namespace, plus `prelude` |
-| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `Random`, `Lazy<T>`, `Version`, `Environment`, `OperatingSystem`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeZoneInfo`, `TimeSpan`, `Parse`/`ParseExact` with `DateTimeStyles`, `StringBuilder`, `Encoding`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
+| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `Random`, `Lazy<T>`, `Version`, `Environment`, `OperatingSystem`, `String.Format`/`CompositeFormat`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeZoneInfo`, `TimeSpan`, `Parse`/`ParseExact` with `DateTimeStyles`, `StringBuilder`, `Encoding`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
 | [`rustnet-collections`](crates/collections) | `System.Collections.Generic`, `System.Collections.ObjectModel` | `List`, `Dictionary`, `SortedDictionary`, `SortedList`, `HashSet`, `SortedSet`, `Queue`, `Stack`, `LinkedList`, `PriorityQueue`, `ReadOnlyCollection`, `ObservableCollection` |
 | [`rustnet-collections-immutable`](crates/collections-immutable) | `System.Collections.Immutable` | `ImmutableList`, `ImmutableArray`, `ImmutableDictionary`, `ImmutableSortedDictionary`, `ImmutableHashSet`, `ImmutableSortedSet`, `ImmutableStack`, `ImmutableQueue` (feature `immutable`) |
 | [`rustnet-collections-concurrent`](crates/collections-concurrent) | `System.Collections.Concurrent` | `ConcurrentDictionary`, `ConcurrentQueue`, `ConcurrentStack`, `ConcurrentBag`, `BlockingCollection` (feature `concurrent`) |
@@ -111,6 +111,8 @@ See [npm/README.md](npm/README.md) for every command, and
 | `Version.Parse("1.2.3") > new Version(1, 2)` | `Version::parse("1.2.3")? > Version::new(1, 2)?` |
 | `new Uri(new Uri("https://example.com/docs/"), "../api?v=2").AbsoluteUri` | `Uri::with_base(&Uri::new("https://example.com/docs/")?, "../api?v=2")?.absolute_uri()?` |
 | `Uri.EscapeDataString(text)` | `Uri::escape_data_string(text)` |
+| `string.Format("{0,-10}|{1,8:N2}", name, total)` | `string_format!("{0,-10}|{1,8:N2}", name, total)?` |
+| `sb.AppendFormat("{0:X4}", code)` | `append_format!(sb, "{0:X4}", code)?` |
 | `Environment.GetEnvironmentVariable("HOME")` | `Environment::get_environment_variable("HOME")` |
 | `Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)` | `Environment::get_folder_path(SpecialFolder::ApplicationData)` |
 | `OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)` | `OperatingSystem::is_windows_version_at_least(10, 0, 19041, 0)` |

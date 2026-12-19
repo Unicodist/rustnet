@@ -64,11 +64,42 @@ impl StringBuilder {
         self.buf.push('\n');
         self
     }
-    /// `AppendFormat(...)`: use with `format_args!`, e.g.
-    /// `sb.append_format(format_args!("{0} + {0}", x))`.
-    pub fn append_format(&mut self, args: fmt::Arguments<'_>) -> &mut Self {
+    /// Appends Rust-formatted text: `sb.append_fmt(format_args!("{x} + {x}"))`.
+    pub fn append_fmt(&mut self, args: fmt::Arguments<'_>) -> &mut Self {
         let _ = self.buf.write_fmt(args);
         self
+    }
+
+    /// `AppendFormat(format, args)`: appends composite-formatted text
+    /// (`"{0,-10:N2}"`). The [`append_format!`](crate::append_format) macro
+    /// builds the arguments. Fails with `FormatException` for an invalid
+    /// format or a missing argument; text before the failing item has
+    /// already been appended, as in .NET.
+    pub fn append_format(&mut self, format: &str, args: &[crate::FormatArg<'_>]) -> crate::Result<&mut Self> {
+        crate::composite::append_format(&mut self.buf, None, format, args)?;
+        Ok(self)
+    }
+
+    /// `AppendFormat(provider, format, args)`.
+    pub fn append_format_with_provider(
+        &mut self,
+        provider: Option<&dyn crate::globalization::IFormatProvider>,
+        format: &str,
+        args: &[crate::FormatArg<'_>],
+    ) -> crate::Result<&mut Self> {
+        crate::composite::append_format(&mut self.buf, provider, format, args)?;
+        Ok(self)
+    }
+
+    /// `AppendFormat(provider, CompositeFormat, args)`.
+    pub fn append_format_composite(
+        &mut self,
+        provider: Option<&dyn crate::globalization::IFormatProvider>,
+        format: &crate::CompositeFormat,
+        args: &[crate::FormatArg<'_>],
+    ) -> crate::Result<&mut Self> {
+        format.append_to(&mut self.buf, provider, args)?;
+        Ok(self)
     }
     /// `AppendJoin(separator, values)`
     pub fn append_join<I>(&mut self, separator: &str, values: I) -> &mut Self
@@ -183,6 +214,34 @@ pub mod string {
     /// `String.IsNullOrWhiteSpace(value)`
     pub fn is_null_or_white_space(value: Option<&str>) -> bool {
         value.is_none_or(|s| s.chars().all(char::is_whitespace))
+    }
+
+    /// `String.Format(format, args)`: composite formatting
+    /// (`"{0,-10:N2}"`). Usually called through
+    /// [`string_format!`](crate::string_format), which builds the arguments.
+    pub fn format(format: &str, args: &[crate::FormatArg<'_>]) -> crate::Result<String> {
+        crate::composite::format(None, format, args)
+    }
+
+    /// `String.Format(provider, format, args)`.
+    pub fn format_with_provider(
+        provider: Option<&dyn crate::globalization::IFormatProvider>,
+        format: &str,
+        args: &[crate::FormatArg<'_>],
+    ) -> crate::Result<String> {
+        crate::composite::format(provider, format, args)
+    }
+
+    /// `String.Format(provider, CompositeFormat, args)`: formats with a
+    /// pre-parsed [`CompositeFormat`](crate::CompositeFormat).
+    pub fn format_composite(
+        provider: Option<&dyn crate::globalization::IFormatProvider>,
+        format: &crate::CompositeFormat,
+        args: &[crate::FormatArg<'_>],
+    ) -> crate::Result<String> {
+        let mut out = String::new();
+        format.append_to(&mut out, provider, args)?;
+        Ok(out)
     }
 
     /// `String.Join(separator, values)`
@@ -372,7 +431,7 @@ mod tests {
         assert!(sb.insert(99, "x").is_err());
         sb.clear().append_join(", ", [1, 2, 3]).append_repeat('.', 3);
         assert_eq!(sb.to_string(), "1, 2, 3...");
-        sb.clear().append_format(format_args!("{0}-{0}", "x"));
+        sb.clear().append_fmt(format_args!("{0}-{0}", "x"));
         assert_eq!(sb.length(), 3);
     }
 

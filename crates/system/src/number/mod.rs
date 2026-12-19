@@ -45,6 +45,30 @@ pub trait IFormattable {
     }
 }
 
+/// References format like the value they point to, so `&x` and `x` are
+/// interchangeable as composite-format arguments.
+impl<T: IFormattable + ?Sized> IFormattable for &T {
+    #[inline]
+    fn format_to(&self, destination: &mut String, format: &str, provider: Option<&dyn IFormatProvider>) -> Result<()> {
+        (**self).format_to(destination, format, provider)
+    }
+}
+
+/// `Boolean.ToString(provider)`: `"True"` or `"False"`. The format string is
+/// ignored, as `String.Format` ignores it for a `bool`.
+impl IFormattable for bool {
+    #[inline]
+    fn format_to(
+        &self,
+        destination: &mut String,
+        _format: &str,
+        _provider: Option<&dyn IFormatProvider>,
+    ) -> Result<()> {
+        destination.push_str(if *self { "True" } else { "False" });
+        Ok(())
+    }
+}
+
 /// `System.IParsable<TSelf>`: parsing a string with an optional
 /// [`IFormatProvider`].
 ///
