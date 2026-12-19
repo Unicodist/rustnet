@@ -91,3 +91,18 @@ fn time_zones_and_offsets() -> rustnet::system::Result<()> {
     assert_eq!(offset(&tokyo, DateTime::utc_now()), TimeSpan::from_hours(9.0)?);
     Ok(())
 }
+
+#[test]
+fn dates_times_and_exact_parsing() -> rustnet::system::Result<()> {
+    use rustnet::system::globalization::DateTimeStyles;
+    let date = DateOnly::parse_exact("07.03.2026", "dd.MM.yyyy")?;
+    let time = TimeOnly::parse("2:05 PM")?;
+    let stamp = date.to_date_time(time);
+    assert_eq!(stamp, DateTime::parse_exact("2026-03-07 14:05", "yyyy-MM-dd HH:mm")?);
+    assert_eq!(stamp.deconstruct(), (date, time));
+    let utc = DateTime::parse_styles("2026-03-07T14:05:00Z", DateTimeStyles::ROUNDTRIP_KIND)?;
+    assert_eq!(utc.kind(), DateTimeKind::Utc);
+    let offset = DateTimeOffset::parse_exact("2026-03-07 14:05 -08:00", "yyyy-MM-dd HH:mm zzz")?;
+    assert_eq!(offset.deconstruct(), (date, time, TimeSpan::from_hours(-8.0)?));
+    Ok(())
+}

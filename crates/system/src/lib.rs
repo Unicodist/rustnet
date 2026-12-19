@@ -9,6 +9,8 @@
 //! | `System.Guid`                | [`Guid`]                                  |
 //! | `System.TimeSpan`            | [`TimeSpan`]                              |
 //! | `System.DateTime`            | [`DateTime`], [`DateTimeKind`], [`DayOfWeek`] |
+//! | `System.DateTimeOffset`, `TimeZoneInfo` | [`DateTimeOffset`], [`TimeZoneInfo`] |
+//! | `System.DateOnly`, `System.TimeOnly` | [`DateOnly`], [`TimeOnly`]       |
 //! | `System.Text.StringBuilder`  | [`StringBuilder`]                         |
 //! | `System.Text.Encoding`       | [`Encoding`], [`Decoder`]                 |
 //! | `System.String` statics      | [`string`] module                         |
@@ -16,7 +18,7 @@
 //! | `System.IDisposable`, `using`| [`IDisposable`], [`Using`], [`using()`]   |
 //! | `IFormattable`, `IParsable`, `INumberBase` | [`IFormattable`], [`IParsable`], [`INumberBase`] on every primitive number |
 //! | `System.Math`, `System.MathF`, `MidpointRounding` | [`Math`], [`MathF`], [`MidpointRounding`] |
-//! | `System.Globalization`       | [`globalization`] (`NumberFormatInfo`, `NumberStyles`, `IFormatProvider`) |
+//! | `System.Globalization`       | [`globalization`] (`NumberFormatInfo`, `NumberStyles`, `DateTimeStyles`, `IFormatProvider`) |
 //! | `System.IAsyncDisposable`, `await using` | [`IAsyncDisposable`], [`using_async()`] |
 //!
 //! Conventions used across rustnet: type names match .NET, method names are
@@ -25,6 +27,8 @@
 
 mod convert;
 mod date_format;
+mod date_only;
+mod date_parse;
 mod date_time;
 mod date_time_offset;
 mod disposable;
@@ -35,10 +39,12 @@ mod guid;
 mod math;
 mod number;
 mod text;
+mod time_only;
 mod time_span;
 mod time_zone_info;
 
 pub use convert::{Base64FormattingOptions, Convert, ConvertToBase, IConvertible, TypeCode};
+pub use date_only::DateOnly;
 pub use date_time::{DateTime, DateTimeKind, DayOfWeek};
 pub use date_time_offset::DateTimeOffset;
 pub use disposable::{DisposeAsyncFuture, DisposedFlag, IAsyncDisposable, IDisposable, Using, using, using_async};
@@ -48,6 +54,7 @@ pub use guid::Guid;
 pub use math::{Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding};
 pub use number::{IFormattable, INumberBase, IParsable};
 pub use text::{StringBuilder, StringExtensions, string};
+pub use time_only::TimeOnly;
 pub use time_span::TimeSpan;
 pub use time_zone_info::{AdjustmentRule, TimeZoneInfo, TransitionTime, ZonedTime};
 

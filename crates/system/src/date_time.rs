@@ -5,7 +5,9 @@
 //! [`DateTimeKind`]. `Local` values use the operating system's zone through
 //! [`TimeZoneInfo::local`](crate::TimeZoneInfo::local).
 
-use crate::{Exception, Result, TimeSpan};
+use crate::date_parse::{self, Want};
+use crate::globalization::DateTimeStyles;
+use crate::{DateOnly, Exception, Result, TimeOnly, TimeSpan};
 use std::fmt;
 use std::ops::{Add, Sub};
 use std::str::FromStr;
@@ -37,7 +39,6 @@ impl DayOfWeek {
         [Self::Sunday, Self::Monday, Self::Tuesday, Self::Wednesday, Self::Thursday, Self::Friday, Self::Saturday];
 
     /// The day for a number 0–6 (0 = Sunday), wrapping larger numbers.
-    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     pub(crate) fn from_number(n: u32) -> DayOfWeek {
         Self::ALL[(n % 7) as usize]
     }
@@ -401,62 +402,88 @@ impl DateTime {
         Ok(out)
     }
 
-    /// `DateTime.Parse(s)` for ISO 8601 round-trip strings:
-    /// `yyyy-MM-dd`, `yyyy-MM-ddTHH:mm[:ss[.fffffff]][Z]` (a space may replace `T`).
+    /// `DateTime.Parse(s)` in the invariant culture: ISO 8601
+    /// (`2026-03-07`, `2026-03-07T14:05:09.042`, with an optional `Z` or
+    /// `±hh:mm`) and the invariant culture's standard patterns
+    /// (`03/07/2026 14:05:09`, `Saturday, 07 March 2026`, RFC 1123, …),
+    /// with white space allowed anywhere.
+    ///
+    /// As in .NET, a string with an offset or `Z` is converted to local
+    /// time (kind `Local`); use [`parse_styles`](Self::parse_styles) with
+    /// `DateTimeStyles::ROUNDTRIP_KIND` or `ADJUST_TO_UNIVERSAL` to keep UTC.
+    /// A time without a date gets today's date.
     pub fn parse(s: &str) -> Result<DateTime> {
-        Self::try_parse(s)
-            .ok_or_else(|| Exception::format(format!("String '{s}' was not recognized as a valid DateTime.")))
+        Self::parse_styles(s, DateTimeStyles::NONE)
     }
 
     /// `DateTime.TryParse(s, out result)`
     pub fn try_parse(s: &str) -> Option<DateTime> {
-        let s = s.trim();
-        let (s, kind) = match s.strip_suffix('Z') {
-            Some(rest) => (rest, DateTimeKind::Utc),
-            None => (s, DateTimeKind::Unspecified),
-        };
-        let (date, time) = match s.find(['T', ' ']) {
-            Some(i) => (&s[..i], Some(&s[i + 1..])),
-            None => (s, None),
-        };
-        let mut parts = date.split('-');
-        let y: i32 = parse_digits(parts.next()?, 4)?;
-        let m: u32 = parse_digits(parts.next()?, 2)?;
-        let d: u32 = parse_digits(parts.next()?, 2)?;
-        if parts.next().is_some() {
-            return None;
-        }
-        let mut dt = DateTime::new(y, m, d).ok()?;
-        if let Some(time) = time {
-            let (hms, frac) = match time.split_once('.') {
-                Some((a, b)) => (a, Some(b)),
-                None => (time, None),
-            };
-            let mut t = hms.split(':');
-            let h: u32 = parse_digits(t.next()?, 2)?;
-            let mi: u32 = parse_digits(t.next()?, 2)?;
-            let sec: u32 = match t.next() {
-                Some(p) => parse_digits(p, 2)?,
-                None => 0,
-            };
-            if t.next().is_some() || h > 23 || mi > 59 || sec > 59 {
-                return None;
-            }
-            let mut ticks = TimeSpan::from_hms(h as i64, mi as i64, sec as i64).ticks();
-            if let Some(frac) = frac {
-                if frac.is_empty() || frac.len() > 7 || !frac.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
-                }
-                ticks += frac.parse::<i64>().ok()? * 10i64.pow(7 - frac.len() as u32);
-            }
-            dt = dt.add_ticks(ticks).ok()?;
-        }
-        Some(dt.specify_kind(kind))
+        Self::parse(s).ok()
     }
-}
 
-fn parse_digits<T: FromStr>(s: &str, len: usize) -> Option<T> {
-    if s.len() == len && s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
+    /// `DateTime.Parse(s, provider, styles)` in the invariant culture.
+    pub fn parse_styles(s: &str, styles: DateTimeStyles) -> Result<DateTime> {
+        styles.validate("styles")?;
+        date_parse::parse_general(s, styles, false, Want::Any).map(|p| p.date).map_err(|e| e.to_exception(s))
+    }
+
+    /// `DateTime.TryParse(s, provider, styles, out result)`. Invalid styles
+    /// still fail with `ArgumentException`, as in .NET.
+    pub fn try_parse_styles(s: &str, styles: DateTimeStyles) -> Result<Option<DateTime>> {
+        styles.validate("styles")?;
+        Ok(date_parse::parse_general(s, styles, false, Want::Any).ok().map(|p| p.date))
+    }
+
+    /// `DateTime.ParseExact(s, format, CultureInfo.InvariantCulture)`: `s`
+    /// must match `format` (a standard format character or a custom pattern)
+    /// exactly.
+    ///
+    /// ```
+    /// use rustnet_system::DateTime;
+    /// let t = DateTime::parse_exact("07.03.2026 14:05", "dd.MM.yyyy HH:mm")?;
+    /// assert_eq!(t, DateTime::new_hms(2026, 3, 7, 14, 5, 0)?);
+    /// assert!(DateTime::parse_exact("7.3.2026", "dd.MM.yyyy").is_err());
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn parse_exact(s: &str, format: &str) -> Result<DateTime> {
+        Self::parse_exact_styles(s, format, DateTimeStyles::NONE)
+    }
+
+    /// `DateTime.ParseExact(s, format, provider, style)`
+    pub fn parse_exact_styles(s: &str, format: &str, styles: DateTimeStyles) -> Result<DateTime> {
+        styles.validate("style")?;
+        date_parse::parse_exact(s, format, styles, false).map(|p| p.date).map_err(|e| e.to_exception(s))
+    }
+
+    /// `DateTime.ParseExact(s, formats, provider, style)`: the first format
+    /// that matches wins.
+    pub fn parse_exact_multiple(s: &str, formats: &[&str], styles: DateTimeStyles) -> Result<DateTime> {
+        styles.validate("style")?;
+        date_parse::parse_exact_multiple(s, formats, styles, false).map(|p| p.date).map_err(|e| e.to_exception(s))
+    }
+
+    /// `DateTime.TryParseExact(s, format, provider, style, out result)`.
+    /// Invalid styles still fail with `ArgumentException`, as in .NET.
+    pub fn try_parse_exact(s: &str, format: &str, styles: DateTimeStyles) -> Result<Option<DateTime>> {
+        styles.validate("style")?;
+        Ok(date_parse::parse_exact(s, format, styles, false).ok().map(|p| p.date))
+    }
+
+    /// `DateTime.TryParseExact(s, formats, provider, style, out result)`
+    pub fn try_parse_exact_multiple(s: &str, formats: &[&str], styles: DateTimeStyles) -> Result<Option<DateTime>> {
+        styles.validate("style")?;
+        Ok(date_parse::parse_exact_multiple(s, formats, styles, false).ok().map(|p| p.date))
+    }
+
+    /// `Deconstruct(out DateOnly date, out TimeOnly time)`
+    pub fn deconstruct(&self) -> (DateOnly, TimeOnly) {
+        (DateOnly::from_date_time(*self), TimeOnly::from_date_time(*self))
+    }
+
+    /// `Deconstruct(out int year, out int month, out int day)`
+    pub fn deconstruct_ymd(&self) -> (i32, u32, u32) {
+        days_to_date(self.ticks / TimeSpan::TICKS_PER_DAY)
+    }
 }
 
 pub(crate) fn date_to_days(year: i32, month: u32, day: u32) -> Result<i64> {
@@ -564,6 +591,13 @@ impl crate::IFormattable for DateTime {
         _provider: Option<&dyn crate::globalization::IFormatProvider>,
     ) -> Result<()> {
         crate::date_format::format(destination, *self, format, None)
+    }
+}
+
+impl crate::IParsable for DateTime {
+    /// `Parse(s, provider)` in the invariant culture.
+    fn parse_provider(s: &str, _provider: Option<&dyn crate::globalization::IFormatProvider>) -> Result<Self> {
+        DateTime::parse(s)
     }
 }
 
@@ -683,14 +717,86 @@ mod tests {
 
     #[test]
     fn parsing() {
-        let d = DateTime::parse("2026-03-07T14:05:09.042Z").unwrap();
+        // Like .NET, a UTC string becomes local time unless RoundtripKind is used.
+        let local = DateTime::parse("2026-03-07T14:05:09.042Z").unwrap();
+        assert_eq!(local.kind(), DateTimeKind::Local);
+        assert_eq!(local.to_universal_time(), DateTime::new_hms_ms(2026, 3, 7, 14, 5, 9, 42).unwrap());
+        let d = DateTime::parse_styles("2026-03-07T14:05:09.042Z", DateTimeStyles::ROUNDTRIP_KIND).unwrap();
         assert_eq!(d.kind(), DateTimeKind::Utc);
         assert_eq!(d.millisecond(), 42);
-        assert_eq!(DateTime::parse(&d.to_string_format("o").unwrap()).unwrap(), d);
+        let round = DateTime::parse_styles(&d.to_string_format("o").unwrap(), DateTimeStyles::ROUNDTRIP_KIND).unwrap();
+        assert_eq!((round, round.kind()), (d, DateTimeKind::Utc));
+        let utc = DateTime::parse_styles("2026-03-07T16:05:09+02:00", DateTimeStyles::ADJUST_TO_UNIVERSAL).unwrap();
+        assert_eq!((utc.hour(), utc.kind()), (14, DateTimeKind::Utc));
         assert_eq!(DateTime::parse("2026-03-07").unwrap(), DateTime::new(2026, 3, 7).unwrap());
+        assert_eq!(DateTime::parse("2026-03-07").unwrap().kind(), DateTimeKind::Unspecified);
         assert_eq!(DateTime::parse("2026-03-07 10:30").unwrap().minute(), 30);
-        assert!(DateTime::parse("2026-02-30").is_err());
+        assert_eq!(DateTime::parse(" 03/07/2026 14:05:09 ").unwrap(), DateTime::new_hms(2026, 3, 7, 14, 5, 9).unwrap());
+        assert_eq!(DateTime::parse("3/7/2026 2:05 PM").unwrap().hour(), 14);
+        assert_eq!(DateTime::parse("Saturday, 07 March 2026 14:05").unwrap().minute(), 5);
+        assert_eq!(DateTime::parse("Sat, 07 Mar 2026 14:05:09 GMT").unwrap().second(), 9);
+        assert_eq!(DateTime::parse("March 7, 2026").unwrap(), DateTime::new(2026, 3, 7).unwrap());
+        assert_eq!(DateTime::parse("14:05").unwrap().date(), DateTime::today());
+        let err = DateTime::parse("2026-02-30").unwrap_err();
+        assert_eq!(*err.kind(), crate::ExceptionKind::FormatException);
         assert!(DateTime::parse("not a date").is_err());
+        assert!(DateTime::try_parse("").is_none());
+        assert_eq!("2026-03-07".parse::<DateTime>().unwrap().day(), 7);
+        let err = DateTime::parse_styles("2026", DateTimeStyles::ASSUME_LOCAL | DateTimeStyles::ASSUME_UNIVERSAL)
+            .unwrap_err();
+        assert_eq!(*err.kind(), crate::ExceptionKind::ArgumentException);
+        assert!(
+            DateTime::try_parse_styles("x", DateTimeStyles::ROUNDTRIP_KIND | DateTimeStyles::ASSUME_LOCAL).is_err()
+        );
+        assert!(DateTime::try_parse_styles("x", DateTimeStyles::from_bits(0x100)).is_err());
+    }
+
+    #[test]
+    fn parse_exact() {
+        let expected = DateTime::new_hms(2026, 3, 7, 14, 5, 0).unwrap();
+        assert_eq!(DateTime::parse_exact("07.03.2026 14:05", "dd.MM.yyyy HH:mm").unwrap(), expected);
+        let err = DateTime::parse_exact("7.3.2026", "dd.MM.yyyy").unwrap_err();
+        assert_eq!(err.message(), "String '7.3.2026' was not recognized as a valid DateTime.");
+        let err = DateTime::parse_exact("Fri, 07 Mar 2026 14:05:00 GMT", "R").unwrap_err();
+        assert_eq!(
+            err.message(),
+            "String 'Fri, 07 Mar 2026 14:05:00 GMT' was not recognized as a valid DateTime because the day of week was incorrect."
+        );
+        assert_eq!(DateTime::parse_exact("x", "").unwrap_err().message(), "Format specifier '' was invalid.");
+        assert_eq!(
+            DateTime::parse_exact_multiple(
+                "2026/03/07 14:05",
+                &["yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm"],
+                DateTimeStyles::NONE
+            )
+            .unwrap(),
+            expected
+        );
+        assert_eq!(
+            DateTime::parse_exact_multiple("x", &[], DateTimeStyles::NONE).unwrap_err().message(),
+            "No format specifiers were provided."
+        );
+        assert_eq!(DateTime::try_parse_exact("2026-3-7", "yyyy-MM-dd", DateTimeStyles::NONE).unwrap(), None);
+        assert_eq!(
+            DateTime::try_parse_exact_multiple("2026-03-07", &["yyyy-MM-dd"], DateTimeStyles::NONE).unwrap(),
+            Some(DateTime::new(2026, 3, 7).unwrap())
+        );
+        assert!(DateTime::try_parse_exact("x", "yyyy", DateTimeStyles::from_bits(0x100)).is_err());
+        let o = DateTime::new_hms_ms(2026, 3, 7, 14, 5, 9, 42).unwrap().specify_kind(DateTimeKind::Utc);
+        let parsed =
+            DateTime::parse_exact_styles(&o.to_string_format("o").unwrap(), "o", DateTimeStyles::ROUNDTRIP_KIND)
+                .unwrap();
+        assert_eq!((parsed, parsed.kind()), (o, DateTimeKind::Utc));
+    }
+
+    #[test]
+    fn deconstruct() {
+        let d = DateTime::new_hms(2026, 3, 7, 14, 5, 9).unwrap();
+        let (date, time) = d.deconstruct();
+        assert_eq!(date, DateOnly::new(2026, 3, 7).unwrap());
+        assert_eq!(time, TimeOnly::new_hms(14, 5, 9).unwrap());
+        assert_eq!(d.deconstruct_ymd(), (2026, 3, 7));
+        assert_eq!(date.to_date_time(time), d);
     }
 
     #[test]

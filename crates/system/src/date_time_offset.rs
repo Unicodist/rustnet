@@ -1,8 +1,10 @@
 //! `System.DateTimeOffset`: a point in time plus the UTC offset it was
 //! observed at.
 
+use crate::date_parse::{self, Want};
 use crate::date_time::{MAX_TICKS, UNIX_EPOCH_TICKS};
-use crate::{DateTime, DateTimeKind, DayOfWeek, Exception, Result, TimeSpan, TimeZoneInfo};
+use crate::globalization::DateTimeStyles;
+use crate::{DateOnly, DateTime, DateTimeKind, DayOfWeek, Exception, Result, TimeOnly, TimeSpan, TimeZoneInfo};
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -384,56 +386,87 @@ impl DateTimeOffset {
         Ok(out)
     }
 
-    /// `DateTimeOffset.Parse(input)` for ISO 8601 strings: a date, an
-    /// optional time and an optional `Z` or `±hh:mm` offset. Without an
-    /// offset the local zone's offset is used, as in .NET.
+    /// `DateTimeOffset.Parse(input)` in the invariant culture: the shapes
+    /// [`DateTime::parse`] accepts. Without an offset in the string the
+    /// local zone's offset for that time is used, as in .NET.
     pub fn parse(input: &str) -> Result<DateTimeOffset> {
-        Self::try_parse(input)
-            .ok_or_else(|| Exception::format(format!("String '{input}' was not recognized as a valid DateTime.")))
+        Self::parse_styles(input, DateTimeStyles::NONE)
     }
 
     /// `DateTimeOffset.TryParse(input, out result)`
     pub fn try_parse(input: &str) -> Option<DateTimeOffset> {
-        let s = input.trim();
-        let (body, offset) = split_offset(s)?;
-        let clock = DateTime::try_parse(body)?.specify_kind(DateTimeKind::Unspecified);
-        match offset {
-            Some(offset) => {
-                let offset = validate_offset(TimeSpan::from_ticks(offset)).ok()?;
-                Some(DateTimeOffset { utc_ticks: validate_utc(clock.ticks(), offset).ok()?, offset })
-            }
-            None => Self::new(clock).ok(),
-        }
+        Self::parse(input).ok()
+    }
+
+    /// `DateTimeOffset.Parse(input, provider, styles)`: `ASSUME_UNIVERSAL`
+    /// makes a string without an offset UTC; `ADJUST_TO_UNIVERSAL` returns
+    /// the UTC instant with offset zero.
+    pub fn parse_styles(input: &str, styles: DateTimeStyles) -> Result<DateTimeOffset> {
+        let styles = styles.validate_for_offset()?;
+        finish(input, date_parse::parse_general(input, styles, true, Want::Any))
+    }
+
+    /// `DateTimeOffset.TryParse(input, provider, styles, out result)`.
+    /// Invalid styles still fail with `ArgumentException`, as in .NET.
+    pub fn try_parse_styles(input: &str, styles: DateTimeStyles) -> Result<Option<DateTimeOffset>> {
+        let styles = styles.validate_for_offset()?;
+        Ok(finish(input, date_parse::parse_general(input, styles, true, Want::Any)).ok())
+    }
+
+    /// `DateTimeOffset.ParseExact(input, format, CultureInfo.InvariantCulture)`
+    ///
+    /// ```
+    /// use rustnet_system::{DateTimeOffset, TimeSpan};
+    /// let t = DateTimeOffset::parse_exact("2026-03-07 14:05 +05:30", "yyyy-MM-dd HH:mm zzz")?;
+    /// assert_eq!(t.offset(), TimeSpan::from_hms(5, 30, 0));
+    /// assert_eq!(t.utc_date_time().hour(), 8);
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn parse_exact(input: &str, format: &str) -> Result<DateTimeOffset> {
+        Self::parse_exact_styles(input, format, DateTimeStyles::NONE)
+    }
+
+    /// `DateTimeOffset.ParseExact(input, format, provider, styles)`
+    pub fn parse_exact_styles(input: &str, format: &str, styles: DateTimeStyles) -> Result<DateTimeOffset> {
+        let styles = styles.validate_for_offset()?;
+        finish(input, date_parse::parse_exact(input, format, styles, true))
+    }
+
+    /// `DateTimeOffset.ParseExact(input, formats, provider, styles)`: the
+    /// first format that matches wins.
+    pub fn parse_exact_multiple(input: &str, formats: &[&str], styles: DateTimeStyles) -> Result<DateTimeOffset> {
+        let styles = styles.validate_for_offset()?;
+        finish(input, date_parse::parse_exact_multiple(input, formats, styles, true))
+    }
+
+    /// `DateTimeOffset.TryParseExact(input, format, provider, styles, out result)`
+    pub fn try_parse_exact(input: &str, format: &str, styles: DateTimeStyles) -> Result<Option<DateTimeOffset>> {
+        let styles = styles.validate_for_offset()?;
+        Ok(finish(input, date_parse::parse_exact(input, format, styles, true)).ok())
+    }
+
+    /// `DateTimeOffset.TryParseExact(input, formats, provider, styles, out result)`
+    pub fn try_parse_exact_multiple(
+        input: &str,
+        formats: &[&str],
+        styles: DateTimeStyles,
+    ) -> Result<Option<DateTimeOffset>> {
+        let styles = styles.validate_for_offset()?;
+        Ok(finish(input, date_parse::parse_exact_multiple(input, formats, styles, true)).ok())
+    }
+
+    /// `Deconstruct(out DateOnly date, out TimeOnly time, out TimeSpan offset)`
+    pub fn deconstruct(&self) -> (DateOnly, TimeOnly, TimeSpan) {
+        let clock = self.date_time();
+        (DateOnly::from_date_time(clock), TimeOnly::from_date_time(clock), self.offset())
     }
 }
 
-/// Splits a trailing `Z` or `±hh:mm` / `±hhmm` / `±hh` offset off an ISO 8601
-/// string. The offset sign is only taken after a time part.
-fn split_offset(s: &str) -> Option<(&str, Option<i64>)> {
-    if let Some(body) = s.strip_suffix(['Z', 'z']) {
-        return Some((body, Some(0)));
-    }
-    let time_start = s.find(['T', 't', ' ']).map_or(s.len(), |i| i + 1);
-    let Some(rel) = s[time_start..].rfind(['+', '-']) else {
-        return Some((s, None));
-    };
-    let index = time_start + rel;
-    let (body, offset) = s.split_at(index);
-    let negative = offset.starts_with('-');
-    let digits: String = offset[1..].chars().filter(|&c| c != ':').collect();
-    if !digits.bytes().all(|b| b.is_ascii_digit()) || !matches!(digits.len(), 2 | 4) {
-        return None;
-    }
-    if offset[1..].contains(':') && offset.len() != 6 {
-        return None;
-    }
-    let hours: i64 = digits[..2].parse().ok()?;
-    let minutes: i64 = if digits.len() == 4 { digits[2..].parse().ok()? } else { 0 };
-    if minutes > 59 {
-        return None;
-    }
-    let ticks = hours * TimeSpan::TICKS_PER_HOUR + minutes * TimeSpan::TICKS_PER_MINUTE;
-    Some((body.trim_end(), Some(if negative { -ticks } else { ticks })))
+/// `new DateTimeOffset(parsedDate.Ticks, offset)` after a parse.
+fn finish(input: &str, parsed: std::result::Result<date_parse::Parsed, date_parse::Failure>) -> Result<DateTimeOffset> {
+    let parsed = parsed.map_err(|e| e.to_exception(input))?;
+    // The parser has already checked the offset and the UTC range.
+    Ok(DateTimeOffset::from_parts(parsed.date.ticks(), parsed.offset))
 }
 
 impl PartialEq for DateTimeOffset {
@@ -527,9 +560,17 @@ impl Sub for DateTimeOffset {
     }
 }
 
+impl crate::IParsable for DateTimeOffset {
+    /// `Parse(s, provider)` in the invariant culture.
+    fn parse_provider(s: &str, _provider: Option<&dyn crate::globalization::IFormatProvider>) -> Result<Self> {
+        DateTimeOffset::parse(s)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::globalization::DateTimeStyles;
     use crate::{DayOfWeek, ExceptionKind};
 
     fn hours(h: i64) -> TimeSpan {
@@ -694,19 +735,67 @@ mod tests {
         assert_eq!(no_offset.offset(), TimeZoneInfo::local().get_utc_offset(no_offset.date_time()));
         // A date's dashes are not an offset.
         assert_eq!(DateTimeOffset::parse("2026-03-07").unwrap().day(), 7);
-        for bad in [
-            "",
-            "garbage",
-            "2026-03-07T14:05:09+2:30",
-            "2026-03-07T14:05:09+02:60",
-            "2026-03-07T14:05:09+15:00",
-            "2026-03-07T14:05:09+0x:00",
-        ] {
+        for bad in
+            ["", "garbage", "2026-03-07T14:05:09+02:60", "2026-03-07T14:05:09+15:00", "2026-03-07T14:05:09+0x:00"]
+        {
             assert!(DateTimeOffset::try_parse(bad).is_none(), "{bad}");
         }
         let err = DateTimeOffset::parse("nope").unwrap_err();
         assert_eq!(*err.kind(), ExceptionKind::FormatException);
         assert_eq!("2026-03-07T14:05:09Z".parse::<DateTimeOffset>().unwrap().hour(), 14);
+        // A one-digit offset hour is accepted, as in .NET.
+        assert_eq!(DateTimeOffset::parse("2026-03-07T14:05:09+2:30").unwrap().offset(), TimeSpan::from_hms(2, 30, 0));
+        let utc = DateTimeOffset::parse_styles("2026-03-07 14:05", DateTimeStyles::ASSUME_UNIVERSAL).unwrap();
+        assert_eq!(utc.offset(), TimeSpan::ZERO);
+        let adjusted =
+            DateTimeOffset::parse_styles("2026-03-07 14:05 +02:00", DateTimeStyles::ADJUST_TO_UNIVERSAL).unwrap();
+        assert_eq!((adjusted.hour(), adjusted.offset()), (12, TimeSpan::ZERO));
+        let err = DateTimeOffset::parse_styles("2026-03-07", DateTimeStyles::NO_CURRENT_DATE_DEFAULT).unwrap_err();
+        assert_eq!(*err.kind(), ExceptionKind::ArgumentException);
+        // RoundtripKind and AssumeLocal are accepted and ignored.
+        assert!(DateTimeOffset::parse_styles("2026-03-07", DateTimeStyles::ROUNDTRIP_KIND).is_ok());
+    }
+
+    #[test]
+    fn parse_exact() {
+        let t = DateTimeOffset::parse_exact("2026-03-07 14:05 +05:30", "yyyy-MM-dd HH:mm zzz").unwrap();
+        assert_eq!(t.offset(), TimeSpan::from_hms(5, 30, 0));
+        assert_eq!(t.utc_date_time().hour(), 8);
+        let o = sample().to_string_format("o").unwrap();
+        assert!(DateTimeOffset::parse_exact(&o, "o").unwrap().equals_exact(&sample()));
+        let r = DateTimeOffset::parse_exact("Sat, 07 Mar 2026 11:35:09 GMT", "r").unwrap();
+        assert_eq!((r.offset(), r.hour()), (TimeSpan::ZERO, 11));
+        let u = DateTimeOffset::parse_exact("2026-03-07 11:35:09Z", "u").unwrap();
+        assert_eq!(u.offset(), TimeSpan::ZERO);
+        assert!(DateTimeOffset::parse_exact("x", "U").is_err());
+        let err = DateTimeOffset::parse_exact("03-07 +01:00", "MM-dd zzz").unwrap_err();
+        assert_eq!(
+            err.message(),
+            "There must be at least a partial date with a year present in the input string '03-07 +01:00'."
+        );
+        let err = DateTimeOffset::parse_exact("0001-01-01 +01:00", "yyyy-MM-dd zzz").unwrap_err();
+        assert_eq!(
+            err.message(),
+            "The UTC representation of the date '0001-01-01 +01:00' falls outside the year range 1-9999."
+        );
+        assert_eq!(
+            DateTimeOffset::parse_exact_multiple(
+                "2026-03-07Z",
+                &["yyyy-MM-ddTHH:mmK", "yyyy-MM-ddK"],
+                DateTimeStyles::NONE
+            )
+            .unwrap()
+            .offset(),
+            TimeSpan::ZERO
+        );
+        assert_eq!(DateTimeOffset::try_parse_exact("2026", "yyyy-MM", DateTimeStyles::NONE).unwrap(), None);
+        assert!(
+            DateTimeOffset::try_parse_exact_multiple("2026", &["yyyy"], DateTimeStyles::ASSUME_UNIVERSAL)
+                .unwrap()
+                .is_some()
+        );
+        let (date, time, offset) = sample().deconstruct();
+        assert_eq!((date.day(), time.minute(), offset), (7, 5, TimeSpan::from_hms(2, 30, 0)));
     }
 
     #[test]
