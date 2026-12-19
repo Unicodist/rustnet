@@ -63,6 +63,12 @@ impl Version {
         Ok(Version { revision: check("revision", revision)?, ..Version::with_build(major, minor, build)? })
     }
 
+    /// Builds a version from components already known to be valid
+    /// (non-negative, or `-1` for an unset build or revision).
+    pub(crate) const fn from_parts(major: i32, minor: i32, build: i32, revision: i32) -> Version {
+        Version { major, minor, build, revision }
+    }
+
     /// `Major`.
     pub const fn major(&self) -> i32 {
         self.major

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 const MAX_FILE_SIZE: u64 = 1 << 20;
 
 fn zone_directory() -> PathBuf {
-    match std::env::var_os("TZDIR") {
+    match crate::Environment::get_environment_variable("TZDIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from("/usr/share/zoneinfo/"),
     }
@@ -86,8 +86,8 @@ fn local_from_file(path: &Path, id: Option<String>) -> Option<TimeZoneInfo> {
 }
 
 pub(super) fn load_local() -> TimeZoneInfo {
-    match std::env::var("TZ") {
-        Ok(tz) => {
+    match crate::Environment::get_environment_variable("TZ") {
+        Some(tz) => {
             let tz = tz.strip_prefix(':').unwrap_or(&tz);
             if tz.is_empty() {
                 return TimeZoneInfo::utc();
@@ -105,7 +105,7 @@ pub(super) fn load_local() -> TimeZoneInfo {
             // `TZ` may also hold a POSIX rule such as `EST5EDT,M3.2.0,M11.1.0`.
             zone.or_else(|| from_posix(tz, tz)).unwrap_or_else(TimeZoneInfo::utc)
         }
-        Err(_) => local_from_file(Path::new("/etc/localtime"), None)
+        None => local_from_file(Path::new("/etc/localtime"), None)
             .or_else(|| local_from_file(&zone_directory().join("localtime"), None))
             .unwrap_or_else(TimeZoneInfo::utc),
     }

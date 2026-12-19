@@ -18,11 +18,12 @@
 pub mod system {
     pub use rustnet_system::{
         AdjustmentRule, Base64FormattingOptions, Convert, ConvertToBase, DateOnly, DateTime, DateTimeKind,
-        DateTimeOffset, DayOfWeek, DisposeAsyncFuture, DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable,
-        IConvertible, IDisposable, IFormattable, INumberBase, IParsable, Lazy, Math, MathAbs, MathBigMul, MathDivRem,
-        MathF, MathFloat, MathMinMax, MathSign, MidpointRounding, Random, RandomFloat, RandomInteger, Result,
-        SharedRandom, StringExtensions, TimeOnly, TimeSpan, TimeZoneInfo, TransitionTime, TypeCode, Using, Version,
-        ZonedTime, string, throw, throw_if_null, using, using_async,
+        DateTimeOffset, DayOfWeek, DisposeAsyncFuture, DisposedFlag, Environment, EnvironmentVariableTarget, Exception,
+        ExceptionKind, Guid, IAsyncDisposable, IConvertible, IDisposable, IFormattable, INumberBase, IParsable, Lazy,
+        Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding,
+        OperatingSystem, PlatformID, ProcessCpuUsage, Random, RandomFloat, RandomInteger, Result, SharedRandom,
+        SpecialFolder, SpecialFolderOption, StringExtensions, TimeOnly, TimeSpan, TimeZoneInfo, TransitionTime,
+        TypeCode, Using, Version, ZonedTime, string, throw, throw_if_null, using, using_async,
     };
     #[cfg(feature = "uri")]
     pub use rustnet_uri::{

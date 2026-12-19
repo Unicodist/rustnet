@@ -36,11 +36,12 @@ const DEFAULT_BACKGROUND: &str = "\x1b[49m";
 pub(crate) fn console_supports_color() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(|| {
-        if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        if rustnet_system::Environment::get_environment_variable("NO_COLOR").is_some_and(|v| !v.is_empty()) {
             return false;
         }
-        let forced = std::env::var("DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let forced =
+            rustnet_system::Environment::get_environment_variable("DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         (forced || std::io::stdout().is_terminal()) && crate::platform::enable_virtual_terminal()
     })
 }
