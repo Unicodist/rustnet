@@ -127,16 +127,18 @@ pub struct JsonConsoleFormatterOptions {
 pub struct OptionsSource<T> {
     current: Arc<ArcSwap<T>>,
     registration: Option<CallbackRegistration>,
+    /// Kept alive: a dropped monitor no longer tracks reloads.
+    _monitor: Option<Arc<dyn IOptionsMonitor<T>>>,
 }
 
 impl<T: Send + Sync + 'static> OptionsSource<T> {
     /// Fixed options.
     pub fn fixed(value: T) -> Self {
-        Self { current: Arc::new(ArcSwap::from_pointee(value)), registration: None }
+        Self { current: Arc::new(ArcSwap::from_pointee(value)), registration: None, _monitor: None }
     }
 
-    /// Options that follow `monitor`.
-    pub fn monitor(monitor: &dyn IOptionsMonitor<T>) -> Result<Self> {
+    /// Options that follow `monitor`, which the source keeps alive.
+    pub fn monitor(monitor: Arc<dyn IOptionsMonitor<T>>) -> Result<Self> {
         let current = Arc::new(ArcSwap::new(monitor.current_value()?));
         let target = Arc::downgrade(&current);
         let registration = monitor.on_change(Box::new(move |value, name| {
@@ -144,7 +146,7 @@ impl<T: Send + Sync + 'static> OptionsSource<T> {
                 target.store(value);
             }
         }));
-        Ok(Self { current, registration: Some(registration) })
+        Ok(Self { current, registration: Some(registration), _monitor: Some(monitor) })
     }
 
     /// The current options.

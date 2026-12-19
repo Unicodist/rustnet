@@ -281,3 +281,46 @@ fn filter_changes_apply_to_existing_loggers() -> Result<()> {
     assert_eq!(take(&lines), ["A|R|Debug|after reload|"]);
     Ok(())
 }
+
+/// A provider that logs through the factory while it creates a logger, the
+/// way a provider built on a library that uses the `log` bridge would.
+struct Reentrant {
+    factory: Mutex<Option<LoggerFactory>>,
+    inner: ProviderHandle,
+}
+
+impl ILoggerProvider for Reentrant {
+    fn create_logger(&self, category: &str) -> Arc<dyn ILogger> {
+        let factory = self.factory.lock().unwrap().clone();
+        if let (Some(factory), false) = (factory, category.starts_with("inner")) {
+            log_information!(factory.create_logger(&format!("inner.{category}")), "creating {C}", category);
+        }
+        self.inner.create_logger(category)
+    }
+}
+
+#[test]
+fn providers_may_log_while_creating_loggers() {
+    let (inner, lines) = Recording::new("R", false);
+    let provider = Arc::new(Reentrant { factory: Mutex::new(None), inner: ProviderHandle(inner) });
+    let factory = LoggerFactory::new();
+    let _ = factory.create_logger("existing");
+    *provider.factory.lock().unwrap() = Some(factory.clone());
+
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = {
+        let factory = factory.clone();
+        let provider = provider.clone();
+        std::thread::spawn(move || {
+            factory.add_provider(provider as Arc<dyn ILoggerProvider>); // creates a logger for "existing"
+            log_information!(factory.create_logger("app"), "hello");
+            done.send(()).unwrap();
+        })
+    };
+    finished.recv_timeout(std::time::Duration::from_secs(10)).expect("deadlocked");
+    worker.join().unwrap();
+    *provider.factory.lock().unwrap() = None;
+    let lines = take(&lines);
+    assert!(lines.contains(&"R|app|Information|hello|".to_owned()), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("R|inner.app|Information|creating app")), "{lines:?}");
+}

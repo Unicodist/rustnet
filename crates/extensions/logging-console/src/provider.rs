@@ -138,7 +138,7 @@ impl Injectable for ConsoleLoggerProvider {
     fn create(services: &dyn IServiceProvider) -> Result<Self> {
         let options = services.get_required_service::<dyn IOptionsMonitor<ConsoleLoggerOptions>>()?;
         let formatters = services.get_services::<dyn ConsoleFormatter>()?;
-        Ok(Self::new(OptionsSource::monitor(&*options)?, formatters))
+        Ok(Self::new(OptionsSource::monitor(options)?, formatters))
     }
 
     fn dependencies() -> Vec<Dependency> {

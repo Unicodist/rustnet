@@ -7,7 +7,7 @@ use rustnet_extensions_logging::*;
 use rustnet_extensions_logging_configuration::*;
 use rustnet_extensions_logging_console::*;
 use rustnet_extensions_logging_debug::{DebugLoggerExtensions, DebugLoggerProvider};
-use rustnet_extensions_options::IOptionsMonitor;
+use rustnet_extensions_options::{IOptionsMonitor, OptionsServiceCollectionExtensions};
 use rustnet_system::Result;
 use std::sync::Arc;
 
@@ -172,5 +172,37 @@ fn log_levels_bind_from_names_and_numbers() -> Result<()> {
     assert_eq!(root.get_value::<LogLevel>("B")?, Some(LogLevel::Debug));
     assert!(root.get_value::<LogLevel>("C").is_err());
     assert!(root.get_value::<LogLevel>("D").is_err());
+    Ok(())
+}
+
+#[test]
+fn a_factory_from_create_follows_reloads_after_its_container_is_gone() -> Result<()> {
+    let root = config(&[("Logging:LogLevel:Default", "Warning"), ("Logging:Console:FormatterName", "json")])?;
+    let section = root.get_section("Logging");
+    let factory =
+        LoggerFactory::create(|logging| logging.add_configuration(section).add_provider_instance(Arc::new(Probe)))?;
+    let app = factory.create_logger("App");
+    assert!(!app.is_enabled(LogLevel::Debug));
+    root.set("Logging:LogLevel:Default", Some("Debug"))?;
+    root.reload()?;
+    assert!(app.is_enabled(LogLevel::Debug));
+    Ok(())
+}
+
+#[test]
+fn console_options_follow_reloads_after_the_container_is_gone() -> Result<()> {
+    let root = config(&[("Logging:Console:FormatterName", "json")])?;
+    let mut services = ServiceCollection::new();
+    services.add_logging(|logging| logging.add_configuration(root.get_section("Logging")));
+    services.add_options::<ConsoleLoggerOptions>();
+    LoggerProviderOptions::register_provider_options::<ConsoleLoggerOptions, ConsoleLoggerProvider>(&mut services);
+    let source = {
+        let provider = services.build_service_provider()?;
+        OptionsSource::monitor(provider.get_required_service::<dyn IOptionsMonitor<ConsoleLoggerOptions>>()?)?
+    };
+    assert_eq!(source.get().formatter_name.as_deref(), Some("json"));
+    root.set("Logging:Console:FormatterName", Some("systemd"))?;
+    root.reload()?;
+    assert_eq!(source.get().formatter_name.as_deref(), Some("systemd"));
     Ok(())
 }

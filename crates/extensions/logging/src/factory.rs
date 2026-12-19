@@ -14,14 +14,24 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 
 struct State {
     providers: Vec<Arc<dyn ILoggerProvider>>,
+    /// Bumped whenever `providers` changes, so a logger built from an
+    /// older provider list is rebuilt rather than cached.
+    providers_version: u64,
     filter_options: Arc<LoggerFilterOptions>,
     scope_provider: Option<Arc<dyn IExternalScopeProvider>>,
 }
 
+/// Lock order: `state`, then `loggers`, then an `AggregateLogger`'s own
+/// lock. Providers are never called with any of them held, so a provider
+/// that logs (or creates loggers) while it creates a logger cannot deadlock.
 struct Inner {
     loggers: RwLock<HashMap<Box<str>, Arc<AggregateLogger>>>,
     state: Mutex<State>,
     change_registration: Mutex<Option<CallbackRegistration>>,
+    /// The monitor the registration listens to: an options monitor stops
+    /// tracking reloads when it is dropped, so the factory keeps it alive
+    /// (a factory from [`LoggerFactory::create`] outlives its container).
+    _options_monitor: Mutex<Option<Arc<dyn IOptionsMonitor<LoggerFilterOptions>>>>,
 }
 
 impl Drop for Inner {
@@ -93,6 +103,7 @@ impl LoggerFactory {
             }
         }));
         *factory.inner.change_registration.lock().unwrap_or_else(|e| e.into_inner()) = Some(registration);
+        *factory.inner._options_monitor.lock().unwrap_or_else(|e| e.into_inner()) = Some(filter_options);
         Ok(factory)
     }
 
@@ -100,8 +111,14 @@ impl LoggerFactory {
         let factory = Self {
             inner: Arc::new(Inner {
                 loggers: RwLock::new(HashMap::new()),
-                state: Mutex::new(State { providers: Vec::new(), filter_options, scope_provider: None }),
+                state: Mutex::new(State {
+                    providers: Vec::new(),
+                    providers_version: 0,
+                    filter_options,
+                    scope_provider: None,
+                }),
                 change_registration: Mutex::new(None),
+                _options_monitor: Mutex::new(None),
             }),
         };
         for provider in providers {
@@ -150,18 +167,35 @@ impl LoggerFactory {
     }
 
     fn add_provider_registration(&self, provider: Arc<dyn ILoggerProvider>) {
-        let mut state = self.lock_state();
-        if let Some(support) = provider.as_support_external_scope() {
-            let scope_provider = state
-                .scope_provider
-                .get_or_insert_with(|| Arc::new(LoggerExternalScopeProvider::new()) as Arc<dyn IExternalScopeProvider>)
-                .clone();
+        let (scope_provider, existing) = {
+            let mut state = self.lock_state();
+            let scope_provider = provider.as_support_external_scope().map(|_| {
+                state
+                    .scope_provider
+                    .get_or_insert_with(|| {
+                        Arc::new(LoggerExternalScopeProvider::new()) as Arc<dyn IExternalScopeProvider>
+                    })
+                    .clone()
+            });
+            state.providers.push(provider.clone());
+            state.providers_version += 1;
+            // Loggers created from now on include the provider; these
+            // existing ones get it below.
+            let loggers = self.inner.loggers.read().unwrap_or_else(|e| e.into_inner());
+            let existing: Vec<_> =
+                loggers.iter().map(|(category, logger)| (category.clone(), logger.clone())).collect();
+            (scope_provider, existing)
+        };
+        if let (Some(support), Some(scope_provider)) = (provider.as_support_external_scope(), scope_provider) {
             support.set_scope_provider(scope_provider);
         }
-        state.providers.push(provider.clone());
-        let loggers = self.inner.loggers.read().unwrap_or_else(|e| e.into_inner());
-        for (category, logger) in loggers.iter() {
-            logger.providers.lock().unwrap_or_else(|e| e.into_inner()).push(Self::provider_logger(&provider, category));
+        let created: Vec<_> = existing
+            .into_iter()
+            .map(|(category, logger)| (Self::provider_logger(&provider, &category), logger))
+            .collect();
+        let state = self.lock_state();
+        for (provider_logger, logger) in created {
+            logger.providers.lock().unwrap_or_else(|e| e.into_inner()).push(provider_logger);
             logger.refresh(&state.filter_options, state.scope_provider.as_ref());
         }
     }
@@ -197,22 +231,30 @@ impl ILoggerFactory for LoggerFactory {
         if let Some(logger) = self.inner.loggers.read().unwrap_or_else(|e| e.into_inner()).get(category_name) {
             return logger.clone();
         }
-        // Hold the state lock while creating, so a concurrent add_provider
-        // or filter change cannot miss the new logger.
-        let state = self.lock_state();
-        let mut loggers = self.inner.loggers.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(logger) = loggers.get(category_name) {
-            return logger.clone();
+        loop {
+            let (providers, version) = {
+                let state = self.lock_state();
+                (state.providers.clone(), state.providers_version)
+            };
+            // Providers are called without locks held (see `Inner`).
+            let provider_loggers = providers.iter().map(|p| Self::provider_logger(p, category_name)).collect();
+            let state = self.lock_state();
+            if state.providers_version != version {
+                continue; // A provider was added meanwhile: build again with it.
+            }
+            let mut loggers = self.inner.loggers.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(logger) = loggers.get(category_name) {
+                return logger.clone();
+            }
+            let logger = Arc::new(AggregateLogger::new(
+                category_name,
+                provider_loggers,
+                &state.filter_options,
+                state.scope_provider.as_ref(),
+            ));
+            loggers.insert(category_name.into(), logger.clone());
+            return logger;
         }
-        let providers = state.providers.iter().map(|p| Self::provider_logger(p, category_name)).collect();
-        let logger = Arc::new(AggregateLogger::new(
-            category_name,
-            providers,
-            &state.filter_options,
-            state.scope_provider.as_ref(),
-        ));
-        loggers.insert(category_name.into(), logger.clone());
-        logger
     }
 
     fn add_provider(&self, provider: Arc<dyn ILoggerProvider>) {

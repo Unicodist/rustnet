@@ -23,7 +23,7 @@ macro_rules! injectable_formatter {
         impl Injectable for $formatter {
             fn create(services: &dyn IServiceProvider) -> Result<Self> {
                 let monitor = services.get_required_service::<dyn IOptionsMonitor<$options>>()?;
-                Ok(<$formatter>::new(OptionsSource::monitor(&*monitor)?))
+                Ok(<$formatter>::new(OptionsSource::monitor(monitor)?))
             }
             fn dependencies() -> Vec<Dependency> {
                 vec![Dependency::of::<dyn IOptionsMonitor<$options>>(DependencyKind::Required, None)]
