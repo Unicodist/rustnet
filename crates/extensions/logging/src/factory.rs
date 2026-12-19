@@ -167,28 +167,25 @@ impl LoggerFactory {
     }
 
     fn add_provider_registration(&self, provider: Arc<dyn ILoggerProvider>) {
-        let (scope_provider, existing) = {
+        // The scope provider goes in before the provider is published, so no
+        // logger is ever created by a provider that lacks it.
+        if let Some(support) = provider.as_support_external_scope() {
+            let scope_provider = self
+                .lock_state()
+                .scope_provider
+                .get_or_insert_with(|| Arc::new(LoggerExternalScopeProvider::new()) as Arc<dyn IExternalScopeProvider>)
+                .clone();
+            support.set_scope_provider(scope_provider);
+        }
+        let existing: Vec<_> = {
             let mut state = self.lock_state();
-            let scope_provider = provider.as_support_external_scope().map(|_| {
-                state
-                    .scope_provider
-                    .get_or_insert_with(|| {
-                        Arc::new(LoggerExternalScopeProvider::new()) as Arc<dyn IExternalScopeProvider>
-                    })
-                    .clone()
-            });
             state.providers.push(provider.clone());
             state.providers_version += 1;
             // Loggers created from now on include the provider; these
             // existing ones get it below.
             let loggers = self.inner.loggers.read().unwrap_or_else(|e| e.into_inner());
-            let existing: Vec<_> =
-                loggers.iter().map(|(category, logger)| (category.clone(), logger.clone())).collect();
-            (scope_provider, existing)
+            loggers.iter().map(|(category, logger)| (category.clone(), logger.clone())).collect()
         };
-        if let (Some(support), Some(scope_provider)) = (provider.as_support_external_scope(), scope_provider) {
-            support.set_scope_provider(scope_provider);
-        }
         let created: Vec<_> = existing
             .into_iter()
             .map(|(category, logger)| (Self::provider_logger(&provider, &category), logger))

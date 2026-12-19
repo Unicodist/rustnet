@@ -324,3 +324,48 @@ fn providers_may_log_while_creating_loggers() {
     assert!(lines.contains(&"R|app|Information|hello|".to_owned()), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("R|inner.app|Information|creating app")), "{lines:?}");
 }
+
+/// Fails a logger creation that happens before the scope provider is set.
+struct NeedsScopes {
+    scopes: OnceLock<Arc<dyn IExternalScopeProvider>>,
+    missing: Arc<AtomicU8>,
+}
+
+impl ILoggerProvider for NeedsScopes {
+    fn create_logger(&self, _: &str) -> Arc<dyn ILogger> {
+        if self.scopes.get().is_none() {
+            self.missing.store(1, Ordering::SeqCst);
+        }
+        Arc::new(NullLogger)
+    }
+    fn as_support_external_scope(&self) -> Option<&dyn ISupportExternalScope> {
+        Some(self)
+    }
+}
+
+impl ISupportExternalScope for NeedsScopes {
+    fn set_scope_provider(&self, scope_provider: Arc<dyn IExternalScopeProvider>) {
+        let _ = self.scopes.set(scope_provider);
+    }
+}
+
+#[test]
+fn providers_get_their_scope_provider_before_any_logger_is_created() {
+    let missing = Arc::new(AtomicU8::new(0));
+    for _ in 0..50 {
+        let factory = LoggerFactory::new();
+        let creator = {
+            let factory = factory.clone();
+            std::thread::spawn(move || {
+                for i in 0..200 {
+                    let _ = factory.create_logger(&format!("c{i}"));
+                }
+            })
+        };
+        for _ in 0..4 {
+            factory.add_provider(Arc::new(NeedsScopes { scopes: OnceLock::new(), missing: missing.clone() }));
+        }
+        creator.join().unwrap();
+    }
+    assert_eq!(missing.load(Ordering::SeqCst), 0);
+}
