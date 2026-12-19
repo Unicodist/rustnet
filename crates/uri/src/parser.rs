@@ -1651,7 +1651,7 @@ pub(crate) fn unicode_equivalent(host: &str) -> Option<String> {
             // Hardening beyond .NET: IDNA mapping can turn fullwidth
             // characters into delimiters (U+FF0F becomes '/'); such a host
             // must not come back as if it were a plain name.
-            if unicode.contains(UNSAFE_FOR_NORMALIZED_HOST) {
+            if unicode.chars().any(|c| c.is_ascii() && !is_host_ascii(c)) {
                 return None;
             }
             out.push_str(&unicode);
@@ -1669,8 +1669,10 @@ pub(crate) fn unicode_equivalent(host: &str) -> Option<String> {
     Some(out)
 }
 
-/// `DomainNameHelper.s_unsafeForNormalizedHostChars`.
-const UNSAFE_FOR_NORMALIZED_HOST: [char; 8] = ['\\', '/', '?', '@', '#', ':', '[', ']'];
+/// The ASCII characters an IDNA result may contain in a host.
+fn is_host_ascii(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_'
+}
 
 /// `DomainNameHelper.IdnEquivalent`: the ASCII (punycode) form of a host.
 pub(crate) fn idn_equivalent(host: &str) -> Result<String, ()> {
@@ -1679,7 +1681,10 @@ pub(crate) fn idn_equivalent(host: &str) -> Result<String, ()> {
     }
     let stripped: String = host.chars().filter(|&c| !escape::is_bidi_control(c)).collect();
     let ascii = idna::domain_to_ascii(&stripped).map_err(|_| ())?;
-    if ascii.contains(UNSAFE_FOR_NORMALIZED_HOST) {
+    // .NET rejects `s_unsafeForNormalizedHostChars`; anything outside the
+    // host alphabet is rejected here, so mapped `%` or spaces cannot slip
+    // through either.
+    if !ascii.chars().all(is_host_ascii) {
         return Err(());
     }
     Ok(ascii)

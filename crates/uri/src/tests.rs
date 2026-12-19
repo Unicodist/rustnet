@@ -112,6 +112,14 @@ fn escaping_and_iri() {
     assert!(!normalized.contains('/'), "{normalized}");
     let e = x.idn_host().unwrap_err();
     assert_eq!(e.kind().name(), "UriFormatException");
+    // ... nor are '%' (U+FF05) or a space (U+3000).
+    for s in ["http://ab\u{FF05}41c.com/", "http://a\u{3000}b.com/"] {
+        if let Some(x) = Uri::try_create(s, UriKind::Absolute) {
+            assert!(x.idn_host().is_err(), "{s}");
+            let n = x.get_components(UriComponents::NORMALIZED_HOST, UriFormat::UriEscaped).unwrap();
+            assert!(!n.contains(['%', ' ']), "{s}: {n}");
+        }
+    }
     assert_eq!(e.message(), "An invalid Unicode character by IDN standards was specified in the host.");
 
     let x = u("http://xn--bcher-kva.example/");
