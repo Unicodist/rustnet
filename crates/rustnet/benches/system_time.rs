@@ -109,5 +109,38 @@ fn format(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, now, zone_queries, format);
+fn parse(c: &mut Criterion) {
+    use rustnet::system::globalization::DateTimeStyles;
+    let mut g = c.benchmark_group("date_parse");
+    g.bench_function("DateTime::parse_exact custom", |b| {
+        b.iter(|| DateTime::parse_exact(black_box("07.03.2026 14:05:09"), black_box("dd.MM.yyyy HH:mm:ss")).unwrap())
+    });
+    g.bench_function("DateTime::parse_styles ISO o", |b| {
+        b.iter(|| {
+            DateTime::parse_styles(black_box("2026-03-07T14:05:09.0420000Z"), DateTimeStyles::ROUNDTRIP_KIND).unwrap()
+        })
+    });
+    g.bench_function("DateTime::parse invariant G", |b| {
+        b.iter(|| DateTime::parse(black_box("03/07/2026 14:05:09")).unwrap())
+    });
+    g.bench_function("DateTimeOffset::parse ISO", |b| {
+        b.iter(|| DateTimeOffset::parse(black_box("2026-03-07T14:05:09.042+02:00")).unwrap())
+    });
+    g.bench_function("DateOnly::parse ISO", |b| b.iter(|| DateOnly::parse(black_box("2026-03-07")).unwrap()));
+    g.bench_function("TimeOnly::parse", |b| b.iter(|| TimeOnly::parse(black_box("14:05:09")).unwrap()));
+    g.bench_function("std: split + parse::<u32> (same fields)", |b| {
+        b.iter(|| {
+            let s = black_box("2026-03-07T14:05:09");
+            let (date, time) = s.split_once('T').unwrap();
+            let mut n = 0u32;
+            for p in date.split('-').chain(time.split(':')) {
+                n += p.parse::<u32>().unwrap();
+            }
+            black_box(n)
+        })
+    });
+    g.finish();
+}
+
+criterion_group!(benches, now, zone_queries, format, parse);
 criterion_main!(benches);

@@ -4,6 +4,9 @@
 //! `DateTimeOffsetTimeZonePostProcessing`). Shared by `DateTime`,
 //! `DateTimeOffset`, `DateOnly` and `TimeOnly`.
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use crate::date_format::{DAY_NAMES, MONTH_NAMES, standard_pattern};
 use crate::date_time::MAX_TICKS;
 use crate::globalization::DateTimeStyles;
@@ -20,7 +23,7 @@ pub(crate) struct ParseFlags {
 }
 
 /// A successful parse.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Parsed {
     pub date: DateTime,
     /// The offset in ticks (meaningful when parsing a `DateTimeOffset`).
@@ -77,14 +80,14 @@ impl Failure {
 
 /// The input being parsed, with .NET's `__DTString` cursor semantics: `index`
 /// is the position of the current character, starting at -1.
-struct Cursor {
-    chars: Vec<char>,
+struct Cursor<'a> {
+    chars: Cow<'a, [char]>,
     index: isize,
 }
 
-impl Cursor {
-    fn new(s: &str) -> Self {
-        Cursor { chars: s.chars().collect(), index: -1 }
+impl<'a> Cursor<'a> {
+    fn new(chars: &'a [char]) -> Self {
+        Cursor { chars: Cow::Borrowed(chars), index: -1 }
     }
     fn len(&self) -> isize {
         self.chars.len() as isize
@@ -122,14 +125,14 @@ impl Cursor {
     fn match_str(&mut self, s: &str) -> bool {
         self.index += 1;
         let start = self.index;
-        let mut i = start;
-        for c in s.chars() {
+        let mut end = start;
+        for (i, c) in (start..).zip(s.chars()) {
             if self.at(i) != Some(c) {
                 return false;
             }
-            i += 1;
+            end = i + 1;
         }
-        self.index = start + s.chars().count() as isize - 1;
+        self.index = end - 1;
         true
     }
     /// `MatchSpecifiedWord`: case-insensitive match at the current position.
@@ -149,8 +152,10 @@ impl Cursor {
         }
     }
     fn trim_tail(&mut self) {
-        while self.chars.last().is_some_and(|c| c.is_whitespace()) {
-            self.chars.pop();
+        let keep = self.chars.iter().rposition(|c| !c.is_whitespace()).map_or(0, |i| i + 1);
+        match &mut self.chars {
+            Cow::Borrowed(chars) => *chars = &chars[..keep],
+            Cow::Owned(chars) => chars.truncate(keep),
         }
     }
     /// `GetRepeatCount`: how often the current character repeats; moves to
@@ -176,8 +181,9 @@ impl Cursor {
             while i >= 1 && self.chars[i - 1].is_whitespace() {
                 i -= 1;
             }
-            self.chars.truncate(i);
-            self.chars.push(last);
+            let chars = self.chars.to_mut();
+            chars.truncate(i);
+            chars.push(last);
         }
     }
     fn remove_leading_in_quote_spaces(&mut self) {
@@ -191,7 +197,7 @@ impl Cursor {
                 i += 1;
             }
             if i != 0 {
-                self.chars.drain(1..=i);
+                self.chars.to_mut().drain(1..=i);
             }
         }
     }
@@ -615,7 +621,41 @@ pub(crate) fn parse_exact(
     if format.is_empty() {
         return Err(Failure::BadFormatSpecifier(String::new()));
     }
-    let mut st = State {
+    let mut st = new_state(styles, capture_offset);
+    let mut chars = format.chars();
+    let pattern = match (chars.next(), chars.next()) {
+        (Some('U'), None) if capture_offset => return Err(Failure::BadFormatSpecifier(format.to_owned())),
+        (Some(c), None) => expand_standard(c, &mut st)?,
+        _ => format,
+    };
+    if matches!(format, "o" | "O") {
+        if let Some(parsed) = parse_iso(s.as_bytes(), true, st, styles) {
+            return Ok(parsed);
+        }
+        st = new_state(styles, capture_offset);
+    }
+    with_chars(s, |input| with_chars(pattern, |pattern| parse_chars(input, pattern, st, styles)))
+}
+
+/// Runs `f` on the characters of `s`, on the stack when `s` is short (every
+/// realistic date string and pattern is).
+fn with_chars<R>(s: &str, f: impl FnOnce(&[char]) -> R) -> R {
+    const INLINE: usize = 64;
+    if s.len() <= INLINE {
+        let mut buf = ['\0'; INLINE];
+        let mut n = 0;
+        for c in s.chars() {
+            buf[n] = c;
+            n += 1;
+        }
+        f(&buf[..n])
+    } else {
+        f(&s.chars().collect::<Vec<_>>())
+    }
+}
+
+fn new_state(styles: DateTimeStyles, capture_offset: bool) -> State {
+    State {
         year: -1,
         month: -1,
         day: -1,
@@ -634,15 +674,13 @@ pub(crate) fn parse_exact(
         capture_offset,
         rfc1123: false,
         utc_sort: false,
-    };
-    let mut chars = format.chars();
-    let pattern = match (chars.next(), chars.next()) {
-        (Some('U'), None) if capture_offset => return Err(Failure::BadFormatSpecifier(format.to_owned())),
-        (Some(c), None) => expand_standard(c, &mut st)?,
-        _ => format,
-    };
+    }
+}
+
+/// The body of `DoStrictParse`, on the input and an expanded pattern.
+fn parse_chars(input: &[char], pattern: &[char], mut st: State, styles: DateTimeStyles) -> Result<Parsed, Failure> {
     let mut fmt = Cursor::new(pattern);
-    let mut str = Cursor::new(s);
+    let mut str = Cursor::new(input);
     if st.allow_trailing_white {
         fmt.trim_tail();
         fmt.remove_trailing_in_quote_spaces();
@@ -662,6 +700,12 @@ pub(crate) fn parse_exact(
     if str.index < str.len() - 1 {
         return Err(Failure::BadDateTime);
     }
+    finish(st, styles)
+}
+
+/// The checks and adjustments `DoStrictParse` makes once the pattern has
+/// matched the whole input.
+fn finish(mut st: State, styles: DateTimeStyles) -> Result<Parsed, Failure> {
     if st.use_two_digit_year {
         if st.year >= 100 {
             return Err(Failure::BadDateTime);
@@ -750,12 +794,13 @@ fn check_default_date_time(st: &mut State, styles: DateTimeStyles) -> Result<(),
         return Err(Failure::MissingIncompleteDate);
     }
     if st.year == -1 || st.month == -1 || st.day == -1 {
-        let now = now_for(st, styles);
+        // Only read the clock when a field actually defaults to today.
         if st.month == -1 && st.day == -1 {
             if st.year == -1 {
                 if styles.has_flag(DateTimeStyles::NO_CURRENT_DATE_DEFAULT) {
                     (st.year, st.month, st.day) = (1, 1, 1);
                 } else {
+                    let now = now_for(st, styles);
                     (st.year, st.month, st.day) = (now.year(), now.month() as i32, now.day() as i32);
                 }
             } else {
@@ -763,7 +808,7 @@ fn check_default_date_time(st: &mut State, styles: DateTimeStyles) -> Result<(),
             }
         } else {
             if st.year == -1 {
-                st.year = now.year();
+                st.year = now_for(st, styles).year();
             }
             if st.month == -1 {
                 st.month = 1;
@@ -945,6 +990,119 @@ const GENERAL_PATTERNS: &[(&str, u8)] = &[
     ("h tt", TIME),
 ];
 
+/// The fast path for ISO 8601 text, the most common input by far:
+/// `yyyy-MM-dd`, optionally followed by `THH:mm`, `:ss`, `.F` (one to seven
+/// digits) and `Z` or `±HH:mm`. With `roundtrip`, only the `o` format's exact
+/// shape (seven fraction digits) is accepted.
+///
+/// It fills the same state the general patterns would and shares their final
+/// checks, so a success here is exactly what the patterns produce. Anything
+/// else, including every failure, returns `None` and takes the full path,
+/// which reports the precise error.
+fn parse_iso(b: &[u8], roundtrip: bool, mut st: State, styles: DateTimeStyles) -> Option<Parsed> {
+    fn digits(b: &[u8], at: usize, n: usize) -> Option<i32> {
+        let mut value = 0;
+        for &c in b.get(at..at + n)? {
+            if !c.is_ascii_digit() {
+                return None;
+            }
+            value = value * 10 + i32::from(c - b'0');
+        }
+        Some(value)
+    }
+    let sep = |at: usize, c: u8| b.get(at) == Some(&c);
+    if !(sep(4, b'-') && sep(7, b'-')) {
+        return None;
+    }
+    st.year = digits(b, 0, 4)?;
+    st.month = digits(b, 5, 2)?;
+    st.day = digits(b, 8, 2)?;
+    let mut i = 10;
+    if i == b.len() && !roundtrip {
+        return finish(st, styles).ok();
+    }
+    if !(sep(10, b'T') && sep(13, b':')) {
+        return None;
+    }
+    st.hour = digits(b, 11, 2)?;
+    st.minute = digits(b, 14, 2)?;
+    i = 16;
+    if sep(16, b':') {
+        st.second = digits(b, 17, 2)?;
+        i = 19;
+        if sep(19, b'.') {
+            let start = 20;
+            let mut end = start;
+            let mut ticks = 0i64;
+            while end < b.len() && b[end].is_ascii_digit() && end - start < 7 {
+                ticks = ticks * 10 + i64::from(b[end] - b'0');
+                end += 1;
+            }
+            let count = end - start;
+            if count == 0 || (roundtrip && count != 7) {
+                return None;
+            }
+            st.fraction = ticks * 10i64.pow(7 - count as u32);
+            i = end;
+        } else if roundtrip {
+            return None;
+        }
+    } else if roundtrip {
+        return None;
+    }
+    match b.get(i) {
+        None => {}
+        Some(b'Z') if i + 1 == b.len() => {
+            st.flags.time_zone_used = true;
+            st.flags.time_zone_utc = true;
+            st.offset = 0;
+        }
+        Some(&sign @ (b'+' | b'-')) if i + 6 == b.len() && b[i + 3] == b':' => {
+            let hours = i64::from(digits(b, i + 1, 2)?);
+            let minutes = i64::from(digits(b, i + 4, 2)?);
+            if minutes >= 60 {
+                return None;
+            }
+            let ticks = hours * TimeSpan::TICKS_PER_HOUR + minutes * TimeSpan::TICKS_PER_MINUTE;
+            st.offset = if sign == b'+' { ticks } else { -ticks };
+            st.flags.time_zone_used = true;
+        }
+        Some(_) => return None,
+    }
+    finish(st, styles).ok()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lead {
+    Digit,
+    Other,
+}
+
+struct GeneralPattern {
+    chars: Vec<char>,
+    parts: u8,
+    lead: Lead,
+}
+
+static GENERAL: LazyLock<Vec<GeneralPattern>> = LazyLock::new(|| {
+    GENERAL_PATTERNS
+        .iter()
+        .map(|&(pattern, parts)| {
+            let chars: Vec<char> = pattern.chars().collect();
+            let first = chars[0];
+            let run = chars.iter().take_while(|&&c| c == first).count();
+            // `d`/`dd`, `M`/`MM`, `y…`, `H…`, `h…` are numbers; `ddd`+ and
+            // `MMM`+ are names.
+            let lead = match first {
+                'y' | 'H' | 'h' => Lead::Digit,
+                'd' | 'M' if run <= 2 => Lead::Digit,
+                _ => Lead::Other,
+            };
+            GeneralPattern { chars, parts, lead }
+        })
+        .collect()
+});
+
 /// `Parse` in the invariant culture: ISO 8601 and the invariant culture's
 /// standard patterns, with white space allowed anywhere. (.NET's free-form
 /// lexer accepts more shapes; every string rustnet formats is accepted.)
@@ -958,17 +1116,33 @@ pub(crate) fn parse_general(
         return Err(Failure::BadDateTime);
     }
     let styles = styles | DateTimeStyles::ALLOW_WHITE_SPACES;
+    if want != Want::Time {
+        if let Some(parsed) = parse_iso(s.as_bytes(), false, new_state(styles, capture_offset), styles)
+            .filter(|_| want == Want::Any || !s.contains('T'))
+        {
+            return Ok(parsed);
+        }
+    }
+    with_chars(s, |input| parse_patterns(input, styles, capture_offset, want))
+}
+
+/// The pattern loop of [`parse_general`].
+fn parse_patterns(input: &[char], styles: DateTimeStyles, capture_offset: bool, want: Want) -> Result<Parsed, Failure> {
+    let first = input.iter().copied().find(|c| !c.is_whitespace()).unwrap_or('\0');
+    let starts = if first.is_ascii_digit() { Lead::Digit } else { Lead::Other };
     let mut first_error = None;
-    for &(pattern, parts) in GENERAL_PATTERNS {
+    for pattern in GENERAL.iter() {
         let fits = match want {
             Want::Any => true,
-            Want::Date => parts == DATE,
-            Want::Time => parts == TIME,
+            Want::Date => pattern.parts == DATE,
+            Want::Time => pattern.parts == TIME,
         };
-        if !fits {
+        // A pattern that opens with a number can't match text that opens
+        // with a letter, and the other way round.
+        if !fits || pattern.lead != starts {
             continue;
         }
-        match parse_exact(s, pattern, styles, capture_offset) {
+        match parse_chars(input, &pattern.chars, new_state(styles, capture_offset), styles) {
             Ok(parsed) => return Ok(parsed),
             // A pattern that matched the text but failed a range or calendar
             // check reports that reason, as .NET's parser would.
@@ -989,6 +1163,67 @@ mod tests {
 
     fn dt(y: i32, m: u32, d: u32, h: u32, mi: u32, s: u32) -> DateTime {
         DateTime::new_hms(y, m, d, h, mi, s).unwrap()
+    }
+
+    /// The ISO fast path must agree with the pattern path on every input it
+    /// accepts.
+    #[test]
+    fn iso_fast_path_matches_patterns() {
+        let inputs = [
+            "2026-03-07",
+            "2026-03-07T14:05",
+            "2026-03-07T14:05Z",
+            "2026-03-07T14:05+05:30",
+            "2026-03-07T14:05:09",
+            "2026-03-07T14:05:09Z",
+            "2026-03-07T14:05:09.1",
+            "2026-03-07T14:05:09.042-02:00",
+            "2026-03-07T14:05:09.1234567Z",
+            "2026-03-07T14:05:09.1234567+14:00",
+            "2026-03-07T24:00:00",
+            "0001-01-01T00:00:00.0000000-00:30",
+            "9999-12-31T23:59:59.9999999+01:00",
+            "2026-02-30",
+            "2026-03-07T14:05:09.12345678",
+            "2026-03-07T14:05:60",
+            "2026-03-07T14:05+15:00",
+            "2026-03-07T14:05:09.Z",
+        ];
+        let styles = [
+            DateTimeStyles::NONE,
+            DateTimeStyles::ROUNDTRIP_KIND,
+            DateTimeStyles::ADJUST_TO_UNIVERSAL,
+            DateTimeStyles::ASSUME_UNIVERSAL,
+            DateTimeStyles::ASSUME_LOCAL | DateTimeStyles::ADJUST_TO_UNIVERSAL,
+        ];
+        let patterns = ["yyyy'-'MM'-'dd'T'HH':'mm':'ss.FFFFFFFK", "yyyy'-'MM'-'dd'T'HH':'mmK", "yyyy'-'MM'-'dd"];
+        for input in inputs {
+            for capture in [false, true] {
+                for style in styles {
+                    let style = style | DateTimeStyles::ALLOW_WHITE_SPACES;
+                    let chars: Vec<char> = input.chars().collect();
+                    let slow = patterns.iter().find_map(|p| {
+                        let p: Vec<char> = p.chars().collect();
+                        parse_chars(&chars, &p, new_state(style, capture), style).ok()
+                    });
+                    let fast = parse_iso(input.as_bytes(), false, new_state(style, capture), style);
+                    if let Some(fast) = fast {
+                        assert_eq!(Some(fast), slow, "{input} {style} {capture}");
+                    }
+                    let exact = parse_iso(input.as_bytes(), true, new_state(style, capture), style);
+                    let o: Vec<char> = standard_pattern('o').unwrap().chars().collect();
+                    let slow_o = parse_chars(&chars, &o, new_state(style, capture), style).ok();
+                    if let Some(exact) = exact {
+                        assert_eq!(Some(exact), slow_o, "o: {input} {style} {capture}");
+                    }
+                }
+            }
+        }
+        // The fast path does take the common shapes.
+        let none = DateTimeStyles::NONE;
+        assert!(parse_iso(b"2026-03-07T14:05:09.1234567Z", true, new_state(none, false), none).is_some());
+        assert!(parse_iso(b"2026-03-07T14:05:09.042+02:00", false, new_state(none, true), none).is_some());
+        assert!(parse_iso(b"2026-03-07", false, new_state(none, false), none).is_some());
     }
 
     #[test]
