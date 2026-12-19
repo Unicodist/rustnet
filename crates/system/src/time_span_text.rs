@@ -360,7 +360,13 @@ impl<'a> Tokenizer<'a> {
                 let Some(d) = bytes.get(pos).copied().and_then(digit) else {
                     break;
                 };
-                num = num * 10 + d;
+                // C# lets `num * 10 + d` wrap and then tests the high bits; a
+                // checked step rejects exactly the same inputs without the
+                // debug-build overflow panic.
+                num = match num.checked_mul(10).and_then(|n| n.checked_add(d)) {
+                    Some(n) => n,
+                    None => i32::MIN,
+                };
                 if num & (0xF000_0000u32 as i32) != 0 {
                     self.pos = pos;
                     return Token { ttt: Ttt::NumOverflow, num: 0, zeroes: 0, sep: "" };
@@ -707,10 +713,11 @@ fn parse_constant(input: &str) -> ParseResult<TimeSpan> {
                 if i & (0xF000_0000u32 as i32) != 0 {
                     return Err(Failure::Overflow);
                 }
-                i = i * 10 + i32::from(self.ch - b'0');
-                if i < 0 {
-                    return Err(Failure::Overflow);
-                }
+                // C# wraps here and tests `i < 0`; checked arithmetic is equivalent.
+                i = i
+                    .checked_mul(10)
+                    .and_then(|n| n.checked_add(i32::from(self.ch - b'0')))
+                    .ok_or(Failure::Overflow)?;
                 self.next();
             }
             if start == self.pos {
@@ -1071,6 +1078,14 @@ mod tests {
             "String 'abc' was not recognized as a valid TimeSpan."
         );
         assert_eq!(TimeSpan::try_parse("nope"), None);
+        // Digit runs past i32 must report overflow, never panic on the multiply.
+        for s in ["2500000000", "1:2147483650", "0:0:0.99999999999", "99999999999999999999"] {
+            assert_eq!(TimeSpan::parse(s).unwrap_err().kind(), &ExceptionKind::OverflowException, "{s}");
+            for f in ["c", "g", "G"] {
+                assert!(TimeSpan::try_parse_exact(s, f).is_none(), "{f} {s}");
+            }
+        }
+        assert!(TimeSpan::try_parse_exact("1:2500000000", "c").is_none());
     }
 
     #[test]
@@ -1157,5 +1172,29 @@ mod tests {
         let custom = r"d\.hh\:mm\:ss\.fffffff";
         let v = TimeSpan::from_ticks(1_234_567_890_123);
         assert_eq!(TimeSpan::parse_exact(&fmt(v, custom), custom).unwrap(), v);
+    }
+
+    #[test]
+    fn random_inputs_never_panic() {
+        const ALPHABET: &[u8] = b"0123456789999:::...--  ,'%\\dhmsfFx\"";
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let formats = ["c", "g", "G", r"hh\:mm\:ss", r"d\.hh\:mm\:ss\.fffffff", "FFFFFFF", "%d"];
+        for _ in 0..20_000 {
+            let len = (next() % 24) as usize;
+            let input: String = (0..len).map(|_| ALPHABET[(next() % ALPHABET.len() as u64) as usize] as char).collect();
+            let _ = TimeSpan::try_parse(&input);
+            for f in formats {
+                let _ = TimeSpan::try_parse_exact(&input, f);
+            }
+            // The input doubles as a custom format.
+            let _ = sample().to_string_format(&input);
+            let _ = TimeSpan::try_parse_exact("1", &input);
+        }
     }
 }
