@@ -8,7 +8,20 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["collections", "immutable", "concurrent", "linq", "io", "dependency-injection", "options"]
+default = [
+    "collections",
+    "immutable",
+    "concurrent",
+    "linq",
+    "io",
+    "dependency-injection",
+    "options",
+    "configuration",
+    "configuration-json",
+    "configuration-environment-variables",
+    "configuration-command-line",
+    "options-configuration",
+]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
 ## `System.Collections.Immutable` (persistent collections)
@@ -28,6 +41,25 @@ threading = ["dep:rustnet-threading"]
 primitives = ["dep:rustnet-extensions-primitives"]
 ## `Microsoft.Extensions.Options` (implies `dependency-injection` and `primitives`)
 options = ["dependency-injection", "primitives", "dep:rustnet-extensions-options"]
+## `Microsoft.Extensions.Configuration` (+ `.Abstractions` and `.Binder`): `ConfigurationBuilder`,
+## `ConfigurationManager`, sections, in-memory and chained providers, serde binding.
+configuration = [
+    "primitives",
+    "dep:rustnet-extensions-configuration",
+    "dep:rustnet-extensions-configuration-binder",
+]
+## `Microsoft.Extensions.Configuration.Json` (+ `.FileExtensions`): `add_json_file`, reload on change.
+configuration-json = [
+    "configuration",
+    "dep:rustnet-extensions-configuration-file-extensions",
+    "dep:rustnet-extensions-configuration-json",
+]
+## `Microsoft.Extensions.Configuration.EnvironmentVariables`
+configuration-environment-variables = ["configuration", "dep:rustnet-extensions-configuration-environment-variables"]
+## `Microsoft.Extensions.Configuration.CommandLine`
+configuration-command-line = ["configuration", "dep:rustnet-extensions-configuration-command-line"]
+## `Microsoft.Extensions.Options.ConfigurationExtensions`: `bind`, `bind_configuration`, `configure_from`.
+options-configuration = ["options", "configuration", "dep:rustnet-extensions-options-configuration-extensions"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -42,6 +74,13 @@ rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
 rustnet-extensions-primitives = { workspace = true, optional = true }
 rustnet-extensions-options = { workspace = true, optional = true }
+rustnet-extensions-configuration = { workspace = true, optional = true }
+rustnet-extensions-configuration-binder = { workspace = true, optional = true }
+rustnet-extensions-configuration-file-extensions = { workspace = true, optional = true }
+rustnet-extensions-configuration-json = { workspace = true, optional = true }
+rustnet-extensions-configuration-environment-variables = { workspace = true, optional = true }
+rustnet-extensions-configuration-command-line = { workspace = true, optional = true }
+rustnet-extensions-options-configuration-extensions = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -49,6 +88,7 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time",
 tokio-util = { version = "0.7", default-features = false }
 crossbeam-queue = "0.3"
 dashmap = "6"
+serde.workspace = true
 
 [[bench]]
 name = "collections_linq"
@@ -107,3 +147,11 @@ required-features = ["threading"]
 [[example]]
 name = "dependency_injection"
 required-features = ["dependency-injection"]
+
+[[example]]
+name = "configuration"
+required-features = ["configuration-json", "configuration-environment-variables", "configuration-command-line", "options-configuration"]
+
+[[test]]
+name = "configuration"
+required-features = ["configuration-json", "configuration-environment-variables", "configuration-command-line", "options-configuration"]

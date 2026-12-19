@@ -27,16 +27,43 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.Extensions.DependencyInjection", "dependency-injection"),
     ("Microsoft.Extensions.Primitives", "primitives"),
     ("Microsoft.Extensions.Options", "options"),
+    ("Microsoft.Extensions.Configuration", "configuration"),
+    ("Microsoft.Extensions.Configuration.Abstractions", "configuration"),
+    ("Microsoft.Extensions.Configuration.Binder", "configuration"),
+    ("Microsoft.Extensions.Configuration.FileExtensions", "configuration-json"),
+    ("Microsoft.Extensions.Configuration.Json", "configuration-json"),
+    ("Microsoft.Extensions.Configuration.EnvironmentVariables", "configuration-environment-variables"),
+    ("Microsoft.Extensions.Configuration.CommandLine", "configuration-command-line"),
+    ("Microsoft.Extensions.Options.ConfigurationExtensions", "options-configuration"),
 ];
 
 /// The `rustnet` crate's default features (kept in sync with
 /// `crates/rustnet/Cargo.toml` by a test).
-pub const DEFAULT_FEATURES: &[&str] =
-    &["collections", "immutable", "concurrent", "linq", "io", "dependency-injection", "options"];
+pub const DEFAULT_FEATURES: &[&str] = &[
+    "collections",
+    "immutable",
+    "concurrent",
+    "linq",
+    "io",
+    "dependency-injection",
+    "options",
+    "configuration",
+    "configuration-json",
+    "configuration-environment-variables",
+    "configuration-command-line",
+    "options-configuration",
+];
 
 /// Features that turn on other features, as in `crates/rustnet/Cargo.toml`.
-const IMPLIED_FEATURES: &[(&str, &[&str])] =
-    &[("linq", &["collections"]), ("options", &["dependency-injection", "primitives"])];
+const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
+    ("linq", &["collections"]),
+    ("options", &["dependency-injection", "primitives"]),
+    ("configuration", &["primitives"]),
+    ("configuration-json", &["configuration"]),
+    ("configuration-environment-variables", &["configuration"]),
+    ("configuration-command-line", &["configuration"]),
+    ("options-configuration", &["options", "configuration"]),
+];
 
 /// The rustnet feature for a .NET package name (case-insensitive).
 pub fn dotnet_package_feature(name: &str) -> Option<&'static str> {
@@ -485,7 +512,7 @@ mod tests {
         let dep = &doc["dependencies"]["rustnet"];
         assert_eq!(dep["default-features"].as_bool(), Some(false));
         let features: Vec<&str> = dep["features"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-        assert_eq!(features, ["immutable", "concurrent", "linq", "io", "dependency-injection", "options"]);
+        assert_eq!(features, &DEFAULT_FEATURES[1..]);
         assert!(warning.unwrap().contains("`linq`"));
     }
 
