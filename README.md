@@ -29,6 +29,21 @@ fn main() -> rustnet::system::Result<()> {
 }
 ```
 
+## Command-line tool
+
+`rustnet` works like the `dotnet` CLI, and installs from npm without a Rust
+install (it sets up a private toolchain on first use if the machine has none):
+
+```sh
+npm install -g @rustnet/cli
+rustnet new console -n HelloApp
+cd HelloApp
+rustnet run
+```
+
+See [npm/README.md](npm/README.md) for every command, and
+`.github/workflows/release-cli.yml` for building and publishing the packages.
+
 ## Crates
 
 | Crate | .NET namespace | Contents |
@@ -51,6 +66,7 @@ fn main() -> rustnet::system::Result<()> {
 | [`rustnet-extensions-configuration-environment-variables`](crates/extensions/configuration-environment-variables) | `Microsoft.Extensions.Configuration.EnvironmentVariables` | `add_environment_variables(_with_prefix)`, `__` separator, connection-string prefixes |
 | [`rustnet-extensions-configuration-command-line`](crates/extensions/configuration-command-line) | `Microsoft.Extensions.Configuration.CommandLine` | `add_command_line`, switch mappings |
 | [`rustnet-extensions-options-configuration-extensions`](crates/extensions/options-configuration-extensions) | `Microsoft.Extensions.Options.ConfigurationExtensions` | `bind`, `bind_configuration`, `configure_from`, reload through `IOptionsMonitor` |
+| [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package` |
 | [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter` |
 
 ## Coming from C#

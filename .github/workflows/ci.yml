@@ -106,3 +106,40 @@ jobs:
         run: cargo test -p rustnet-collections-concurrent --lib --release
         env:
           RUSTFLAGS: --cfg loom
+
+  cli-npm:
+    name: cli npm package (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux-x64 }
+          - { os: macos-latest, platform: darwin-arm64 }
+          - { os: windows-latest, platform: win32-x64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo build -p rustnet-cli --release --locked
+      - name: Assemble and install the npm packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/artifacts/${{ matrix.platform }}" "$RUNNER_TEMP/tarballs"
+          cp target/release/rustnet${{ runner.os == 'Windows' && '.exe' || '' }} "$RUNNER_TEMP/artifacts/${{ matrix.platform }}/"
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          node npm/scripts/build-packages.mjs --version "$version" --artifacts "$RUNNER_TEMP/artifacts" --out "$RUNNER_TEMP/npm" --allow-missing
+          cd "$RUNNER_TEMP/tarballs"
+          npm pack "$RUNNER_TEMP/npm/${{ matrix.platform }}" "$RUNNER_TEMP/npm/cli"
+          npm install -g ./*.tgz
+      - name: Create, build and run an app through the installed command
+        working-directory: ${{ runner.temp }}
+        run: |
+          rustnet --version
+          rustnet new console -n SmokeApp --rustnet-path "$GITHUB_WORKSPACE"
+          test "$(rustnet run --project SmokeApp -v q)" = "Hello, World!"

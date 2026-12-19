@@ -22,6 +22,7 @@ members = [
     "crates/extensions/configuration-command-line",
     "crates/extensions/options-configuration-extensions",
     "crates/rustnet",
+    "crates/cli",
 ]
 
 [workspace.package]
