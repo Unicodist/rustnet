@@ -68,6 +68,12 @@ See [npm/README.md](npm/README.md) for every command, and
 | [`rustnet-extensions-options-configuration-extensions`](crates/extensions/options-configuration-extensions) | `Microsoft.Extensions.Options.ConfigurationExtensions` | `bind`, `bind_configuration`, `configure_from`, reload through `IOptionsMonitor` |
 | [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package` |
 | [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter` |
+| [`rustnet-extensions-logging-abstractions`](crates/extensions/logging-abstractions) | `Microsoft.Extensions.Logging.Abstractions` | `ILogger`, `Logger<T>`, `LogLevel`, `EventId`, scopes, `log_information!` and friends, `#[logger_message]` |
+| [`rustnet-extensions-logging`](crates/extensions/logging) | `Microsoft.Extensions.Logging` | `LoggerFactory`, filter rules, `services.add_logging(...)` (feature `logging`) |
+| [`rustnet-extensions-logging-console`](crates/extensions/logging-console) | `Microsoft.Extensions.Logging.Console` | `add_console()`, simple, systemd and JSON formatters (feature `logging-console`) |
+| [`rustnet-extensions-logging-debug`](crates/extensions/logging-debug) | `Microsoft.Extensions.Logging.Debug` | `add_debug()` (feature `logging-debug`) |
+| [`rustnet-extensions-logging-log`](crates/extensions/logging-log) | — | Bridges to and from the `log` crate (feature `logging-log`) |
+| [`rustnet-extensions-logging-configuration`](crates/extensions/logging-configuration) | `Microsoft.Extensions.Logging.Configuration` | `add_configuration(config.get_section("Logging"))`: levels and provider options from configuration, with reload (feature `logging-configuration`) |
 
 ## Coming from C#
 
@@ -84,6 +90,8 @@ See [npm/README.md](npm/README.md) for every command, and
 | `dict.TryGetValue(k, out var v)` | `if let Some(v) = dict.try_get_value(&k)` |
 | `using var conn = Open();` | `let conn = Using::new(open());` |
 | `price.ToString("N2")` | `price.to_string_format("N2")?` |
+| `logger.LogInformation("Order {OrderId} placed", id)` | `log_information!(logger, "Order {OrderId} placed", id)` |
+| `services.AddLogging(b => b.AddConsole())` | `services.add_logging(\|b\| b.add_console())` |
 | `int.Parse(s, NumberStyles.AllowThousands)` | `i32::parse_styles(s, NumberStyles::ALLOW_THOUSANDS)?` |
 | `Math.Round(x, 2, MidpointRounding.AwayFromZero)` | `Math::round_digits_mode(x, 2, MidpointRounding::AwayFromZero)` |
 | `Convert.ToBase64String(bytes)` | `Convert::to_base64_string(&bytes)` |

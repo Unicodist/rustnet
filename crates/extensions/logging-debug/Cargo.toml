@@ -1,0 +1,16 @@
+[package]
+name = "rustnet-extensions-logging-debug"
+description = "Microsoft.Extensions.Logging.Debug for Rust: writes logs to an attached debugger."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-logging.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true

@@ -14,6 +14,7 @@
 //! | `[FromKeyedServices]` keys | [`ServiceKey`] |
 //! | a class with an injectable constructor | [`Injectable`] (usually derived) |
 //! | `class Greeter : IGreeter` | [`ServiceCast`] / [`implements!`] |
+//! | open generics such as `ILogger<T>` | [`FromServiceProvider`] fields |
 //! | `ActivatorUtilities.CreateInstance<T>` | [`ActivatorUtilities::create_instance`] |
 //! | extra `TDep` type parameters, `[FromServices]` | [`FromServiceProvider`] |
 //!
@@ -24,7 +25,20 @@
 //! ```compile_fail
 //! use rustnet_extensions_dependency_injection_abstractions::Injectable;
 //! #[derive(Injectable)]
-//! struct Bad { name: String } // error: use Arc<T>, Option<Arc<T>>, Vec<Arc<T>> or #[inject(default)]
+//! struct Bad { name: String } // error: `String` cannot be injected (not Arc<T>, Option<Arc<T>>, Vec<Arc<T>>
+//!                             // or FromServiceProvider); use #[inject(default)]
+//! ```
+//!
+//! Keys apply only to `Arc<T>`, `Option<Arc<T>>` and `Vec<Arc<T>>` fields:
+//!
+//! ```compile_fail
+//! use rustnet_extensions_dependency_injection_abstractions::*;
+//! struct Tag;
+//! impl FromServiceProvider for Tag {
+//!     fn from_service_provider(_: &dyn IServiceProvider) -> rustnet_system::Result<Self> { Ok(Tag) }
+//! }
+//! #[derive(Injectable)]
+//! struct Bad { #[inject(key = "a")] tag: Tag } // error: `key` needs an Arc<T>, Option<Arc<T>> or Vec<Arc<T>> field
 //! ```
 //!
 //! Interfaces must be declared before registering a type as one:

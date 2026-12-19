@@ -1,0 +1,17 @@
+[package]
+name = "rustnet-extensions-logging-log"
+description = "Bridges rustnet logging and the `log` crate in both directions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-logging.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+log = { version = "0.4.21", features = ["std", "kv"] }
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
