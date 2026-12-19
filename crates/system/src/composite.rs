@@ -164,20 +164,22 @@ fn parse<'f>(format: &'f str, mut sink: impl FnMut(Piece<'f>) -> Result<()>) -> 
                 return sink(Piece::Literal(&format[pos..]));
             };
             let brace_pos = pos + offset;
+            // The text before the brace is emitted first, so an error below
+            // leaves it appended, as in .NET.
+            if offset > 0 {
+                sink(Piece::Literal(&format[pos..brace_pos]))?;
+            }
             let brace = bytes[brace_pos];
             pos = brace_pos;
             ch = move_next(&mut pos)?;
             if brace == ch {
                 // `{{` or `}}`: one literal brace.
-                sink(Piece::Literal(&format[brace_pos - offset..=brace_pos]))?;
+                sink(Piece::Literal(&format[brace_pos..=brace_pos]))?;
                 pos += 1;
                 continue;
             }
             if brace != b'{' {
                 return Err(invalid(format, pos, UNEXPECTED_CLOSING_BRACE));
-            }
-            if offset > 0 {
-                sink(Piece::Literal(&format[brace_pos - offset..brace_pos]))?;
             }
             break;
         }
@@ -553,8 +555,7 @@ macro_rules! append_format {
     ($builder:expr, $format:expr $(, $arg:expr)* $(,)?) => {{
         #[allow(unused_imports)]
         use $crate::__private_composite::{ViaDisplay as _, ViaFormattable as _};
-        $crate::StringBuilder::append_format(
-            &mut $builder,
+        ($builder).append_format(
             $format,
             &[$((&&$crate::__private_composite::Probe(&$arg)).__format_arg()),*],
         )
@@ -601,7 +602,12 @@ mod tests {
         // The item format of a Display-only value is ignored, as for a
         // .NET object that is not IFormattable.
         assert_eq!(string_format!("{0:N2}", "text").unwrap(), "text");
-        assert_eq!(string_format!("{0:V}", true).unwrap(), "true");
+        // `bool` formats like .NET's `Boolean.ToString()`.
+        assert_eq!(string_format!("{0} {1:V}", true, false).unwrap(), "True False");
+        // References format like their target.
+        let x = 1234.5;
+        let rx = &x;
+        assert_eq!(string_format!("{0:N2}|{1:N2}|{2,9:N1}", &x, rx, &&x).unwrap(), "1,234.50|1,234.50|  1,234.5");
         // Width counts UTF-16 code units.
         assert_eq!(string_format!("[{0,3}]", "é").unwrap(), "[  é]");
         assert_eq!(string_format!("[{0,3}]", "😀").unwrap(), "[ 😀]");
@@ -731,6 +737,19 @@ mod tests {
         assert_eq!(sb.to_string(), "1+2=03 ok ");
         sb.append_format_with_provider(None, "!{0}", &[FormatArg::display(&'c')]).unwrap();
         assert_eq!(sb.to_string(), "1+2=03 ok !c");
+        // Literal text before a malformed brace is appended too.
+        let mut sb = StringBuilder::from("ab");
+        assert!(sb.append_format("cd}x", &[]).is_err());
+        assert_eq!(sb.to_string(), "abcd");
+        assert!(sb.append_format("ef{", &[]).is_err());
+        assert_eq!(sb.to_string(), "abcdef");
+        // The macro works on a `&mut StringBuilder` parameter.
+        fn helper(sb: &mut StringBuilder) -> crate::Result<()> {
+            append_format!(sb, "[{0}]", 1)?;
+            Ok(())
+        }
+        helper(&mut sb).unwrap();
+        assert_eq!(sb.to_string(), "abcdef[1]");
     }
 
     #[test]
