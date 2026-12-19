@@ -4,7 +4,7 @@ use crate::ConfigurationSection;
 use crate::section::{children, get_value, set_value};
 use rustnet_extensions_configuration_abstractions::{
     ConfigurationProperty, ConfigurationReloadToken, IConfiguration, IConfigurationBuilder, IConfigurationProvider,
-    IConfigurationRoot, IConfigurationSection, IConfigurationSource,
+    IConfigurationRoot, IConfigurationSection, IConfigurationSource, IntoConfiguration,
 };
 use rustnet_extensions_primitives::{CallbackRegistration, ChangeToken, IChangeToken};
 use rustnet_system::{Exception, IDisposable, Result};
@@ -194,6 +194,18 @@ impl Drop for Inner {
         for r in self.registrations.get_mut().unwrap_or_else(PoisonError::into_inner) {
             r.dispose();
         }
+    }
+}
+
+impl IntoConfiguration for ConfigurationManager {
+    fn into_configuration(self) -> Arc<dyn IConfiguration> {
+        self.inner
+    }
+}
+
+impl IntoConfiguration for &ConfigurationManager {
+    fn into_configuration(self) -> Arc<dyn IConfiguration> {
+        self.as_configuration()
     }
 }
 

@@ -1,0 +1,21 @@
+[package]
+name = "rustnet-extensions-options-configuration-extensions"
+description = "Microsoft.Extensions.Options.ConfigurationExtensions for Rust: bind options to configuration sections, with reload."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-primitives.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
+rustnet-extensions-configuration-abstractions.workspace = true
+rustnet-extensions-configuration-binder.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+rustnet-extensions-configuration.workspace = true

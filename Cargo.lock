@@ -731,6 +731,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-extensions-options-configuration-extensions"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-configuration",
+ "rustnet-extensions-configuration-abstractions",
+ "rustnet-extensions-configuration-binder",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-extensions-primitives",
+ "rustnet-system",
+ "serde",
+]
+
+[[package]]
 name = "rustnet-extensions-primitives"
 version = "0.1.0"
 dependencies = [

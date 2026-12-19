@@ -9,6 +9,7 @@
 //! | `IConfigurationProvider`, `IConfigurationSource`, `IConfigurationBuilder` | [`IConfigurationProvider`], [`IConfigurationSource`], [`IConfigurationBuilder`] |
 //! | `ConfigurationPath` | [`ConfigurationPath`] |
 //! | `ConfigurationReloadToken` | [`ConfigurationReloadToken`] |
+//! | (implicit `IConfigurationSection` → `IConfiguration` conversion) | [`IntoConfiguration`] |
 //! | `ConfigurationExtensions` (`GetConnectionString`, `GetRequiredSection`, `Exists`, `AsEnumerable`) | [`ConfigurationExtensions`] |
 //!
 //! Configuration objects are shared as `Arc<dyn IConfiguration>` (and the
@@ -16,11 +17,13 @@
 //! tree is read and reloaded from many threads.
 
 mod extensions;
+mod into;
 mod path;
 mod reload_token;
 mod traits;
 
 pub use extensions::{ConfigurationExtensions, combine_path};
+pub use into::IntoConfiguration;
 pub use path::ConfigurationPath;
 pub use reload_token::ConfigurationReloadToken;
 pub use traits::{
