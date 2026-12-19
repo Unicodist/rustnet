@@ -140,6 +140,7 @@ fn cargo_for(
 
 pub fn build(args: &BuildArgs) -> CliResult {
     let toolchain = toolchain::ensure()?;
+    toolchain.require_linker()?;
     let mut command = cargo_for(&toolchain, "build", args.project.as_deref(), &args.options)?;
     command.args(&args.cargo_args);
     run_status(command)
@@ -147,6 +148,7 @@ pub fn build(args: &BuildArgs) -> CliResult {
 
 pub fn run(args: &RunArgs) -> CliResult {
     let toolchain = toolchain::ensure()?;
+    toolchain.require_linker()?;
     let mut command = cargo_for(&toolchain, "run", args.project.as_deref(), &args.options)?;
     if let Some(bin) = &args.bin {
         command.args(["--bin", bin]);
@@ -159,6 +161,7 @@ pub fn run(args: &RunArgs) -> CliResult {
 
 pub fn test(args: &TestArgs) -> CliResult {
     let toolchain = toolchain::ensure()?;
+    toolchain.require_linker()?;
     let mut command = cargo_for(&toolchain, "test", args.project.as_deref(), &args.options)?;
     if args.no_run {
         command.arg("--no-run");
@@ -218,6 +221,9 @@ pub fn format(args: &FormatArgs) -> CliResult {
 
 pub fn pack(args: &PackArgs) -> CliResult {
     let toolchain = toolchain::ensure()?;
+    if !args.no_build {
+        toolchain.require_linker()?;
+    }
     let manifest = manifest_path(args.project.as_deref())?;
     let manifest = project_manifest(&toolchain, manifest.as_deref())?;
     let mut command = toolchain.cargo("package");
@@ -270,6 +276,7 @@ pub fn pack(args: &PackArgs) -> CliResult {
 
 pub fn publish(args: &PublishArgs) -> CliResult {
     let toolchain = toolchain::ensure()?;
+    toolchain.require_linker()?;
     let options = &args.build.options;
     let configuration = options.configuration_or(Configuration::Release);
     let manifest = manifest_path(args.build.project.as_deref())?;

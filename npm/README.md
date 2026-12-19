@@ -48,7 +48,7 @@ Rust target triple), `-v q|m|n|d|diag` and `--no-restore`. Arguments after
 | Environment variable | Effect |
 |---|---|
 | `RUSTNET_NO_AUTO_INSTALL=1` | Never install Rust automatically; report that it is missing instead. |
-| `RUSTNET_TOOLCHAIN_DIR=<dir>` | Install the private Rust toolchain here instead. |
+| `RUSTNET_TOOLCHAIN_DIR=<dir>` | Install the private Rust toolchain in a `rustnet-toolchain` folder inside `<dir>` instead. |
 | `RUSTNET_BINARY_PATH=<file>` | Run this `rustnet` executable instead of the bundled one. |
 
 If the npm folder is not writable (a global install owned by root), the

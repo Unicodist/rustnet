@@ -30,7 +30,8 @@ use crate::error::{CliError, CliResult};
 /// Rust by itself; it then reports the missing toolchain instead.
 pub const NO_AUTO_INSTALL_ENV: &str = "RUSTNET_NO_AUTO_INSTALL";
 
-/// Overrides where the private toolchain is installed.
+/// Overrides where the private toolchain is installed (in a
+/// `rustnet-toolchain` folder inside the directory it names).
 pub const TOOLCHAIN_DIR_ENV: &str = "RUSTNET_TOOLCHAIN_DIR";
 
 const EXE_SUFFIX: &str = env::consts::EXE_SUFFIX;
@@ -99,6 +100,13 @@ impl Toolchain {
     pub fn prepare_target(&self, target: &str) -> CliResult<String> {
         let Some(private) = &self.private else { return Ok(target.to_owned()) };
         let target = self.target_name(target);
+        if private.host.contains("-windows-gnu") && target != private.host && target.contains("-windows-") {
+            return Err(CliError::new(format!(
+                "building for {target} needs Visual Studio's C++ build tools, which this machine doesn't have \
+                 (rustnet's Rust uses the x64 GNU toolchain instead). Install the Build Tools for Visual Studio \
+                 with the C++ workload, then run `rustnet sdk uninstall` so rustnet sets Rust up again with them."
+            )));
+        }
         if target != private.host {
             let status = self
                 .tool("rustup")
@@ -169,8 +177,11 @@ pub fn locate_user() -> Option<Toolchain> {
         env::var_os("CARGO").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| find_on_path("cargo")).or_else(
             || Some(user_cargo_home()?.join("bin").join(format!("cargo{EXE_SUFFIX}"))).filter(|p| p.is_file()),
         )?;
+    // Run from a neutral folder so a rust-toolchain.toml in the current one
+    // doesn't pick (or download) a different toolchain for the check.
     let works = Command::new(&cargo)
         .arg("--version")
+        .current_dir(env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -206,7 +217,9 @@ fn private_at(root: &Path) -> Option<Toolchain> {
 /// executable was installed by npm), then the user's data directory.
 pub fn private_root_candidates() -> Vec<PathBuf> {
     if let Some(dir) = env::var_os(TOOLCHAIN_DIR_ENV).filter(|v| !v.is_empty()) {
-        return vec![PathBuf::from(dir)];
+        // A folder of rustnet's own inside it, so that reinstalling or
+        // uninstalling never touches anything else there.
+        return vec![PathBuf::from(dir).join("rustnet-toolchain")];
     }
     let mut roots = Vec::new();
     if let Some(root) = env::current_exe().ok().as_deref().and_then(npm_package_toolchain_dir) {
@@ -229,27 +242,30 @@ fn npm_package_toolchain_dir(exe: &Path) -> Option<PathBuf> {
 /// Finds the toolchain, installing a private one first if there is none and
 /// [`NO_AUTO_INSTALL_ENV`] does not forbid it.
 pub fn ensure() -> CliResult<Toolchain> {
-    let toolchain = match locate() {
-        Some(toolchain) => toolchain,
-        None if auto_install_disabled() => {
-            return Err(CliError::new(format!(
-                "the Rust toolchain (cargo) was not found. Run `rustnet sdk install`, or install Rust from \
+    match locate() {
+        Some(toolchain) => Ok(toolchain),
+        None if auto_install_disabled() => Err(CliError::new(format!(
+            "the Rust toolchain (cargo) was not found. Run `rustnet sdk install`, or install Rust from \
                  https://rustup.rs. ({NO_AUTO_INSTALL_ENV} is set, so rustnet did not install it automatically.)"
-            )));
-        }
+        ))),
         None => {
             eprintln!(
                 "Rust was not found, so rustnet is installing a private copy for itself (one time, about 100 MB to \
                  download)."
             );
             eprintln!("It changes nothing else on this machine. Set {NO_AUTO_INSTALL_ENV}=1 to turn this off.");
-            install()?
+            install()
         }
-    };
-    if toolchain.private.is_some() {
-        check_linker()?;
     }
-    Ok(toolchain)
+}
+
+impl Toolchain {
+    /// Fails early, with the fix, when building with the private toolchain
+    /// can't link because the system has no C linker. Call before commands
+    /// that compile.
+    pub fn require_linker(&self) -> CliResult<()> {
+        if self.private.is_some() { check_linker() } else { Ok(()) }
+    }
 }
 
 /// Rust links with the system's C linker on Linux and macOS, which the
@@ -358,6 +374,7 @@ fn install_at(root: &Path) -> CliResult<Toolchain> {
     let host = probe
         .tool("rustc")
         .arg("-vV")
+        .env("RUSTUP_TOOLCHAIN", "stable")
         .output()
         .ok()
         .filter(|out| out.status.success())
@@ -372,9 +389,9 @@ fn install_at(root: &Path) -> CliResult<Toolchain> {
     private_at(root).ok_or_else(|| CliError::new("the private toolchain could not be found after installing it"))
 }
 
-/// Deletes what rustnet puts in a private toolchain root (never anything
-/// else, since `RUSTNET_TOOLCHAIN_DIR` may name a shared folder). With
-/// `including_root`, also deletes the root if that leaves it empty.
+/// Deletes what rustnet puts in a private toolchain root. Roots are always
+/// folders of rustnet's own, but only known entries are deleted all the same.
+/// With `including_root`, also deletes the root if that leaves it empty.
 fn remove_owned_entries(root: &Path, including_root: bool) -> CliResult<bool> {
     let mut removed = false;
     let remove = |path: &Path| -> CliResult<bool> {
