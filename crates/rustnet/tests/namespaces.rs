@@ -120,6 +120,24 @@ fn random_lazy_and_version() -> rustnet::system::Result<()> {
     Ok(())
 }
 
+#[test]
+fn environment() -> rustnet::system::Result<()> {
+    use rustnet::system::{Environment, EnvironmentVariableTarget, OperatingSystem, PlatformID, SpecialFolder};
+    Environment::set_environment_variable("RUSTNET_NAMESPACES_TEST", Some("1"))?;
+    assert_eq!(
+        Environment::get_environment_variable_with_target(
+            "RUSTNET_NAMESPACES_TEST",
+            EnvironmentVariableTarget::Process
+        )
+        .as_deref(),
+        Some("1")
+    );
+    let expected = if OperatingSystem::is_windows() { PlatformID::Win32NT } else { PlatformID::Unix };
+    assert_eq!(Environment::os_version().platform(), expected);
+    assert_eq!(SpecialFolder::MyDocuments, SpecialFolder::Personal);
+    Ok(())
+}
+
 #[cfg(feature = "uri")]
 #[test]
 fn uri() -> rustnet::system::Result<()> {

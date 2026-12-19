@@ -7,7 +7,8 @@ exactly. The ported code is used under the MIT license below.
 
 Ported in `crates/system`: number formatting and parsing
 (`Number.Formatting.cs`, `Number.Parsing.cs`, `NumberBuffer`), `NumberStyles`,
-`NumberFormatInfo` validation, `Math`/`MathF`, `Convert` and `ParseNumbers`.
+`NumberFormatInfo` validation, `Math`/`MathF`, `Convert`, `ParseNumbers`,
+`Environment` (`Environment*.cs`, `PasteArguments*.cs`) and `OperatingSystem`.
 
 Ported in `crates/uri`: `System.Private.Uri` (`Uri`, `UriExt`, `UriHelper`,
 `UriSyntax`, `UriBuilder`, `IPv4AddressHelper`, `IPv6AddressHelper`,

@@ -62,7 +62,7 @@ pub struct EnvironmentVariablesConfigurationSource {
     /// with the prefix removed.
     pub prefix: Option<String>,
     /// Variables to read instead of the process environment (for tests and
-    /// for reading a captured environment). `None` reads `std::env::vars_os`.
+    /// for reading a captured environment). `None` reads `Environment::get_environment_variables`.
     pub variables: Option<Arc<[(String, String)]>>,
 }
 
@@ -154,9 +154,9 @@ impl IConfigurationProvider for EnvironmentVariablesConfigurationProvider {
         let data = match &self.variables {
             Some(vars) => self.parse(vars.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
             None => {
-                let vars: Vec<(String, String)> = std::env::vars_os()
-                    .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-                    .collect();
+                // `Environment.GetEnvironmentVariables()`, so variables set
+                // with `Environment::set_environment_variable` are seen.
+                let vars = rustnet_system::Environment::get_environment_variables();
                 self.parse(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             }
         };
@@ -235,8 +235,7 @@ mod tests {
 
     #[test]
     fn reads_the_process_environment() {
-        // SAFETY: the variable name is unique to this test and only read here.
-        unsafe { std::env::set_var("RUSTNET_ENV_TEST__VALUE", "42") };
+        rustnet_system::Environment::set_environment_variable("RUSTNET_ENV_TEST__VALUE", Some("42")).unwrap();
         let mut b = ConfigurationBuilder::new();
         b.add_environment_variables_with_prefix("RUSTNET_ENV_TEST__");
         let c = b.build().unwrap();

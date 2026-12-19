@@ -76,6 +76,8 @@ pub enum ExceptionKind {
     UnauthorizedAccessException,
     /// `System.UriFormatException`
     UriFormatException,
+    /// `System.Security.SecurityException`
+    SecurityException,
     /// A user-defined exception type, identified by its full name
     /// (for example `"MyApp.OrderRejectedException"`).
     Custom(String),
@@ -116,6 +118,7 @@ impl ExceptionKind {
             Self::PathTooLongException => "System.IO.PathTooLongException",
             Self::EndOfStreamException => "System.IO.EndOfStreamException",
             Self::UriFormatException => "System.UriFormatException",
+            Self::SecurityException => "System.Security.SecurityException",
             Self::UnauthorizedAccessException => "System.UnauthorizedAccessException",
             Self::Custom(name) => name,
         }
@@ -164,6 +167,7 @@ impl ExceptionKind {
             Self::EndOfStreamException => "Unable to read beyond the end of the stream.",
             Self::UnauthorizedAccessException => "Attempted to perform an unauthorized operation.",
             Self::UriFormatException => "Exception of type 'System.UriFormatException' was thrown.",
+            Self::SecurityException => "Security error.",
             Self::SystemException => "System error.",
             Self::Exception | Self::Custom(_) => "Exception of type 'System.Exception' was thrown.",
         }

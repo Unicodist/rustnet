@@ -22,6 +22,8 @@
 //! | `System.Random`              | [`Random`], [`Random::shared`]            |
 //! | `System.Lazy<T>`             | [`Lazy`]                                  |
 //! | `System.Version`             | [`Version`]                               |
+//! | `System.Environment` (+ `SpecialFolder`, `EnvironmentVariableTarget`) | [`Environment`], [`SpecialFolder`], [`SpecialFolderOption`], [`EnvironmentVariableTarget`], [`ProcessCpuUsage`] |
+//! | `System.OperatingSystem`, `System.PlatformID` | [`OperatingSystem`], [`PlatformID`] |
 //! | `System.IAsyncDisposable`, `await using` | [`IAsyncDisposable`], [`using_async()`] |
 //!
 //! Conventions used across rustnet: type names match .NET, method names are
@@ -36,12 +38,14 @@ mod date_time;
 mod date_time_offset;
 mod disposable;
 mod encoding;
+mod environment;
 mod exception;
 pub mod globalization;
 mod guid;
 mod lazy;
 mod math;
 mod number;
+mod operating_system;
 mod random;
 mod text;
 mod time_only;
@@ -55,11 +59,13 @@ pub use date_time::{DateTime, DateTimeKind, DayOfWeek};
 pub use date_time_offset::DateTimeOffset;
 pub use disposable::{DisposeAsyncFuture, DisposedFlag, IAsyncDisposable, IDisposable, Using, using, using_async};
 pub use encoding::{Decoder, Encoding};
+pub use environment::{Environment, EnvironmentVariableTarget, ProcessCpuUsage, SpecialFolder, SpecialFolderOption};
 pub use exception::{Exception, ExceptionKind};
 pub use guid::Guid;
 pub use lazy::Lazy;
 pub use math::{Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding};
 pub use number::{IFormattable, INumberBase, IParsable};
+pub use operating_system::{OperatingSystem, PlatformID};
 pub use random::{Random, RandomFloat, RandomInteger, SharedRandom};
 pub use text::{StringBuilder, StringExtensions, string};
 pub use time_only::TimeOnly;
