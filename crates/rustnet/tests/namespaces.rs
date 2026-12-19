@@ -120,6 +120,7 @@ fn random_lazy_and_version() -> rustnet::system::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "uri")]
 #[test]
 fn uri() -> rustnet::system::Result<()> {
     use rustnet::system::{Uri, UriBuilder, UriKind};

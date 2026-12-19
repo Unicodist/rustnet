@@ -106,6 +106,14 @@ fn escaping_and_iri() {
     assert_eq!(x.local_path().unwrap(), "/ü");
     assert_eq!(x.segments().unwrap(), ["/", "%C3%BC"]);
 
+    // IDNA maps U+FF0F to '/': never handed out as part of a host.
+    let x = u("http://ab\u{FF0F}c.com/");
+    let normalized = x.get_components(UriComponents::NORMALIZED_HOST, UriFormat::UriEscaped).unwrap();
+    assert!(!normalized.contains('/'), "{normalized}");
+    let e = x.idn_host().unwrap_err();
+    assert_eq!(e.kind().name(), "UriFormatException");
+    assert_eq!(e.message(), "An invalid Unicode character by IDN standards was specified in the host.");
+
     let x = u("http://xn--bcher-kva.example/");
     assert_eq!(x.host().unwrap(), "xn--bcher-kva.example");
     assert_eq!(x.idn_host().unwrap(), "xn--bcher-kva.example");

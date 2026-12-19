@@ -603,25 +603,32 @@ impl Uri {
     /// `IdnHost`: the host with internationalized labels in punycode
     /// (`bücher.example` gives `xn--bcher-kva.example`), IPv6 without
     /// brackets.
+    ///
+    /// Fails with `UriFormatException` when the host has no valid IDNA
+    /// form, like .NET.
     pub fn idn_host(&self) -> Result<&str> {
         let p = self.absolute()?;
-        Ok(self.0.idn_host.get_or_init(|| {
-            let host = &p.host;
-            match p.host_type() {
-                fl::DNS_HOST_TYPE => parser::idn_equivalent(host).unwrap_or_else(|()| host.clone()),
-                fl::IPV6_HOST_TYPE => {
-                    let mut s = host[1..host.len() - 1].to_owned();
-                    if let Some(scope) = &p.scope_id {
-                        s.push_str(scope);
-                    }
-                    s
+        if let Some(cached) = self.0.idn_host.get() {
+            return Ok(cached);
+        }
+        let host = &p.host;
+        let value = match p.host_type() {
+            fl::DNS_HOST_TYPE => parser::idn_equivalent(host).map_err(|()| {
+                Exception::uri_format("An invalid Unicode character by IDN standards was specified in the host.")
+            })?,
+            fl::IPV6_HOST_TYPE => {
+                let mut s = host[1..host.len() - 1].to_owned();
+                if let Some(scope) = &p.scope_id {
+                    s.push_str(scope);
                 }
-                fl::BASIC_HOST_TYPE if p.has(fl::HOST_NOT_CANONICAL | fl::E_HOST_NOT_CANONICAL) => {
-                    Self::unescape_data_string(host)
-                }
-                _ => host.clone(),
+                s
             }
-        }))
+            fl::BASIC_HOST_TYPE if p.has(fl::HOST_NOT_CANONICAL | fl::E_HOST_NOT_CANONICAL) => {
+                Self::unescape_data_string(host)
+            }
+            _ => host.clone(),
+        };
+        Ok(self.0.idn_host.get_or_init(|| value))
     }
 
     /// `GetComponents(components, format)`
