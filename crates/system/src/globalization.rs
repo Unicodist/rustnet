@@ -1,5 +1,5 @@
-//! `System.Globalization`: [`NumberFormatInfo`], [`NumberStyles`] and
-//! [`IFormatProvider`].
+//! `System.Globalization`: [`NumberFormatInfo`], [`NumberStyles`],
+//! [`DateTimeStyles`] and [`IFormatProvider`].
 //!
 //! rustnet formats and parses with the invariant culture unless a provider is
 //! passed, which matches a .NET app running with
@@ -238,6 +238,187 @@ impl fmt::Display for NumberStyles {
 impl fmt::Debug for NumberStyles {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "NumberStyles({self})")
+    }
+}
+
+/// `System.Globalization.DateTimeStyles`: how date and time parsing treats
+/// white space, missing dates and time zones.
+///
+/// ```
+/// use rustnet_system::{DateTime, DateTimeKind};
+/// use rustnet_system::globalization::DateTimeStyles;
+///
+/// let styles = DateTimeStyles::ASSUME_UNIVERSAL | DateTimeStyles::ADJUST_TO_UNIVERSAL;
+/// let t = DateTime::parse_exact_styles("2026-03-07 10:00", "yyyy-MM-dd HH:mm", styles)?;
+/// assert_eq!(t.kind(), DateTimeKind::Utc);
+/// assert_eq!(styles.to_string(), "AdjustToUniversal, AssumeUniversal");
+/// # Ok::<(), rustnet_system::Exception>(())
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct DateTimeStyles(u32);
+
+impl DateTimeStyles {
+    /// `None`
+    pub const NONE: Self = Self(0);
+    /// `AllowLeadingWhite`
+    pub const ALLOW_LEADING_WHITE: Self = Self(0x01);
+    /// `AllowTrailingWhite`
+    pub const ALLOW_TRAILING_WHITE: Self = Self(0x02);
+    /// `AllowInnerWhite`: extra white space between the parts is ignored.
+    pub const ALLOW_INNER_WHITE: Self = Self(0x04);
+    /// `AllowWhiteSpaces`: leading, inner and trailing white space.
+    pub const ALLOW_WHITE_SPACES: Self = Self(0x07);
+    /// `NoCurrentDateDefault`: a time without a date gets 0001-01-01, not today.
+    pub const NO_CURRENT_DATE_DEFAULT: Self = Self(0x08);
+    /// `AdjustToUniversal`: the result is converted to UTC.
+    pub const ADJUST_TO_UNIVERSAL: Self = Self(0x10);
+    /// `AssumeLocal`: a value without an offset is local time.
+    pub const ASSUME_LOCAL: Self = Self(0x20);
+    /// `AssumeUniversal`: a value without an offset is UTC.
+    pub const ASSUME_UNIVERSAL: Self = Self(0x40);
+    /// `RoundtripKind`: keep the `Kind` the string says (`Z` gives `Utc`).
+    pub const ROUNDTRIP_KIND: Self = Self(0x80);
+
+    const ALL_FLAGS: u32 = 0xFF;
+
+    /// The raw flag bits.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Builds a value from raw bits; undefined bits are kept so that
+    /// validation can reject them like .NET does.
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// `HasFlag(flag)`
+    pub const fn has_flag(self, flag: Self) -> bool {
+        self.0 & flag.0 == flag.0
+    }
+
+    /// `DateTimeFormatInfo.ValidateStyles`, for `DateTime` parsing.
+    pub(crate) fn validate(self, param: &str) -> Result<()> {
+        const LOCAL_UNIVERSAL: u32 = 0x60;
+        let message = if self.0 & !Self::ALL_FLAGS != 0 {
+            "An undefined DateTimeStyles value is being used."
+        } else if self.0 & LOCAL_UNIVERSAL == LOCAL_UNIVERSAL {
+            "The DateTimeStyles values AssumeLocal and AssumeUniversal cannot be used together."
+        } else if self.0 & (Self::ROUNDTRIP_KIND.0 | LOCAL_UNIVERSAL | Self::ADJUST_TO_UNIVERSAL.0)
+            > Self::ROUNDTRIP_KIND.0
+        {
+            "The DateTimeStyles value RoundtripKind cannot be used with the values AssumeLocal, AssumeUniversal or AdjustToUniversal."
+        } else {
+            return Ok(());
+        };
+        Err(Exception::argument(param, message))
+    }
+
+    /// `DateTimeOffset.ValidateStyles`: also rejects `NoCurrentDateDefault`
+    /// and drops `RoundtripKind` and `AssumeLocal`, which mean nothing there.
+    pub(crate) fn validate_for_offset(self) -> Result<Self> {
+        const LOCAL_UNIVERSAL: u32 = 0x60;
+        let message = if self.0 & !Self::ALL_FLAGS != 0 {
+            "An undefined DateTimeStyles value is being used."
+        } else if self.0 & LOCAL_UNIVERSAL == LOCAL_UNIVERSAL {
+            "The DateTimeStyles values AssumeLocal and AssumeUniversal cannot be used together."
+        } else if self.has_flag(Self::NO_CURRENT_DATE_DEFAULT) {
+            "The DateTimeStyles value 'NoCurrentDateDefault' is not allowed when parsing DateTimeOffset."
+        } else {
+            return Ok(Self(self.0 & !(Self::ROUNDTRIP_KIND.0 | Self::ASSUME_LOCAL.0)));
+        };
+        Err(Exception::argument("styles", message))
+    }
+
+    /// The check `DateOnly` and `TimeOnly` parsing make: only white space flags.
+    pub(crate) fn validate_white_space_only(self) -> Result<()> {
+        if self.0 & !Self::ALLOW_WHITE_SPACES.0 != 0 {
+            return Err(Exception::argument(
+                "style",
+                "The only allowed values for the styles are AllowWhiteSpaces, AllowTrailingWhite, AllowLeadingWhite, and AllowInnerWhite.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl BitOr for DateTimeStyles {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+impl BitOrAssign for DateTimeStyles {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+impl BitAnd for DateTimeStyles {
+    type Output = Self;
+    fn bitand(self, rhs: Self) -> Self {
+        Self(self.0 & rhs.0)
+    }
+}
+impl BitAndAssign for DateTimeStyles {
+    fn bitand_assign(&mut self, rhs: Self) {
+        self.0 &= rhs.0;
+    }
+}
+impl BitXor for DateTimeStyles {
+    type Output = Self;
+    fn bitxor(self, rhs: Self) -> Self {
+        Self(self.0 ^ rhs.0)
+    }
+}
+impl Not for DateTimeStyles {
+    type Output = Self;
+    fn not(self) -> Self {
+        Self(!self.0 & Self::ALL_FLAGS)
+    }
+}
+
+impl fmt::Display for DateTimeStyles {
+    /// Formats like .NET's `[Flags]` enum `ToString()`, e.g.
+    /// `"AllowWhiteSpaces, AdjustToUniversal"`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const NAMED: [(u32, &str); 9] = [
+            (0x80, "RoundtripKind"),
+            (0x40, "AssumeUniversal"),
+            (0x20, "AssumeLocal"),
+            (0x10, "AdjustToUniversal"),
+            (0x08, "NoCurrentDateDefault"),
+            (0x07, "AllowWhiteSpaces"),
+            (0x04, "AllowInnerWhite"),
+            (0x02, "AllowTrailingWhite"),
+            (0x01, "AllowLeadingWhite"),
+        ];
+        if self.0 == 0 {
+            return f.write_str("None");
+        }
+        let mut remaining = self.0;
+        let mut picked = Vec::new();
+        for &(value, name) in &NAMED {
+            if remaining & value == value {
+                remaining &= !value;
+                picked.push(name);
+            }
+        }
+        if remaining != 0 {
+            return write!(f, "{}", self.0);
+        }
+        for (i, name) in picked.iter().rev().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            f.write_str(name)?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for DateTimeStyles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DateTimeStyles({self})")
     }
 }
 
