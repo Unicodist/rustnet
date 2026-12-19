@@ -19,6 +19,7 @@ use crate::toolchain::{self, Toolchain};
 pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("System.Collections", "collections"),
     ("System.Collections.Immutable", "immutable"),
+    ("System.Collections.Concurrent", "concurrent"),
     ("System.Linq", "linq"),
     ("System.IO", "io"),
     ("System.Threading", "threading"),
@@ -30,7 +31,8 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
 
 /// The `rustnet` crate's default features (kept in sync with
 /// `crates/rustnet/Cargo.toml` by a test).
-pub const DEFAULT_FEATURES: &[&str] = &["collections", "immutable", "linq", "io", "dependency-injection", "options"];
+pub const DEFAULT_FEATURES: &[&str] =
+    &["collections", "immutable", "concurrent", "linq", "io", "dependency-injection", "options"];
 
 /// Features that turn on other features, as in `crates/rustnet/Cargo.toml`.
 const IMPLIED_FEATURES: &[(&str, &[&str])] =
@@ -483,7 +485,7 @@ mod tests {
         let dep = &doc["dependencies"]["rustnet"];
         assert_eq!(dep["default-features"].as_bool(), Some(false));
         let features: Vec<&str> = dep["features"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-        assert_eq!(features, ["immutable", "linq", "io", "dependency-injection", "options"]);
+        assert_eq!(features, ["immutable", "concurrent", "linq", "io", "dependency-injection", "options"]);
         assert!(warning.unwrap().contains("`linq`"));
     }
 

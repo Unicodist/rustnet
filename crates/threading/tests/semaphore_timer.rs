@@ -225,13 +225,20 @@ async fn periodic_timer() {
     assert!(start.elapsed() >= ms(18));
 
     // Missed ticks coalesce into one immediate tick.
+    let created = Instant::now();
     let mut slow = PeriodicTimer::new(ms(100)).unwrap();
     std::thread::sleep(ms(350));
     let start = Instant::now();
     assert!(slow.wait_for_next_tick_async().await);
     assert!(start.elapsed() < ms(80), "the missed ticks complete the wait at once");
+    // The schedule stays on the original grid (ticks at 100, 200, 300,
+    // 400 ms after creation), so the next tick is the 400 ms one. Measured
+    // from creation, not from the wake-up: `sleep` may overshoot on a busy
+    // machine and leave less than half a period until that tick.
+    let missed_until = start.duration_since(created);
     assert!(slow.wait_for_next_tick_async().await);
-    assert!(start.elapsed() >= ms(40), "then the timer resumes its period");
+    let next = (missed_until.as_millis() / 100 + 1) * 100;
+    assert!(created.elapsed() >= ms(next as u64), "then the timer resumes its period");
 
     timer.set_period(ms(5)).unwrap();
     assert!(timer.wait_for_next_tick_async().await);

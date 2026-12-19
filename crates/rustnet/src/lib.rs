@@ -5,7 +5,7 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
-//! `linq`, `io`, `dependency-injection` and `options` are on by default; `threading` adds
+//! `concurrent`, `linq`, `io`, `dependency-injection` and `options` are on by default; `threading` adds
 //! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
 //!
@@ -14,11 +14,11 @@
 /// The `System` namespace.
 pub mod system {
     pub use rustnet_system::{
-        Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DayOfWeek, DisposeAsyncFuture,
-        DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable, IConvertible, IDisposable, IFormattable,
-        INumberBase, IParsable, Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign,
-        MidpointRounding, Result, StringExtensions, TimeSpan, TypeCode, Using, string, throw, throw_if_null, using,
-        using_async,
+        AdjustmentRule, Base64FormattingOptions, Convert, ConvertToBase, DateTime, DateTimeKind, DateTimeOffset,
+        DayOfWeek, DisposeAsyncFuture, DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable, IConvertible,
+        IDisposable, IFormattable, INumberBase, IParsable, Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat,
+        MathMinMax, MathSign, MidpointRounding, Result, StringExtensions, TimeSpan, TimeZoneInfo, TransitionTime,
+        TypeCode, Using, ZonedTime, string, throw, throw_if_null, using, using_async,
     };
 
     /// `System.Globalization`
@@ -32,7 +32,7 @@ pub mod system {
     }
 
     /// `System.Collections`
-    #[cfg(any(feature = "collections", feature = "immutable"))]
+    #[cfg(any(feature = "collections", feature = "immutable", feature = "concurrent"))]
     pub mod collections {
         /// `System.Collections.Generic`
         #[cfg(feature = "collections")]
@@ -47,6 +47,12 @@ pub mod system {
         #[cfg(feature = "collections")]
         pub mod object_model {
             pub use rustnet_collections::{ObservableCollection, ReadOnlyCollection, ReadOnlyDictionary};
+        }
+
+        /// `System.Collections.Concurrent`
+        #[cfg(feature = "concurrent")]
+        pub mod concurrent {
+            pub use rustnet_collections_concurrent::*;
         }
 
         /// `System.Collections.Immutable`

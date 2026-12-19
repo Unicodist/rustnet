@@ -46,6 +46,7 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features collections -- -D warnings
           cargo clippy -p rustnet --no-default-features --features io -- -D warnings
           cargo clippy -p rustnet --no-default-features --features immutable -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features concurrent -- -D warnings
           cargo clippy -p rustnet --no-default-features --features threading -- -D warnings
           cargo clippy -p rustnet --no-default-features --features dependency-injection -- -D warnings
           cargo clippy -p rustnet --no-default-features --features primitives -- -D warnings
@@ -87,6 +88,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Miri over the collections that use unsafe code
         run: cargo miri test -p rustnet-collections --lib -- linked_list priority_queue object_model
+      - name: Miri over the lock-free parts of the concurrent collections
+        run: cargo miri test -p rustnet-collections-concurrent --lib -- queue bag stack
+
+  loom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Loom model checks of the concurrent collections
+        run: cargo test -p rustnet-collections-concurrent --lib --release
+        env:
+          RUSTFLAGS: --cfg loom
 
   cli-npm:
     name: cli npm package (${{ matrix.platform }})
