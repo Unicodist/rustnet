@@ -21,6 +21,8 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("System.Collections.Immutable", "immutable"),
     ("System.Collections.Concurrent", "concurrent"),
     ("System.Linq", "linq"),
+    ("System.Linq.AsyncEnumerable", "linq-async"),
+    ("System.Linq.Async", "linq-async"),
     ("System.IO", "io"),
     ("System.Threading", "threading"),
     ("System.Threading.Tasks", "threading"),
@@ -50,6 +52,7 @@ pub const DEFAULT_FEATURES: &[&str] = &[
     "immutable",
     "concurrent",
     "linq",
+    "linq-async",
     "io",
     "dependency-injection",
     "options",
@@ -65,6 +68,7 @@ pub const DEFAULT_FEATURES: &[&str] = &[
 /// Features that turn on other features, as in `crates/rustnet/Cargo.toml`.
 const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("linq", &["collections"]),
+    ("linq-async", &["linq"]),
     ("options", &["dependency-injection", "primitives"]),
     ("configuration", &["primitives"]),
     ("configuration-json", &["configuration"]),
