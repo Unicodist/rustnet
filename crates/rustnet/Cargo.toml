@@ -183,6 +183,10 @@ name = "system_time"
 harness = false
 
 [[bench]]
+name = "system_random"
+harness = false
+
+[[bench]]
 name = "threading"
 harness = false
 required-features = ["threading"]

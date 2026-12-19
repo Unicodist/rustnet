@@ -19,9 +19,10 @@ pub mod system {
     pub use rustnet_system::{
         AdjustmentRule, Base64FormattingOptions, Convert, ConvertToBase, DateOnly, DateTime, DateTimeKind,
         DateTimeOffset, DayOfWeek, DisposeAsyncFuture, DisposedFlag, Exception, ExceptionKind, Guid, IAsyncDisposable,
-        IConvertible, IDisposable, IFormattable, INumberBase, IParsable, Math, MathAbs, MathBigMul, MathDivRem, MathF,
-        MathFloat, MathMinMax, MathSign, MidpointRounding, Result, StringExtensions, TimeOnly, TimeSpan, TimeZoneInfo,
-        TransitionTime, TypeCode, Using, ZonedTime, string, throw, throw_if_null, using, using_async,
+        IConvertible, IDisposable, IFormattable, INumberBase, IParsable, Lazy, Math, MathAbs, MathBigMul, MathDivRem,
+        MathF, MathFloat, MathMinMax, MathSign, MidpointRounding, Random, RandomFloat, RandomInteger, Result,
+        SharedRandom, StringExtensions, TimeOnly, TimeSpan, TimeZoneInfo, TransitionTime, TypeCode, Using, Version,
+        ZonedTime, string, throw, throw_if_null, using, using_async,
     };
 
     /// `System.Globalization`

@@ -19,6 +19,9 @@
 //! | `IFormattable`, `IParsable`, `INumberBase` | [`IFormattable`], [`IParsable`], [`INumberBase`] on every primitive number |
 //! | `System.Math`, `System.MathF`, `MidpointRounding` | [`Math`], [`MathF`], [`MidpointRounding`] |
 //! | `System.Globalization`       | [`globalization`] (`NumberFormatInfo`, `NumberStyles`, `DateTimeStyles`, `IFormatProvider`) |
+//! | `System.Random`              | [`Random`], [`Random::shared`]            |
+//! | `System.Lazy<T>`             | [`Lazy`]                                  |
+//! | `System.Version`             | [`Version`]                               |
 //! | `System.IAsyncDisposable`, `await using` | [`IAsyncDisposable`], [`using_async()`] |
 //!
 //! Conventions used across rustnet: type names match .NET, method names are
@@ -36,12 +39,15 @@ mod encoding;
 mod exception;
 pub mod globalization;
 mod guid;
+mod lazy;
 mod math;
 mod number;
+mod random;
 mod text;
 mod time_only;
 mod time_span;
 mod time_zone_info;
+mod version;
 
 pub use convert::{Base64FormattingOptions, Convert, ConvertToBase, IConvertible, TypeCode};
 pub use date_only::DateOnly;
@@ -51,12 +57,15 @@ pub use disposable::{DisposeAsyncFuture, DisposedFlag, IAsyncDisposable, IDispos
 pub use encoding::{Decoder, Encoding};
 pub use exception::{Exception, ExceptionKind};
 pub use guid::Guid;
+pub use lazy::Lazy;
 pub use math::{Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding};
 pub use number::{IFormattable, INumberBase, IParsable};
+pub use random::{Random, RandomFloat, RandomInteger, SharedRandom};
 pub use text::{StringBuilder, StringExtensions, string};
 pub use time_only::TimeOnly;
 pub use time_span::TimeSpan;
 pub use time_zone_info::{AdjustmentRule, TimeZoneInfo, TransitionTime, ZonedTime};
+pub use version::Version;
 
 /// `Result<T, Exception>`: the return type of every member that throws in .NET.
 ///

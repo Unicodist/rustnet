@@ -49,7 +49,7 @@ See [npm/README.md](npm/README.md) for every command, and
 | Crate | .NET namespace | Contents |
 |-------|----------------|----------|
 | [`rustnet`](crates/rustnet) | all | Umbrella crate laid out by namespace, plus `prelude` |
-| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeZoneInfo`, `TimeSpan`, `Parse`/`ParseExact` with `DateTimeStyles`, `StringBuilder`, `Encoding`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
+| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `Random`, `Lazy<T>`, `Version`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeZoneInfo`, `TimeSpan`, `Parse`/`ParseExact` with `DateTimeStyles`, `StringBuilder`, `Encoding`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
 | [`rustnet-collections`](crates/collections) | `System.Collections.Generic`, `System.Collections.ObjectModel` | `List`, `Dictionary`, `SortedDictionary`, `SortedList`, `HashSet`, `SortedSet`, `Queue`, `Stack`, `LinkedList`, `PriorityQueue`, `ReadOnlyCollection`, `ObservableCollection` |
 | [`rustnet-collections-immutable`](crates/collections-immutable) | `System.Collections.Immutable` | `ImmutableList`, `ImmutableArray`, `ImmutableDictionary`, `ImmutableSortedDictionary`, `ImmutableHashSet`, `ImmutableSortedSet`, `ImmutableStack`, `ImmutableQueue` (feature `immutable`) |
 | [`rustnet-collections-concurrent`](crates/collections-concurrent) | `System.Collections.Concurrent` | `ConcurrentDictionary`, `ConcurrentQueue`, `ConcurrentStack`, `ConcurrentBag`, `BlockingCollection` (feature `concurrent`) |
@@ -104,6 +104,10 @@ See [npm/README.md](npm/README.md) for every command, and
 | `DateTime.Parse(s, null, DateTimeStyles.RoundtripKind)` | `DateTime::parse_styles(s, DateTimeStyles::ROUNDTRIP_KIND)?` |
 | `DateOnly.FromDateTime(DateTime.Today).AddDays(7)` | `DateOnly::from_date_time(DateTime::today()).add_days(7)?` |
 | `var (date, time) = dt;` | `let (date, time) = dt.deconstruct();` |
+| `Random.Shared.Next(1, 7)` | `Random::shared().next_min_max(1, 7)?` |
+| `new Random(42).Next(100)` (same sequence as .NET) | `Random::with_seed(42).next_max(100)?` |
+| `new Lazy<T>(() => Load())` | `Lazy::new(\|\| load())` |
+| `Version.Parse("1.2.3") > new Version(1, 2)` | `Version::parse("1.2.3")? > Version::new(1, 2)?` |
 | `File.ReadAllText(path)` | `File::read_all_text(path)?` |
 | `foreach (var line in File.ReadLines(p))` | `for line in File::read_lines(p)? { let line = line?; … }` |
 | `using var w = new StreamWriter(path); w.WriteLine(x);` | `let mut w = StreamWriter::from_path(path)?; w.write_line(x)?;` |
