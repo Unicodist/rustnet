@@ -346,7 +346,7 @@ impl Random {
             }
         } else {
             for slot in destination {
-                *slot = choices[self.next_below(choices.len() as i32) as usize].clone();
+                *slot = choices[self.index_below(choices.len())].clone();
             }
         }
         Ok(())
@@ -367,12 +367,18 @@ impl Random {
     pub fn shuffle<T>(&mut self, values: &mut [T]) {
         let n = values.len();
         for i in 0..n.saturating_sub(1) {
-            // .NET's Next(i, n) with in-range arguments.
-            let j = match &mut self.imp {
-                Imp::Xoshiro(x) => x.next_u32_below((n - i) as u32) as usize + i,
-                Imp::Compat(c) => (c.sample() * (n - i) as f64) as usize + i,
-            };
+            // .NET's Next(i, n).
+            let j = i + self.index_below(n - i);
             values.swap(i, j);
+        }
+    }
+
+    /// An index in `[0, len)`: .NET's `Next(len)`, widened to `NextInt64`
+    /// for lengths .NET's `int`-sized spans can't have.
+    fn index_below(&mut self, len: usize) -> usize {
+        match i32::try_from(len) {
+            Ok(len) => self.next_below(len) as usize,
+            Err(_) => self.next_int64_below(0, len as i64) as usize,
         }
     }
 
@@ -577,6 +583,16 @@ thread_local! {
     static SHARED: RefCell<Random> = RefCell::new(Random::new());
 }
 
+/// Runs `f` on this thread's shared generator. A call made while it is in
+/// use (from an item's `Clone` during `get_items`, say) gets a fresh
+/// generator instead of failing.
+fn with_shared<R>(f: impl FnOnce(&mut Random) -> R) -> R {
+    SHARED.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut random) => f(&mut random),
+        Err(_) => f(&mut Random::new()),
+    })
+}
+
 /// `Random.Shared`: a thread-safe generator, from [`Random::shared`]. Each
 /// thread has its own Xoshiro256** state, so calls never contend.
 #[derive(Debug, Clone, Copy)]
@@ -588,7 +604,7 @@ macro_rules! shared_methods {
             $(
                 $(#[$doc])*
                 pub fn $name $(<$g: $bound>)? (&self, $($arg: $ty),*) -> $ret {
-                    SHARED.with_borrow_mut(|r| r.$name($($arg),*))
+                    with_shared(|r| r.$name($($arg),*))
                 }
             )*
         }
@@ -633,17 +649,17 @@ shared_methods! {
 impl SharedRandom {
     /// See [`Random::get_items_into`].
     pub fn get_items_into<T: Clone>(&self, choices: &[T], destination: &mut [T]) -> Result<()> {
-        SHARED.with_borrow_mut(|r| r.get_items_into(choices, destination))
+        with_shared(|r| r.get_items_into(choices, destination))
     }
 
     /// See [`Random::get_items`].
     pub fn get_items<T: Clone>(&self, choices: &[T], length: usize) -> Result<Vec<T>> {
-        SHARED.with_borrow_mut(|r| r.get_items(choices, length))
+        with_shared(|r| r.get_items(choices, length))
     }
 
     /// See [`Random::shuffle`].
     pub fn shuffle<T>(&self, values: &mut [T]) {
-        SHARED.with_borrow_mut(|r| r.shuffle(values))
+        with_shared(|r| r.shuffle(values))
     }
 }
 
@@ -859,6 +875,16 @@ mod tests {
         }
         let mut buf = [0u8; 8];
         Random::shared().get_hex_string_into(&mut buf, false);
+        // An item whose Clone uses the shared generator.
+        #[derive(Debug, PartialEq)]
+        struct Tagged(i32);
+        impl Clone for Tagged {
+            fn clone(&self) -> Self {
+                assert!(Random::shared().next_max(10).unwrap() < 10);
+                Tagged(self.0)
+            }
+        }
+        assert_eq!(Random::shared().get_items(&[Tagged(1)], 3).unwrap(), vec![Tagged(1); 3]);
         assert!(buf.iter().all(|b| b.is_ascii_hexdigit()));
     }
 }
