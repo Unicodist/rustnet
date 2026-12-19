@@ -16,6 +16,8 @@ members = [
     "crates/extensions/configuration-binder",
     "crates/extensions/configuration-file-extensions",
     "crates/extensions/configuration-json",
+    "crates/extensions/configuration-environment-variables",
+    "crates/extensions/configuration-command-line",
     "crates/rustnet",
 ]
 

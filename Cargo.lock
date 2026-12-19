@@ -469,6 +469,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-extensions-configuration-command-line"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-configuration",
+ "rustnet-extensions-primitives",
+ "rustnet-system",
+]
+
+[[package]]
+name = "rustnet-extensions-configuration-environment-variables"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-configuration",
+ "rustnet-extensions-primitives",
+ "rustnet-system",
+]
+
+[[package]]
 name = "rustnet-extensions-configuration-file-extensions"
 version = "0.1.0"
 dependencies = [
