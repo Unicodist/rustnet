@@ -172,7 +172,10 @@ pub fn template_table() -> String {
 }
 
 fn render(contents: &str, package: &str, dependency: &str) -> String {
+    // Templates are embedded as checked out; a Windows checkout with
+    // core.autocrlf has CRLF endings, but generated files are always LF.
     contents
+        .replace("\r\n", "\n")
         .replace("{{name}}", package)
         .replace("{{crate_name}}", &package.replace('-', "_"))
         .replace("{{rustnet_dependency}}", dependency)
@@ -389,6 +392,7 @@ mod tests {
             for (path, contents) in t.files {
                 let rendered = render(contents, "my-app", "rustnet = { path = \"x\" }");
                 assert!(!rendered.contains("{{"), "{} {path} has an unknown placeholder", t.short_name);
+                assert!(!rendered.contains('\r'), "{} {path} has CRLF line endings", t.short_name);
             }
         }
     }
