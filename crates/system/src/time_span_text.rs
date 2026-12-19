@@ -363,10 +363,7 @@ impl<'a> Tokenizer<'a> {
                 // C# lets `num * 10 + d` wrap and then tests the high bits; a
                 // checked step rejects exactly the same inputs without the
                 // debug-build overflow panic.
-                num = match num.checked_mul(10).and_then(|n| n.checked_add(d)) {
-                    Some(n) => n,
-                    None => i32::MIN,
-                };
+                num = num.checked_mul(10).and_then(|n| n.checked_add(d)).unwrap_or(i32::MIN);
                 if num & (0xF000_0000u32 as i32) != 0 {
                     self.pos = pos;
                     return Token { ttt: Ttt::NumOverflow, num: 0, zeroes: 0, sep: "" };
