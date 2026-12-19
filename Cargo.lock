@@ -68,6 +68,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "archery"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -714,6 +723,7 @@ dependencies = [
  "criterion",
  "crossbeam-queue",
  "dashmap",
+ "log",
  "rustnet-collections",
  "rustnet-collections-concurrent",
  "rustnet-collections-immutable",
@@ -724,6 +734,11 @@ dependencies = [
  "rustnet-extensions-configuration-file-extensions",
  "rustnet-extensions-configuration-json",
  "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-logging",
+ "rustnet-extensions-logging-configuration",
+ "rustnet-extensions-logging-console",
+ "rustnet-extensions-logging-debug",
+ "rustnet-extensions-logging-log",
  "rustnet-extensions-options",
  "rustnet-extensions-options-configuration-extensions",
  "rustnet-extensions-primitives",
@@ -734,6 +749,7 @@ dependencies = [
  "serde",
  "tokio",
  "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -861,6 +877,96 @@ dependencies = [
 
 [[package]]
 name = "rustnet-extensions-dependency-injection-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "rustnet-extensions-logging"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "criterion",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-system",
+]
+
+[[package]]
+name = "rustnet-extensions-logging-abstractions"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-macros",
+ "rustnet-system",
+ "serde",
+]
+
+[[package]]
+name = "rustnet-extensions-logging-configuration"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-configuration",
+ "rustnet-extensions-configuration-abstractions",
+ "rustnet-extensions-configuration-binder",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-logging-console",
+ "rustnet-extensions-logging-debug",
+ "rustnet-extensions-options",
+ "rustnet-extensions-options-configuration-extensions",
+ "rustnet-extensions-primitives",
+ "rustnet-system",
+ "serde",
+]
+
+[[package]]
+name = "rustnet-extensions-logging-console"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "rustnet-extensions-configuration",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging",
+ "rustnet-extensions-logging-configuration",
+ "rustnet-extensions-options",
+ "rustnet-system",
+ "serde",
+]
+
+[[package]]
+name = "rustnet-extensions-logging-debug"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging",
+ "rustnet-system",
+]
+
+[[package]]
+name = "rustnet-extensions-logging-log"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging",
+ "rustnet-system",
+]
+
+[[package]]
+name = "rustnet-extensions-logging-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro-crate",

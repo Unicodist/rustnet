@@ -1,0 +1,36 @@
+[package]
+name = "rustnet-extensions-logging-abstractions"
+description = "Microsoft.Extensions.Logging.Abstractions for Rust: ILogger, ILogger<T>, LogLevel, scopes and structured log macros."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["dependency-injection"]
+## `Logger<T>` injection through `#[derive(Injectable)]` (implements `FromServiceProvider`).
+dependency-injection = ["dep:rustnet-extensions-dependency-injection-abstractions"]
+## `Serialize`/`Deserialize` for `LogLevel` (names in any case, or numbers 0-6), for configuration binding.
+serde = ["dep:serde"]
+## Compile-time maximum level, like the `log` crate's `max_level_*` features:
+## log macros above the level compile to nothing. Meant for the application
+## crate. When several are enabled the most verbose one wins, so a dependency
+## cannot strip logs the app asked for, and `--all-features` (which turns on
+## `max_level_trace`) keeps every level.
+max_level_off = []
+max_level_critical = []
+max_level_error = []
+max_level_warning = []
+max_level_information = []
+max_level_debug = []
+max_level_trace = []
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-logging-macros.workspace = true
+rustnet-extensions-dependency-injection-abstractions = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true

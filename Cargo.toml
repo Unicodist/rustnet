@@ -10,6 +10,13 @@ members = [
     "crates/extensions/dependency-injection-abstractions",
     "crates/extensions/dependency-injection",
     "crates/extensions/dependency-injection-macros",
+    "crates/extensions/logging-abstractions",
+    "crates/extensions/logging-macros",
+    "crates/extensions/logging",
+    "crates/extensions/logging-console",
+    "crates/extensions/logging-debug",
+    "crates/extensions/logging-log",
+    "crates/extensions/logging-configuration",
     "crates/threading",
     "crates/extensions/primitives",
     "crates/extensions/options",
@@ -50,6 +57,8 @@ rustnet-io = { path = "crates/io", version = "0.1.0" }
 rustnet-extensions-dependency-injection-abstractions = { path = "crates/extensions/dependency-injection-abstractions", version = "0.1.0" }
 rustnet-extensions-dependency-injection = { path = "crates/extensions/dependency-injection", version = "0.1.0" }
 rustnet-extensions-dependency-injection-macros = { path = "crates/extensions/dependency-injection-macros", version = "0.1.0" }
+rustnet-extensions-logging-abstractions = { path = "crates/extensions/logging-abstractions", version = "0.1.0" }
+rustnet-extensions-logging-macros = { path = "crates/extensions/logging-macros", version = "0.1.0" }
 rustnet-threading = { path = "crates/threading", version = "0.1.0" }
 rustnet-extensions-primitives = { path = "crates/extensions/primitives", version = "0.1.0" }
 rustnet-extensions-options = { path = "crates/extensions/options", version = "0.1.0" }
@@ -62,3 +71,8 @@ rustnet-extensions-configuration-command-line = { path = "crates/extensions/conf
 rustnet-extensions-options-configuration-extensions = { path = "crates/extensions/options-configuration-extensions", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 rustnet-extensions-configuration-file-extensions = { path = "crates/extensions/configuration-file-extensions", version = "0.1.0" }
+rustnet-extensions-logging = { path = "crates/extensions/logging", version = "0.1.0" }
+rustnet-extensions-logging-console = { path = "crates/extensions/logging-console", version = "0.1.0" }
+rustnet-extensions-logging-debug = { path = "crates/extensions/logging-debug", version = "0.1.0" }
+rustnet-extensions-logging-log = { path = "crates/extensions/logging-log", version = "0.1.0" }
+rustnet-extensions-logging-configuration = { path = "crates/extensions/logging-configuration", version = "0.1.0" }

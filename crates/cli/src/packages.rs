@@ -35,6 +35,11 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.Extensions.Configuration.EnvironmentVariables", "configuration-environment-variables"),
     ("Microsoft.Extensions.Configuration.CommandLine", "configuration-command-line"),
     ("Microsoft.Extensions.Options.ConfigurationExtensions", "options-configuration"),
+    ("Microsoft.Extensions.Logging", "logging"),
+    ("Microsoft.Extensions.Logging.Abstractions", "logging"),
+    ("Microsoft.Extensions.Logging.Configuration", "logging-configuration"),
+    ("Microsoft.Extensions.Logging.Console", "logging-console"),
+    ("Microsoft.Extensions.Logging.Debug", "logging-debug"),
 ];
 
 /// The `rustnet` crate's default features (kept in sync with
@@ -52,6 +57,8 @@ pub const DEFAULT_FEATURES: &[&str] = &[
     "configuration-environment-variables",
     "configuration-command-line",
     "options-configuration",
+    "logging",
+    "logging-configuration",
 ];
 
 /// Features that turn on other features, as in `crates/rustnet/Cargo.toml`.
@@ -63,6 +70,11 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("configuration-environment-variables", &["configuration"]),
     ("configuration-command-line", &["configuration"]),
     ("options-configuration", &["options", "configuration"]),
+    ("logging", &["options"]),
+    ("logging-console", &["logging"]),
+    ("logging-debug", &["logging"]),
+    ("logging-log", &["logging"]),
+    ("logging-configuration", &["logging", "configuration"]),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).

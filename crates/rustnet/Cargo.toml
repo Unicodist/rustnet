@@ -21,6 +21,8 @@ default = [
     "configuration-environment-variables",
     "configuration-command-line",
     "options-configuration",
+    "logging",
+    "logging-configuration",
 ]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
@@ -60,6 +62,24 @@ configuration-environment-variables = ["configuration", "dep:rustnet-extensions-
 configuration-command-line = ["configuration", "dep:rustnet-extensions-configuration-command-line"]
 ## `Microsoft.Extensions.Options.ConfigurationExtensions`: `bind`, `bind_configuration`, `configure_from`.
 options-configuration = ["options", "configuration", "dep:rustnet-extensions-options-configuration-extensions"]
+## `Microsoft.Extensions.Logging`: `ILogger`, `Logger<T>`, `LoggerFactory`, the log
+## macros and `services.add_logging(...)` (implies `options`)
+logging = ["options", "dep:rustnet-extensions-logging"]
+## `Microsoft.Extensions.Logging.Console`: `add_console()`, simple/systemd/JSON formatters
+logging-console = ["logging", "dep:rustnet-extensions-logging-console"]
+## `Microsoft.Extensions.Logging.Debug`: `add_debug()`
+logging-debug = ["logging", "dep:rustnet-extensions-logging-debug"]
+## Bridges rustnet logging and the `log` crate both ways (`add_log_crate()`, `install`)
+logging-log = ["logging", "dep:rustnet-extensions-logging-log"]
+## `Microsoft.Extensions.Logging.Configuration`: `add_configuration(config.get_section("Logging"))`
+## reads log levels, and providers bind their options from it (`Logging:Console`)
+logging-configuration = [
+    "logging",
+    "configuration",
+    "dep:rustnet-extensions-logging-configuration",
+    "rustnet-extensions-logging/serde",
+    "rustnet-extensions-logging-console?/configuration",
+]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -81,6 +101,11 @@ rustnet-extensions-configuration-json = { workspace = true, optional = true }
 rustnet-extensions-configuration-environment-variables = { workspace = true, optional = true }
 rustnet-extensions-configuration-command-line = { workspace = true, optional = true }
 rustnet-extensions-options-configuration-extensions = { workspace = true, optional = true }
+rustnet-extensions-logging = { workspace = true, optional = true }
+rustnet-extensions-logging-console = { workspace = true, optional = true }
+rustnet-extensions-logging-debug = { workspace = true, optional = true }
+rustnet-extensions-logging-log = { workspace = true, optional = true }
+rustnet-extensions-logging-configuration = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -89,6 +114,8 @@ tokio-util = { version = "0.7", default-features = false }
 crossbeam-queue = "0.3"
 dashmap = "6"
 serde.workspace = true
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+log = { version = "0.4.21", features = ["std"] }
 
 [[bench]]
 name = "collections_linq"
@@ -155,3 +182,12 @@ required-features = ["configuration-json", "configuration-environment-variables"
 [[test]]
 name = "configuration"
 required-features = ["configuration-json", "configuration-environment-variables", "configuration-command-line", "options-configuration"]
+
+[[example]]
+name = "logging"
+required-features = ["logging-console"]
+
+[[bench]]
+name = "logging"
+harness = false
+required-features = ["logging"]

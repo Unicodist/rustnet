@@ -1,0 +1,23 @@
+[package]
+name = "rustnet-extensions-logging"
+description = "Microsoft.Extensions.Logging for Rust: LoggerFactory, filter rules and services.add_logging(...)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+## `Serialize`/`Deserialize` for `LogLevel`.
+serde = ["rustnet-extensions-logging-abstractions/serde"]
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-dependency-injection.workspace = true
+rustnet-extensions-options.workspace = true
+arc-swap = "1.7"
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }

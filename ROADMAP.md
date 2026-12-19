@@ -48,7 +48,7 @@ its own crate, and an app depends only on what it uses:
 | `System.Linq.AsyncEnumerable` | `rustnet-linq-async` |
 | `Microsoft.Extensions.DependencyInjection.Abstractions` | `rustnet-extensions-dependency-injection-abstractions` |
 | `Microsoft.Extensions.DependencyInjection` | `rustnet-extensions-dependency-injection` |
-| `Microsoft.Extensions.Logging(.Abstractions/.Console)` | `rustnet-extensions-logging-*` |
+| `Microsoft.Extensions.Logging(.Abstractions/.Configuration/.Console/.Debug)` | `rustnet-extensions-logging(-abstractions/-configuration/-console/-debug)`, `-log` bridge |
 | `Microsoft.Extensions.Configuration(.Json/...)`, `Options` | `rustnet-extensions-configuration-*`, `rustnet-extensions-options` |
 | `Microsoft.Extensions.Hosting` | `rustnet-extensions-hosting` |
 | `Microsoft.EntityFrameworkCore(.Sqlite/...)` | `rustnet-entity-framework-core`, `rustnet-entity-framework-core-sqlite`, ... |
@@ -111,7 +111,7 @@ Rules every package follows:
 | 3 | Channels | `System.Threading.Channels`: bounded and unbounded channels, `BoundedChannelFullMode`, `ChannelReader`/`ChannelWriter`, `ReadAllAsync` | next |
 | 3 | Async LINQ | `IAsyncEnumerable<T>` over `Stream`, `System.Linq.AsyncEnumerable` operators | planned |
 | 4 | Configuration and options | `Microsoft.Extensions.Configuration` (JSON, environment variables, command line, in-memory; binding to structs) and `IOptions<T>`/`IOptionsSnapshot<T>`/`IOptionsMonitor<T>`, registered via `add_options`/`configure` | ✅ done: options (`rustnet-extensions-options`, `-primitives`) and configuration (`rustnet-extensions-configuration`, `-abstractions`, `-binder`, `-json`, `-environment-variables`, `-command-line`, `rustnet-extensions-options-configuration-extensions`) |
-| 5 | Logging | `Microsoft.Extensions.Logging`: `ILogger<T>`, `ILoggerFactory`, log levels, scopes, structured message templates, console provider, category filters, registered via `add_logging` | planned |
+| 5 | Logging | `Microsoft.Extensions.Logging`: `ILogger<T>`, `ILoggerFactory`, log levels, scopes, structured message templates, console provider, category filters, registered via `add_logging` | ✅ done: abstractions, `log_*!` macros with compile-time templates, `[LoggerMessage]`-style `#[logger_message]`, factory with filter rules and options reload, console (simple/systemd/JSON), debug, `log` crate bridge both ways, `Logging` configuration section (levels and `Logging:Console` options, with reload) |
 | 6 | Generic Host | `Microsoft.Extensions.Hosting`: `Host.CreateApplicationBuilder`, `IHostedService`/`BackgroundService`, graceful shutdown, environments | planned |
 | 7 | More of `System` | `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeZoneInfo` (and `Local` offsets for `DateTime`), `Math`, `Convert`, `Random`, `Lazy<T>`, `Environment`, `Version`, `Uri`, numeric `Parse`/`ToString(format)`, composite formatting | in progress: numeric `Parse`/`ToString(format)`, `NumberStyles`, `NumberFormatInfo`, `Math`, `Convert`, `TimeZoneInfo` (IANA tzdata on Unix, registry on Windows), `DateTimeOffset`, `DateTime.Now` and `Local` offsets done |
 | 8 | More collections | `LinkedList`, `PriorityQueue`, `SortedList`, immutable collections, `ReadOnlyCollection`, `ObservableCollection`, `System.Collections.Concurrent` | done |
