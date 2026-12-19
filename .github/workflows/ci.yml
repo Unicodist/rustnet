@@ -44,6 +44,7 @@ jobs:
         run: |
           cargo clippy -p rustnet --no-default-features -- -D warnings
           cargo clippy -p rustnet --no-default-features --features collections -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features io -- -D warnings
           cargo clippy -p rustnet --no-default-features --features immutable -- -D warnings
           cargo clippy -p rustnet --no-default-features --features concurrent -- -D warnings
           cargo clippy -p rustnet --no-default-features --features threading -- -D warnings

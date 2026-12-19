@@ -5,7 +5,7 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
-//! `concurrent`, `linq`, `dependency-injection` and `options` are on by default; `threading` adds
+//! `concurrent`, `linq`, `io`, `dependency-injection` and `options` are on by default; `threading` adds
 //! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
 //!
@@ -28,7 +28,7 @@ pub mod system {
 
     /// `System.Text`
     pub mod text {
-        pub use rustnet_system::StringBuilder;
+        pub use rustnet_system::{Decoder, Encoding, StringBuilder};
     }
 
     /// `System.Collections`
@@ -90,6 +90,12 @@ pub mod system {
         }
     }
 
+    /// `System.IO`
+    #[cfg(feature = "io")]
+    pub mod io {
+        pub use rustnet_io::*;
+    }
+
     /// `System.Linq`
     #[cfg(feature = "linq")]
     pub mod linq {
@@ -129,8 +135,13 @@ pub mod microsoft {
 }
 
 /// The equivalent of the implicit global usings of a .NET project
-/// (`System`, `System.Collections.Generic`, `System.Linq`, `System.Text`,
-/// `System.Threading`, `System.Threading.Tasks`), for the enabled features.
+/// (`System`, `System.Collections.Generic`, `System.IO`, `System.Linq`,
+/// `System.Text`, `System.Threading`, `System.Threading.Tasks`), for the
+/// enabled features.
+///
+/// `System.IO` brings `File`, `Path` and `Directory`, which share names
+/// with `std::fs::File` and `std::path::Path`; an explicit `use` of the std
+/// type takes precedence over the prelude's glob import.
 pub mod prelude {
     #[cfg(feature = "dependency-injection")]
     pub use crate::microsoft::extensions::dependency_injection::{
@@ -144,6 +155,8 @@ pub mod prelude {
     };
     #[cfg(feature = "collections")]
     pub use crate::system::collections::generic::*;
+    #[cfg(feature = "io")]
+    pub use crate::system::io::*;
     #[cfg(feature = "linq")]
     pub use crate::system::linq::*;
     pub use crate::system::text::*;
