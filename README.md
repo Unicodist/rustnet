@@ -106,7 +106,7 @@ See [npm/README.md](npm/README.md) for every command, and
 | `var (date, time) = dt;` | `let (date, time) = dt.deconstruct();` |
 | `Random.Shared.Next(1, 7)` | `Random::shared().next_min_max(1, 7)?` |
 | `new Random(42).Next(100)` (same sequence as .NET) | `Random::with_seed(42).next_max(100)?` |
-| `new Lazy<T>(() => Load())` | `Lazy::new(|| load())` |
+| `new Lazy<T>(() => Load())` | `Lazy::new(\|\| load())` |
 | `Version.Parse("1.2.3") > new Version(1, 2)` | `Version::parse("1.2.3")? > Version::new(1, 2)?` |
 | `File.ReadAllText(path)` | `File::read_all_text(path)?` |
 | `foreach (var line in File.ReadLines(p))` | `for line in File::read_lines(p)? { let line = line?; … }` |
