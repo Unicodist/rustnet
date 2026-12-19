@@ -133,14 +133,14 @@ pub trait ConfigurationBinder: IConfiguration {
     /// `Get<T>(configureOptions)`
     fn get_as_with<T: Default + Serialize + DeserializeOwned>(&self, options: BinderOptions) -> Result<Option<T>> {
         let mut value = T::default();
-        Ok(bind_into(self.as_configuration(), &mut value, &options)?.then_some(value))
+        Ok(bind_into(self.upcast_configuration(), &mut value, &options)?.then_some(value))
     }
 
     /// Deserializes this section into `T` without a starting instance:
     /// for types that are not `Default` or `Serialize`. Missing keys follow
     /// serde's rules.
     fn deserialize<T: DeserializeOwned>(&self) -> Result<T> {
-        let config = self.as_configuration();
+        let config = self.upcast_configuration();
         let tree = ConfigNode::snapshot(config);
         let path = path_of(config);
         let options = BinderOptions::default();
@@ -151,24 +151,24 @@ pub trait ConfigurationBinder: IConfiguration {
     /// `Bind(instance)`: sets the configured values on `instance`, leaving
     /// the rest as they are. Does nothing when the section does not exist.
     fn bind<T: Serialize + DeserializeOwned>(&self, instance: &mut T) -> Result<()> {
-        bind_into(self.as_configuration(), instance, &BinderOptions::default()).map(|_| ())
+        bind_into(self.upcast_configuration(), instance, &BinderOptions::default()).map(|_| ())
     }
 
     /// `Bind(instance, configureOptions)`
     fn bind_with<T: Serialize + DeserializeOwned>(&self, instance: &mut T, options: BinderOptions) -> Result<()> {
-        bind_into(self.as_configuration(), instance, &options).map(|_| ())
+        bind_into(self.upcast_configuration(), instance, &options).map(|_| ())
     }
 
     /// `Bind(key, instance)`: binds the section at `key`.
     fn bind_section<T: Serialize + DeserializeOwned>(&self, key: &str, instance: &mut T) -> Result<()> {
         let section = self.get_section(key);
-        bind_into(&*section, instance, &BinderOptions::default()).map(|_| ())
+        bind_into(section.upcast_configuration(), instance, &BinderOptions::default()).map(|_| ())
     }
 
     /// `GetValue<T>(key)`: the value at `key` converted to `T`, or `None`
     /// when there is no value.
     fn get_value<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let Some(value) = IConfiguration::get(self.as_configuration(), key) else { return Ok(None) };
+        let Some(value) = IConfiguration::get(self.upcast_configuration(), key) else { return Ok(None) };
         let path = match self.as_section() {
             Some(s) => format!("{}:{key}", s.path()),
             None => key.to_owned(),
@@ -180,31 +180,6 @@ pub trait ConfigurationBinder: IConfiguration {
     fn get_value_or<T: DeserializeOwned>(&self, key: &str, default_value: T) -> Result<T> {
         Ok(self.get_value(key)?.unwrap_or(default_value))
     }
-
-    #[doc(hidden)]
-    fn as_configuration(&self) -> &dyn IConfiguration;
 }
 
-impl<C: IConfiguration> ConfigurationBinder for C {
-    fn as_configuration(&self) -> &dyn IConfiguration {
-        self
-    }
-}
-
-impl ConfigurationBinder for dyn IConfiguration {
-    fn as_configuration(&self) -> &dyn IConfiguration {
-        self
-    }
-}
-
-impl ConfigurationBinder for dyn rustnet_extensions_configuration_abstractions::IConfigurationSection {
-    fn as_configuration(&self) -> &dyn IConfiguration {
-        self
-    }
-}
-
-impl ConfigurationBinder for dyn rustnet_extensions_configuration_abstractions::IConfigurationRoot {
-    fn as_configuration(&self) -> &dyn IConfiguration {
-        self
-    }
-}
+impl<C: IConfiguration + ?Sized> ConfigurationBinder for C {}

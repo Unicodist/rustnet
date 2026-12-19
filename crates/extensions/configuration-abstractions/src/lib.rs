@@ -27,6 +27,6 @@ pub use into::IntoConfiguration;
 pub use path::ConfigurationPath;
 pub use reload_token::ConfigurationReloadToken;
 pub use traits::{
-    ConfigurationProperty, IConfiguration, IConfigurationBuilder, IConfigurationProvider, IConfigurationRoot,
-    IConfigurationSection, IConfigurationSource,
+    AsConfiguration, ConfigurationProperty, IConfiguration, IConfigurationBuilder, IConfigurationProvider,
+    IConfigurationRoot, IConfigurationSection, IConfigurationSource,
 };

@@ -10,7 +10,7 @@ use std::sync::Arc;
 ///
 /// Values are strings, as in .NET; bind them to typed structs with the
 /// binder crate (`configuration.get::<T>()`, `bind`).
-pub trait IConfiguration: Send + Sync {
+pub trait IConfiguration: Send + Sync + AsConfiguration {
     /// `this[key]` (get): the value, or `None` when no provider has it.
     fn get(&self, key: &str) -> Option<String>;
 
@@ -34,6 +34,31 @@ pub trait IConfiguration: Send + Sync {
     /// for a root. Section implementations return `Some(self)`.
     fn as_section(&self) -> Option<&dyn IConfigurationSection> {
         None
+    }
+}
+
+/// Views any configuration object (including `dyn IConfigurationSection`
+/// and `dyn IConfigurationRoot`) as `dyn IConfiguration`.
+///
+/// Implemented automatically for every `IConfiguration` type; it stands in
+/// for trait upcasting, which needs Rust 1.86 (this library supports 1.85).
+pub trait AsConfiguration {
+    /// `self as IConfiguration`
+    fn upcast_configuration(&self) -> &dyn IConfiguration;
+
+    /// `Arc<Self>` as `Arc<dyn IConfiguration>`.
+    fn upcast_configuration_arc(self: Arc<Self>) -> Arc<dyn IConfiguration>;
+}
+
+impl<T: IConfiguration + 'static> AsConfiguration for T {
+    #[inline]
+    fn upcast_configuration(&self) -> &dyn IConfiguration {
+        self
+    }
+
+    #[inline]
+    fn upcast_configuration_arc(self: Arc<Self>) -> Arc<dyn IConfiguration> {
+        self
     }
 }
 

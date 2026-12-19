@@ -15,7 +15,11 @@ pub(crate) struct ConfigNode {
 impl ConfigNode {
     pub(crate) fn snapshot(config: &dyn IConfiguration) -> Self {
         let value = config.as_section().and_then(|s| s.value());
-        let children = config.get_children().iter().map(|c| (c.key().to_owned(), Self::snapshot(&**c))).collect();
+        let children = config
+            .get_children()
+            .iter()
+            .map(|c| (c.key().to_owned(), Self::snapshot(c.upcast_configuration())))
+            .collect();
         Self { value, children }
     }
 

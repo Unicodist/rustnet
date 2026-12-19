@@ -1,8 +1,6 @@
 //! Conversions to `Arc<dyn IConfiguration>`.
 
 use crate::{IConfiguration, IConfigurationRoot, IConfigurationSection};
-use rustnet_extensions_primitives::IChangeToken;
-use rustnet_system::Result;
 use std::sync::Arc;
 
 /// Converts a shared configuration object (a root, a section, the
@@ -46,72 +44,38 @@ impl<T: IConfiguration + 'static> IntoConfiguration for &Arc<T> {
 }
 
 impl IntoConfiguration for Arc<dyn IConfigurationSection> {
+    #[inline]
     fn into_configuration(self) -> Arc<dyn IConfiguration> {
-        Arc::new(SectionAsConfiguration(self))
+        self.upcast_configuration_arc()
     }
 }
 
 impl IntoConfiguration for &Arc<dyn IConfigurationSection> {
+    #[inline]
     fn into_configuration(self) -> Arc<dyn IConfiguration> {
-        self.clone().into_configuration()
+        self.clone().upcast_configuration_arc()
     }
 }
 
 impl IntoConfiguration for Arc<dyn IConfigurationRoot> {
+    #[inline]
     fn into_configuration(self) -> Arc<dyn IConfiguration> {
-        Arc::new(RootAsConfiguration(self))
+        self.upcast_configuration_arc()
     }
 }
 
 impl IntoConfiguration for &Arc<dyn IConfigurationRoot> {
+    #[inline]
     fn into_configuration(self) -> Arc<dyn IConfiguration> {
-        self.clone().into_configuration()
+        self.clone().upcast_configuration_arc()
     }
 }
-
-// `Arc<dyn IConfigurationSection>` -> `Arc<dyn IConfiguration>` is a trait
-// upcast, which needs Rust 1.86; these forwarding wrappers keep the MSRV
-// at 1.85. They are one pointer and every call forwards inline.
-macro_rules! forwarding_wrapper {
-    ($name:ident, $inner:ty, |$this:ident| $as_section:expr) => {
-        struct $name($inner);
-
-        impl IConfiguration for $name {
-            #[inline]
-            fn get(&self, key: &str) -> Option<String> {
-                self.0.get(key)
-            }
-            #[inline]
-            fn set(&self, key: &str, value: Option<&str>) -> Result<()> {
-                self.0.set(key, value)
-            }
-            #[inline]
-            fn get_section(&self, key: &str) -> Arc<dyn IConfigurationSection> {
-                self.0.get_section(key)
-            }
-            #[inline]
-            fn get_children(&self) -> Vec<Arc<dyn IConfigurationSection>> {
-                self.0.get_children()
-            }
-            #[inline]
-            fn get_reload_token(&self) -> Arc<dyn IChangeToken> {
-                self.0.get_reload_token()
-            }
-            #[inline]
-            fn as_section(&self) -> Option<&dyn IConfigurationSection> {
-                let $this = self;
-                $as_section
-            }
-        }
-    };
-}
-
-forwarding_wrapper!(SectionAsConfiguration, Arc<dyn IConfigurationSection>, |this| Some(&*this.0));
-forwarding_wrapper!(RootAsConfiguration, Arc<dyn IConfigurationRoot>, |this| this.0.as_section());
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustnet_extensions_primitives::IChangeToken;
+    use rustnet_system::Result;
 
     struct Leaf;
 
