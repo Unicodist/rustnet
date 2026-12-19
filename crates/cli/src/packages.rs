@@ -24,6 +24,8 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("System.Linq.AsyncEnumerable", "linq-async"),
     ("System.Linq.Async", "linq-async"),
     ("System.IO", "io"),
+    ("System.Uri", "uri"),
+    ("System.Private.Uri", "uri"),
     ("System.Threading", "threading"),
     ("System.Threading.Tasks", "threading"),
     ("System.Threading.Channels", "threading"),
@@ -56,6 +58,7 @@ pub const DEFAULT_FEATURES: &[&str] = &[
     "linq",
     "linq-async",
     "io",
+    "uri",
     "dependency-injection",
     "options",
     "configuration",
@@ -518,6 +521,7 @@ mod tests {
     #[test]
     fn dotnet_names_map_to_features() {
         assert_eq!(dotnet_package_feature("System.IO"), Some("io"));
+        assert_eq!(dotnet_package_feature("system.uri"), Some("uri"));
         assert_eq!(dotnet_package_feature("microsoft.extensions.options"), Some("options"));
         assert_eq!(dotnet_package_feature("Newtonsoft.Json"), None);
     }

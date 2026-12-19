@@ -74,6 +74,8 @@ pub enum ExceptionKind {
     EndOfStreamException,
     /// `System.UnauthorizedAccessException`
     UnauthorizedAccessException,
+    /// `System.UriFormatException`
+    UriFormatException,
     /// A user-defined exception type, identified by its full name
     /// (for example `"MyApp.OrderRejectedException"`).
     Custom(String),
@@ -113,6 +115,7 @@ impl ExceptionKind {
             Self::DriveNotFoundException => "System.IO.DriveNotFoundException",
             Self::PathTooLongException => "System.IO.PathTooLongException",
             Self::EndOfStreamException => "System.IO.EndOfStreamException",
+            Self::UriFormatException => "System.UriFormatException",
             Self::UnauthorizedAccessException => "System.UnauthorizedAccessException",
             Self::Custom(name) => name,
         }
@@ -160,6 +163,7 @@ impl ExceptionKind {
             }
             Self::EndOfStreamException => "Unable to read beyond the end of the stream.",
             Self::UnauthorizedAccessException => "Attempted to perform an unauthorized operation.",
+            Self::UriFormatException => "Exception of type 'System.UriFormatException' was thrown.",
             Self::SystemException => "System error.",
             Self::Exception | Self::Custom(_) => "Exception of type 'System.Exception' was thrown.",
         }
@@ -186,6 +190,7 @@ impl ExceptionKind {
             (Self::OverflowException | Self::DivideByZeroException, Self::ArithmeticException) => true,
             (Self::TaskCanceledException, Self::OperationCanceledException) => true,
             (Self::ChannelClosedException, Self::InvalidOperationException) => true,
+            (Self::UriFormatException, Self::FormatException) => true,
             (Self::Custom(_), _) | (_, Self::Custom(_)) => false,
             (Self::Exception, _) => false,
             // These derive from System.Exception directly.
@@ -394,6 +399,11 @@ impl Exception {
     /// `new PathTooLongException(message)`
     pub fn path_too_long(message: impl Into<String>) -> Self {
         Self::of_kind(ExceptionKind::PathTooLongException, message)
+    }
+
+    /// `new UriFormatException(message)`
+    pub fn uri_format(message: impl Into<String>) -> Self {
+        Self::of_kind(ExceptionKind::UriFormatException, message)
     }
 
     /// `new EndOfStreamException()`
@@ -642,6 +652,7 @@ mod tests {
         assert!(t.is(&ExceptionKind::SystemException));
         assert!(!Exception::operation_canceled().is(&ExceptionKind::TaskCanceledException));
         assert!(Exception::channel_closed().is(&ExceptionKind::InvalidOperationException));
+        assert!(Exception::uri_format("bad").is(&ExceptionKind::FormatException));
         assert_eq!(t.to_string(), "System.Threading.Tasks.TaskCanceledException: A task was canceled.");
     }
 

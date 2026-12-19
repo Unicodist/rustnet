@@ -15,6 +15,7 @@ default = [
     "linq",
     "linq-async",
     "io",
+    "uri",
     "dependency-injection",
     "options",
     "configuration",
@@ -35,6 +36,8 @@ concurrent = ["dep:rustnet-collections-concurrent"]
 linq = ["collections", "dep:rustnet-linq"]
 ## `System.IO`
 io = ["dep:rustnet-io"]
+## `System.Uri` and `System.UriBuilder` (IRI, IDN, IPv6, file paths, relative resolution)
+uri = ["dep:rustnet-uri"]
 ## `System.Linq.AsyncEnumerable`: `IAsyncEnumerable` operators on any `Stream` and
 ## async iterators with `yield_return` (runtime-agnostic; implies `linq`)
 linq-async = ["linq", "dep:rustnet-linq-async"]
@@ -109,6 +112,7 @@ rustnet-collections-immutable = { workspace = true, optional = true }
 rustnet-collections-concurrent = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
 rustnet-io = { workspace = true, optional = true }
+rustnet-uri = { workspace = true, optional = true }
 rustnet-linq-async = { workspace = true, optional = true }
 rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
@@ -140,6 +144,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 log = { version = "0.4.21", features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 async-stream = "0.3"
+url = "2.5"
 
 [[bench]]
 name = "collections_linq"
@@ -165,6 +170,11 @@ required-features = ["concurrent"]
 name = "io"
 harness = false
 required-features = ["io"]
+
+[[bench]]
+name = "system_uri"
+harness = false
+required-features = ["uri"]
 
 [[example]]
 name = "hello_world"
