@@ -1,6 +1,6 @@
 [package]
 name = "rustnet-threading"
-description = "System.Threading and System.Threading.Tasks: Task, ValueTask, CancellationToken, SemaphoreSlim, Timer, IAsyncDisposable."
+description = "System.Threading, System.Threading.Tasks and System.Threading.Channels: Task, ValueTask, CancellationToken, SemaphoreSlim, Timer, Channel."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ rust-version.workspace = true
 rustnet-system.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 atomic-waker.workspace = true
+futures-core.workspace = true
 pin-project-lite.workspace = true
 
 [dev-dependencies]

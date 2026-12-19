@@ -36,8 +36,8 @@ linq = ["collections", "dep:rustnet-linq"]
 io = ["dep:rustnet-io"]
 ## `Microsoft.Extensions.DependencyInjection` (container + abstractions + `#[derive(Injectable)]`)
 dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
-## `System.Threading` and `System.Threading.Tasks`: `Task`, `CancellationToken`,
-## `SemaphoreSlim`, timers (pulls in Tokio).
+## `System.Threading`, `System.Threading.Tasks` and `System.Threading.Channels`:
+## `Task`, `CancellationToken`, `SemaphoreSlim`, timers, `Channel` (pulls in Tokio).
 threading = ["dep:rustnet-threading"]
 ## `Microsoft.Extensions.Primitives` (change tokens)
 primitives = ["dep:rustnet-extensions-primitives"]

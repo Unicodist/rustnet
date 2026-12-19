@@ -1040,6 +1040,7 @@ name = "rustnet-threading"
 version = "0.1.0"
 dependencies = [
  "atomic-waker",
+ "futures-core",
  "pin-project-lite",
  "rustnet-system",
  "tokio",

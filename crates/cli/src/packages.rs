@@ -24,6 +24,7 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("System.IO", "io"),
     ("System.Threading", "threading"),
     ("System.Threading.Tasks", "threading"),
+    ("System.Threading.Channels", "threading"),
     ("Microsoft.Extensions.DependencyInjection", "dependency-injection"),
     ("Microsoft.Extensions.Primitives", "primitives"),
     ("Microsoft.Extensions.Options", "options"),

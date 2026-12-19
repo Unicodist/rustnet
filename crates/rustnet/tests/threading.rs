@@ -35,3 +35,25 @@ fn prelude_covers_implicit_usings() -> Result<()> {
     assert_eq!(v.result()?, 2);
     Ok(())
 }
+
+#[test]
+fn channels_namespace() -> Result<()> {
+    use rustnet::system::threading::channels::{BoundedChannelFullMode, BoundedChannelOptions, Channel};
+    let options = BoundedChannelOptions::new(2)?.with_full_mode(BoundedChannelFullMode::DropOldest);
+    let Channel { reader, writer } = Channel::create_bounded_with_options(options);
+    for i in 0..3 {
+        writer.try_write(i).ok();
+    }
+    writer.complete()?;
+    let total = Task::run(async move {
+        let mut sum = 0;
+        while reader.wait_to_read_async().await? {
+            while let Some(i) = reader.try_read() {
+                sum += i;
+            }
+        }
+        Ok(sum)
+    });
+    assert_eq!(total.result()?, 3);
+    Ok(())
+}
