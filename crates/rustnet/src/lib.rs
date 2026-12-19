@@ -5,7 +5,7 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
-//! `concurrent`, `linq`, `linq-async`, `io`, `dependency-injection`, `options`, `configuration` with its JSON,
+//! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `logging-console`, `logging-debug` and `logging-log` add log providers, and `hosting` adds
@@ -23,6 +23,10 @@ pub mod system {
         MathF, MathFloat, MathMinMax, MathSign, MidpointRounding, Random, RandomFloat, RandomInteger, Result,
         SharedRandom, StringExtensions, TimeOnly, TimeSpan, TimeZoneInfo, TransitionTime, TypeCode, Using, Version,
         ZonedTime, string, throw, throw_if_null, using, using_async,
+    };
+    #[cfg(feature = "uri")]
+    pub use rustnet_uri::{
+        Uri, UriBuilder, UriComponents, UriCreationOptions, UriFormat, UriHostNameType, UriKind, UriPartial,
     };
 
     /// `System.Globalization`

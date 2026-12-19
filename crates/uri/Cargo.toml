@@ -1,0 +1,16 @@
+[package]
+name = "rustnet-uri"
+description = "System.Uri for rustnet: Uri, UriBuilder and friends, ported from .NET's System.Private.Uri (IRI, IDN, IPv4/IPv6 hosts, file paths, relative resolution)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+idna = "1.1"
+# The 1.1 adapter uses the unicode-rs tables, much lighter than ICU4X.
+idna_adapter = "~1.1"
+unicode-normalization = "0.1.24"
+

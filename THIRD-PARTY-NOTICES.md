@@ -9,6 +9,10 @@ Ported in `crates/system`: number formatting and parsing
 (`Number.Formatting.cs`, `Number.Parsing.cs`, `NumberBuffer`), `NumberStyles`,
 `NumberFormatInfo` validation, `Math`/`MathF`, `Convert` and `ParseNumbers`.
 
+Ported in `crates/uri`: `System.Private.Uri` (`Uri`, `UriExt`, `UriHelper`,
+`UriSyntax`, `UriBuilder`, `IPv4AddressHelper`, `IPv6AddressHelper`,
+`DomainNameHelper`, `UncNameHelper`, `IriHelper`, `PercentEncodingHelper`).
+
 ```
 The MIT License (MIT)
 

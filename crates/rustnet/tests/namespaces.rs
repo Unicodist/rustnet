@@ -119,3 +119,17 @@ fn random_lazy_and_version() -> rustnet::system::Result<()> {
     assert!(lazy.value().as_ref().is_ok_and(|v| *v > Version::new(1, 2).unwrap()));
     Ok(())
 }
+
+#[cfg(feature = "uri")]
+#[test]
+fn uri() -> rustnet::system::Result<()> {
+    use rustnet::system::{Uri, UriBuilder, UriKind};
+    let base = Uri::new("https://Example.com/docs/guide/")?;
+    let page = Uri::with_base(&base, "../api/index.html?v=2")?;
+    assert_eq!(page.absolute_uri()?, "https://example.com/docs/api/index.html?v=2");
+    assert!(base.is_base_of(&Uri::with_kind("intro.html", UriKind::Relative)?));
+    let mut builder = UriBuilder::with_uri(&page)?;
+    builder.set_fragment("top");
+    assert_eq!(builder.uri()?.to_string(), "https://example.com/docs/api/index.html?v=2#top");
+    Ok(())
+}
