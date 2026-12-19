@@ -5,8 +5,10 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
-//! `concurrent`, `linq`, `io`, `dependency-injection` and `options` are on by default; `threading` adds
-//! `Task`, `CancellationToken` and friends), so an app compiles only what it uses. See
+//! `concurrent`, `linq`, `io`, `dependency-injection`, `options`, `configuration` with its JSON,
+//! environment-variable and command-line providers, and `options-configuration` are on by
+//! default; `threading` adds `Task`, `CancellationToken` and friends), so an app compiles only
+//! what it uses. See
 //! `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -130,6 +132,32 @@ pub mod microsoft {
         #[cfg(feature = "options")]
         pub mod options {
             pub use rustnet_extensions_options::*;
+            /// `Microsoft.Extensions.Options.ConfigurationExtensions`
+            /// (feature `options-configuration`).
+            #[cfg(feature = "options-configuration")]
+            pub use rustnet_extensions_options_configuration_extensions::{
+                ConfigurationChangeTokenSource, NamedConfigureFromConfigurationOptions,
+                OptionsBuilderConfigurationExtensions, OptionsConfigurationServiceCollectionExtensions,
+            };
+        }
+
+        /// `Microsoft.Extensions.Configuration`: `ConfigurationBuilder`,
+        /// `ConfigurationManager`, `IConfiguration`, the binder, and the
+        /// enabled providers (`add_json_file`, `add_environment_variables`,
+        /// `add_command_line`, `add_in_memory_collection`). Like .NET, every
+        /// provider package adds to this one namespace.
+        #[cfg(feature = "configuration")]
+        pub mod configuration {
+            pub use rustnet_extensions_configuration::*;
+            pub use rustnet_extensions_configuration_binder::{BinderOptions, ConfigurationBinder};
+            #[cfg(feature = "configuration-command-line")]
+            pub use rustnet_extensions_configuration_command_line::*;
+            #[cfg(feature = "configuration-environment-variables")]
+            pub use rustnet_extensions_configuration_environment_variables::*;
+            #[cfg(feature = "configuration-json")]
+            pub use rustnet_extensions_configuration_file_extensions::*;
+            #[cfg(feature = "configuration-json")]
+            pub use rustnet_extensions_configuration_json::*;
         }
     }
 }
@@ -143,6 +171,18 @@ pub mod microsoft {
 /// with `std::fs::File` and `std::path::Path`; an explicit `use` of the std
 /// type takes precedence over the prelude's glob import.
 pub mod prelude {
+    #[cfg(feature = "configuration-command-line")]
+    pub use crate::microsoft::extensions::configuration::CommandLineConfigurationExtensions;
+    #[cfg(feature = "configuration-environment-variables")]
+    pub use crate::microsoft::extensions::configuration::EnvironmentVariablesExtensions;
+    #[cfg(feature = "configuration")]
+    pub use crate::microsoft::extensions::configuration::{
+        ChainedBuilderExtensions, ConfigurationBinder, ConfigurationBuilder, ConfigurationExtensions,
+        ConfigurationManager, ConfigurationRootExtensions, IConfiguration, IConfigurationBuilder, IConfigurationRoot,
+        IConfigurationSection, MemoryConfigurationBuilderExtensions,
+    };
+    #[cfg(feature = "configuration-json")]
+    pub use crate::microsoft::extensions::configuration::{FileConfigurationExtensions, JsonConfigurationExtensions};
     #[cfg(feature = "dependency-injection")]
     pub use crate::microsoft::extensions::dependency_injection::{
         IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
@@ -152,6 +192,10 @@ pub mod prelude {
     #[cfg(feature = "options")]
     pub use crate::microsoft::extensions::options::{
         IOptions, IOptionsMonitor, IOptionsSnapshot, OptionsServiceCollectionExtensions,
+    };
+    #[cfg(feature = "options-configuration")]
+    pub use crate::microsoft::extensions::options::{
+        OptionsBuilderConfigurationExtensions, OptionsConfigurationServiceCollectionExtensions,
     };
     #[cfg(feature = "collections")]
     pub use crate::system::collections::generic::*;

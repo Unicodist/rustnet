@@ -44,6 +44,13 @@ fn main() -> rustnet::system::Result<()> {
 | [`rustnet-threading`](crates/threading) | `System.Threading`, `System.Threading.Tasks` | `Task`, `ValueTask`, `TaskCompletionSource`, `CancellationToken`, `SemaphoreSlim`, `Timer`, `PeriodicTimer` (feature `threading`) |
 | [`rustnet-extensions-primitives`](crates/extensions/primitives) | `Microsoft.Extensions.Primitives` | `IChangeToken`, `ChangeToken::on_change`, `CompositeChangeToken` |
 | [`rustnet-extensions-options`](crates/extensions/options) | `Microsoft.Extensions.Options` | `IOptions`, `IOptionsSnapshot`, `IOptionsMonitor`, `services.configure::<T>()`, `OptionsBuilder`, validation |
+| [`rustnet-extensions-configuration-abstractions`](crates/extensions/configuration-abstractions) | `Microsoft.Extensions.Configuration.Abstractions` | `IConfiguration`, `IConfigurationSection`, `IConfigurationRoot`, `IConfigurationProvider`, `IConfigurationSource`, `ConfigurationPath` |
+| [`rustnet-extensions-configuration`](crates/extensions/configuration) | `Microsoft.Extensions.Configuration` | `ConfigurationBuilder`, `ConfigurationManager`, `ConfigurationRoot`, in-memory and chained providers, `get_debug_view` |
+| [`rustnet-extensions-configuration-binder`](crates/extensions/configuration-binder) | `Microsoft.Extensions.Configuration.Binder` | `get_as::<T>()`, `bind`, `get_value::<T>()` via serde |
+| [`rustnet-extensions-configuration-json`](crates/extensions/configuration-json) | `Microsoft.Extensions.Configuration.Json` (+ `.FileExtensions`) | `add_json_file` (optional, reload on change), `add_json_stream`, `set_base_path` |
+| [`rustnet-extensions-configuration-environment-variables`](crates/extensions/configuration-environment-variables) | `Microsoft.Extensions.Configuration.EnvironmentVariables` | `add_environment_variables(_with_prefix)`, `__` separator, connection-string prefixes |
+| [`rustnet-extensions-configuration-command-line`](crates/extensions/configuration-command-line) | `Microsoft.Extensions.Configuration.CommandLine` | `add_command_line`, switch mappings |
+| [`rustnet-extensions-options-configuration-extensions`](crates/extensions/options-configuration-extensions) | `Microsoft.Extensions.Options.ConfigurationExtensions` | `bind`, `bind_configuration`, `configure_from`, reload through `IOptionsMonitor` |
 | [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter` |
 
 ## Coming from C#
