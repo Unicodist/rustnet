@@ -1,0 +1,293 @@
+//! `rustnet`: the command-line tool for rustnet apps, shaped like the
+//! `dotnet` CLI. It wraps cargo, and installs a private Rust toolchain on
+//! first use when the machine has none.
+
+mod commands;
+mod error;
+mod metadata;
+mod new;
+mod options;
+mod packages;
+mod toolchain;
+
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+use crate::commands::{BuildArgs, FormatArgs, PackArgs, PublishArgs, RunArgs, TestArgs};
+use crate::error::{CliError, CliResult};
+use crate::new::NewArgs;
+use crate::packages::{
+    AddPackageArgs, ListPackageArgs, ListReferenceArgs, PackageArgs, PackageCommand, ReferenceArgs, ReferenceCommand,
+};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "rustnet",
+    version = VERSION,
+    about = "Create, build, run, test and publish rustnet apps.",
+    after_help = "Run 'rustnet <COMMAND> --help' for more information on a command.",
+    arg_required_else_help = true,
+    disable_help_subcommand = true
+)]
+struct Cli {
+    /// Display rustnet and Rust toolchain information.
+    #[arg(long, exclusive = true)]
+    info: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Create a new project from a template (console, classlib, gitignore).
+    New(NewArgs),
+    /// Build a project.
+    Build(BuildArgs),
+    /// Build and run a project.
+    Run(RunArgs),
+    /// Build a project and run its tests.
+    Test(TestArgs),
+    /// Build a project in Release and copy its executables to a publish folder.
+    Publish(PublishArgs),
+    /// Package a library as a .crate file for crates.io.
+    Pack(PackArgs),
+    /// Delete a project's build output.
+    Clean(BuildArgs),
+    /// Download a project's packages.
+    Restore(BuildArgs),
+    /// Format a project's code.
+    Format(FormatArgs),
+    /// Add a package or project reference to a project.
+    #[command(subcommand)]
+    Add(AddCommand),
+    /// Remove a package or project reference from a project.
+    #[command(subcommand)]
+    Remove(RemoveCommand),
+    /// List a project's package or project references.
+    #[command(subcommand)]
+    List(ListCommand),
+    /// Add, remove or list package references (same as add/remove/list package).
+    #[command(subcommand)]
+    Package(PackageCommand),
+    /// Add, remove or list project references (same as add/remove/list reference).
+    #[command(subcommand)]
+    Reference(ReferenceCommand),
+    /// Manage the Rust toolchain rustnet uses.
+    #[command(subcommand)]
+    Sdk(SdkCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum AddCommand {
+    /// Add a package: a crates.io crate, or a .NET package rustnet implements (System.IO, ...).
+    Package(AddPackageArgs),
+    /// Add a project-to-project reference.
+    Reference(ReferenceArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum RemoveCommand {
+    /// Remove a package reference.
+    Package(PackageArgs),
+    /// Remove a project-to-project reference.
+    Reference(ReferenceArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum ListCommand {
+    /// List package references with their requested and resolved versions.
+    Package(ListPackageArgs),
+    /// List project-to-project references.
+    Reference(ListReferenceArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum SdkCommand {
+    /// Show which Rust toolchain rustnet uses.
+    Check,
+    /// Install rustnet's private Rust toolchain (only needed when Rust isn't installed).
+    Install,
+    /// Update rustnet's private Rust toolchain to the latest stable Rust.
+    Update,
+    /// Delete rustnet's private Rust toolchain and its download cache.
+    Uninstall,
+}
+
+fn main() -> ExitCode {
+    restore_sigpipe();
+    let cli = Cli::parse();
+    let result = if cli.info {
+        info()
+    } else {
+        match cli.command {
+            Some(command) => dispatch(command),
+            None => Ok(0),
+        }
+    };
+    match result {
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::from(u8::try_from(err.code()).unwrap_or(1))
+        }
+    }
+}
+
+/// Rust ignores SIGPIPE, so printing into a closed pipe (`rustnet new list |
+/// head -1`) would panic. Restore the default so the CLI just stops, like
+/// other command-line tools.
+fn restore_sigpipe() {
+    #[cfg(unix)]
+    // SAFETY: called first thing in `main`, before any other thread exists;
+    // setting a signal's disposition to SIG_DFL has no other preconditions.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+fn dispatch(command: Command) -> CliResult {
+    match command {
+        Command::New(args) => new::run(&args),
+        Command::Build(args) => commands::build(&args),
+        Command::Run(args) => commands::run(&args),
+        Command::Test(args) => commands::test(&args),
+        Command::Publish(args) => commands::publish(&args),
+        Command::Pack(args) => commands::pack(&args),
+        Command::Clean(args) => commands::clean(&args),
+        Command::Restore(args) => commands::restore(&args),
+        Command::Format(args) => commands::format(&args),
+        Command::Add(AddCommand::Package(args)) => packages::add_package(&args),
+        Command::Add(AddCommand::Reference(args)) => packages::add_reference(&args),
+        Command::Remove(RemoveCommand::Package(args)) => packages::remove_package(&args),
+        Command::Remove(RemoveCommand::Reference(args)) => packages::remove_reference(&args),
+        Command::List(ListCommand::Package(args)) => packages::list_packages(&args),
+        Command::List(ListCommand::Reference(args)) => packages::list_references(&args),
+        Command::Package(command) => packages::run_package(&command),
+        Command::Reference(command) => packages::run_reference(&command),
+        Command::Sdk(command) => sdk(command),
+    }
+}
+
+fn info() -> CliResult {
+    println!("rustnet CLI:");
+    println!(" Version:   {VERSION}");
+    println!(" Framework: {}", new::rustnet_dependency(None, std::path::Path::new("."))?);
+    println!();
+    sdk(SdkCommand::Check)
+}
+
+fn sdk(command: SdkCommand) -> CliResult {
+    match command {
+        SdkCommand::Check => {
+            println!("Rust toolchain:");
+            let Some(toolchain) = toolchain::locate() else {
+                println!(" Not installed. rustnet installs a private copy the first time it needs one,");
+                println!(" or now with `rustnet sdk install`.");
+                return Ok(0);
+            };
+            match toolchain.private_root() {
+                Some(root) => println!(" Source:  private to rustnet ({})", root.display()),
+                None => println!(" Source:  your own installation"),
+            }
+            println!(" cargo:   {}", toolchain.cargo_path().display());
+            for tool in ["rustc", "cargo"] {
+                let output = if tool == "cargo" {
+                    toolchain.cargo("--version").output()
+                } else {
+                    toolchain.tool(tool).arg("-vV").output()
+                };
+                match output {
+                    Ok(out) if out.status.success() => {
+                        for line in String::from_utf8_lossy(&out.stdout).lines() {
+                            if let Some(host) = line.strip_prefix("host: ") {
+                                println!(" Host:    {host}");
+                            } else if line.starts_with(tool) {
+                                println!(" {:8} {line}", format!("{tool}:"));
+                            }
+                        }
+                    }
+                    Ok(out) => println!(" {tool}: failed ({})", toolchain::describe(out.status)),
+                    Err(e) => println!(" {tool}: could not run ({e})"),
+                }
+            }
+            Ok(0)
+        }
+        SdkCommand::Install => {
+            if let Some(toolchain) = toolchain::locate() {
+                println!("Rust is already available: {}", toolchain.cargo_path().display());
+                return Ok(0);
+            }
+            toolchain::install().map(|_| 0)
+        }
+        SdkCommand::Update => {
+            let Some(toolchain) = toolchain::locate_private() else {
+                return Err(CliError::new(
+                    "rustnet has no private toolchain to update. If you installed Rust yourself, run `rustup update`.",
+                ));
+            };
+            let status = toolchain
+                .tool("rustup")
+                .args(["update", "stable", "--no-self-update"])
+                .status()
+                .map_err(|e| CliError::io("run rustup", &e))?;
+            Ok(toolchain::exit_code(status))
+        }
+        SdkCommand::Uninstall => {
+            let removed = toolchain::uninstall_private()?;
+            if removed.is_empty() {
+                println!("rustnet has no private toolchain installed. A Rust you installed yourself is left alone.");
+            }
+            for dir in removed {
+                println!("Removed {}", dir.display());
+            }
+            Ok(0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn dotnet_style_invocations_parse() {
+        for argv in [
+            &["rustnet", "new", "console", "-n", "MyApp", "-o", "out"][..],
+            &["rustnet", "build", "-c", "Release", "-r", "linux-x64"],
+            &["rustnet", "run", "--project", "app", "--", "--port", "80"],
+            &["rustnet", "test", "--filter", "parse", "-v", "q"],
+            &["rustnet", "publish", "-c", "Release", "-o", "dist"],
+            &["rustnet", "add", "package", "serde", "-v", "1.0", "--features", "derive"],
+            &["rustnet", "package", "add", "System.IO"],
+            &["rustnet", "remove", "package", "Microsoft.Extensions.Options"],
+            &["rustnet", "list", "package"],
+            &["rustnet", "add", "reference", "../Lib"],
+            &["rustnet", "format", "--verify-no-changes"],
+            &["rustnet", "pack", "-o", "nupkgs"],
+            &["rustnet", "sdk", "check"],
+            &["rustnet", "--info"],
+        ] {
+            if let Err(e) = Cli::try_parse_from(argv) {
+                panic!("{argv:?} failed to parse: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn run_forwards_app_args() {
+        let cli = Cli::try_parse_from(["rustnet", "run", "-c", "Release", "--", "a", "--b"]).unwrap();
+        let Some(Command::Run(args)) = cli.command else { panic!("not run") };
+        assert_eq!(args.app_args, ["a", "--b"]);
+        assert_eq!(args.options.configuration, Some(options::Configuration::Release));
+    }
+}

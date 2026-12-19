@@ -29,19 +29,45 @@ fn main() -> rustnet::system::Result<()> {
 }
 ```
 
+## Command-line tool
+
+`rustnet` works like the `dotnet` CLI, and installs from npm without a Rust
+install (it sets up a private toolchain on first use if the machine has none):
+
+```sh
+npm install -g @rustnet/cli
+rustnet new console -n HelloApp
+cd HelloApp
+rustnet run
+```
+
+See [npm/README.md](npm/README.md) for every command, and
+`.github/workflows/release-cli.yml` for building and publishing the packages.
+
 ## Crates
 
 | Crate | .NET namespace | Contents |
 |-------|----------------|----------|
 | [`rustnet`](crates/rustnet) | all | Umbrella crate laid out by namespace, plus `prelude` |
-| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `DateTime`, `TimeSpan`, `StringBuilder`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
-| [`rustnet-collections`](crates/collections) | `System.Collections.Generic` | `List`, `Dictionary`, `SortedDictionary`, `HashSet`, `SortedSet`, `Queue`, `Stack` |
+| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `DateTime`, `DateTimeOffset`, `TimeZoneInfo`, `TimeSpan`, `StringBuilder`, `Encoding`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
+| [`rustnet-collections`](crates/collections) | `System.Collections.Generic`, `System.Collections.ObjectModel` | `List`, `Dictionary`, `SortedDictionary`, `SortedList`, `HashSet`, `SortedSet`, `Queue`, `Stack`, `LinkedList`, `PriorityQueue`, `ReadOnlyCollection`, `ObservableCollection` |
+| [`rustnet-collections-immutable`](crates/collections-immutable) | `System.Collections.Immutable` | `ImmutableList`, `ImmutableArray`, `ImmutableDictionary`, `ImmutableSortedDictionary`, `ImmutableHashSet`, `ImmutableSortedSet`, `ImmutableStack`, `ImmutableQueue` (feature `immutable`) |
+| [`rustnet-collections-concurrent`](crates/collections-concurrent) | `System.Collections.Concurrent` | `ConcurrentDictionary`, `ConcurrentQueue`, `ConcurrentStack`, `ConcurrentBag`, `BlockingCollection` (feature `concurrent`) |
 | [`rustnet-linq`](crates/linq) | `System.Linq` | `IEnumerable` operators, `Enumerable`, `Lookup`, `Grouping` |
 | [`rustnet-extensions-dependency-injection-abstractions`](crates/extensions/dependency-injection-abstractions) | `Microsoft.Extensions.DependencyInjection.Abstractions` | `ServiceCollection`, `ServiceDescriptor`, `IServiceProvider`, `Injectable`, `#[derive(Injectable)]` |
 | [`rustnet-extensions-dependency-injection`](crates/extensions/dependency-injection) | `Microsoft.Extensions.DependencyInjection` | `ServiceProvider`, scopes, validation |
 | [`rustnet-threading`](crates/threading) | `System.Threading`, `System.Threading.Tasks` | `Task`, `ValueTask`, `TaskCompletionSource`, `CancellationToken`, `SemaphoreSlim`, `Timer`, `PeriodicTimer` (feature `threading`) |
 | [`rustnet-extensions-primitives`](crates/extensions/primitives) | `Microsoft.Extensions.Primitives` | `IChangeToken`, `ChangeToken::on_change`, `CompositeChangeToken` |
 | [`rustnet-extensions-options`](crates/extensions/options) | `Microsoft.Extensions.Options` | `IOptions`, `IOptionsSnapshot`, `IOptionsMonitor`, `services.configure::<T>()`, `OptionsBuilder`, validation |
+| [`rustnet-extensions-configuration-abstractions`](crates/extensions/configuration-abstractions) | `Microsoft.Extensions.Configuration.Abstractions` | `IConfiguration`, `IConfigurationSection`, `IConfigurationRoot`, `IConfigurationProvider`, `IConfigurationSource`, `ConfigurationPath` |
+| [`rustnet-extensions-configuration`](crates/extensions/configuration) | `Microsoft.Extensions.Configuration` | `ConfigurationBuilder`, `ConfigurationManager`, `ConfigurationRoot`, in-memory and chained providers, `get_debug_view` |
+| [`rustnet-extensions-configuration-binder`](crates/extensions/configuration-binder) | `Microsoft.Extensions.Configuration.Binder` | `get_as::<T>()`, `bind`, `get_value::<T>()` via serde |
+| [`rustnet-extensions-configuration-json`](crates/extensions/configuration-json) | `Microsoft.Extensions.Configuration.Json` (+ `.FileExtensions`) | `add_json_file` (optional, reload on change), `add_json_stream`, `set_base_path` |
+| [`rustnet-extensions-configuration-environment-variables`](crates/extensions/configuration-environment-variables) | `Microsoft.Extensions.Configuration.EnvironmentVariables` | `add_environment_variables(_with_prefix)`, `__` separator, connection-string prefixes |
+| [`rustnet-extensions-configuration-command-line`](crates/extensions/configuration-command-line) | `Microsoft.Extensions.Configuration.CommandLine` | `add_command_line`, switch mappings |
+| [`rustnet-extensions-options-configuration-extensions`](crates/extensions/options-configuration-extensions) | `Microsoft.Extensions.Options.ConfigurationExtensions` | `bind`, `bind_configuration`, `configure_from`, reload through `IOptionsMonitor` |
+| [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package` |
+| [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter` |
 | [`rustnet-extensions-logging-abstractions`](crates/extensions/logging-abstractions) | `Microsoft.Extensions.Logging.Abstractions` | `ILogger`, `Logger<T>`, `LogLevel`, `EventId`, scopes, `log_information!` and friends, `#[logger_message]` |
 | [`rustnet-extensions-logging`](crates/extensions/logging) | `Microsoft.Extensions.Logging` | `LoggerFactory`, filter rules, `services.add_logging(...)` (feature `logging`) |
 | [`rustnet-extensions-logging-console`](crates/extensions/logging-console) | `Microsoft.Extensions.Logging.Console` | `add_console()`, simple, systemd and JSON formatters (feature `logging-console`) |
@@ -68,6 +94,11 @@ fn main() -> rustnet::system::Result<()> {
 | `int.Parse(s, NumberStyles.AllowThousands)` | `i32::parse_styles(s, NumberStyles::ALLOW_THOUSANDS)?` |
 | `Math.Round(x, 2, MidpointRounding.AwayFromZero)` | `Math::round_digits_mode(x, 2, MidpointRounding::AwayFromZero)` |
 | `Convert.ToBase64String(bytes)` | `Convert::to_base64_string(&bytes)` |
+| `TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById("Europe/Paris"))` | `TimeZoneInfo::convert_time(now, &TimeZoneInfo::find_system_time_zone_by_id("Europe/Paris")?)` |
+| `DateTimeOffset.Now.ToString("o")` | `DateTimeOffset::now().to_string_format("o")?` |
+| `File.ReadAllText(path)` | `File::read_all_text(path)?` |
+| `foreach (var line in File.ReadLines(p))` | `for line in File::read_lines(p)? { let line = line?; … }` |
+| `using var w = new StreamWriter(path); w.WriteLine(x);` | `let mut w = StreamWriter::from_path(path)?; w.write_line(x)?;` |
 | `services.AddScoped<IOrders, Orders>()` | `services.add_scoped::<dyn IOrders, Orders>()` |
 | `class Orders(IDb db) : IOrders` | `#[derive(Injectable)] #[injectable(implements(dyn IOrders))] struct Orders { db: Arc<dyn IDb> }` |
 | `sp.GetRequiredService<IOrders>()` | `sp.get_required_service::<dyn IOrders>()?` |

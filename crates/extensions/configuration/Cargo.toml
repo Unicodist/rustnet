@@ -1,0 +1,21 @@
+[package]
+name = "rustnet-extensions-configuration"
+description = "Microsoft.Extensions.Configuration for Rust: ConfigurationBuilder, ConfigurationRoot, ConfigurationManager, in-memory and chained providers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hashbrown.workspace = true
+rustnet-system.workspace = true
+rustnet-extensions-primitives.workspace = true
+rustnet-extensions-configuration-abstractions.workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "configuration"
+harness = false

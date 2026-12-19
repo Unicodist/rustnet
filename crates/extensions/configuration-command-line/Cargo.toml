@@ -1,0 +1,13 @@
+[package]
+name = "rustnet-extensions-configuration-command-line"
+description = "Microsoft.Extensions.Configuration.CommandLine for Rust: --key=value, /key value and switch mappings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-primitives.workspace = true
+rustnet-extensions-configuration.workspace = true

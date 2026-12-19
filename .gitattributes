@@ -1,0 +1,2 @@
+crates/cli/templates/** text eol=lf
+npm/** text eol=lf

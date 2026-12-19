@@ -1,0 +1,148 @@
+# Builds the rustnet CLI for every platform in npm/platforms.json and
+# assembles the npm packages (@rustnet/cli plus one package per platform).
+#
+# - Push a tag `cli-v<version>` (matching the crate version) to build, attach
+#   the npm tarballs and executables to a GitHub release, and stop there.
+#   Publish them yourself with `npm publish <tarball> --access public`,
+#   platform packages first.
+# - Or run this workflow by hand with "publish" checked to also publish to
+#   npm. That needs an NPM_TOKEN repository secret that can publish to the
+#   @rustnet scope.
+name: Release CLI
+
+on:
+  push:
+    tags: ["cli-v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the packages to npm (needs the NPM_TOKEN secret)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      platforms: ${{ steps.plan.outputs.platforms }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: |
+          echo "platforms=$(jq -c . npm/platforms.json)" >> "$GITHUB_OUTPUT"
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          if [[ "$GITHUB_REF_TYPE" == tag && "${GITHUB_REF_NAME#cli-v}" != "$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the crate version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    name: build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    env:
+      # Pin projects made by `rustnet new` to the rustnet commit of this release.
+      RUSTNET_TEMPLATE_REV: ${{ github.sha }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build
+        run: |
+          # Windows: link the C runtime statically so the exe runs on machines
+          # without the Visual C++ redistributable. Linux targets are musl, so
+          # the executables are static there too.
+          if [[ "${{ matrix.os }}" == win32 ]]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
+          cargo build -p rustnet-cli --release --locked --target ${{ matrix.target }}
+      - name: Stage
+        run: |
+          exe=rustnet${{ matrix.os == 'win32' && '.exe' || '' }}
+          mkdir -p "dist/${{ matrix.platform }}"
+          cp "target/${{ matrix.target }}/release/$exe" "dist/${{ matrix.platform }}/"
+          # Runs on every platform except darwin-x64, which is cross-compiled on Apple silicon.
+          if [[ "${{ matrix.platform }}" != darwin-x64 ]]; then "dist/${{ matrix.platform }}/$exe" --version; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/${{ matrix.platform }}
+          if-no-files-found: error
+
+  package:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Assemble the npm packages
+        run: |
+          node npm/scripts/build-packages.mjs --version "${{ needs.plan.outputs.version }}" --artifacts artifacts --out dist/npm
+          mkdir -p dist/tarballs
+          cd dist/tarballs
+          for dir in ../npm/*/; do npm pack "$dir"; done
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: dist/tarballs
+          if-no-files-found: error
+      - name: Attach to a GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for dir in artifacts/*/; do
+            platform=$(basename "$dir")
+            tar -czf "dist/rustnet-${{ needs.plan.outputs.version }}-$platform.tar.gz" -C "$dir" .
+          done
+          gh release create "$GITHUB_REF_NAME" --title "rustnet CLI ${{ needs.plan.outputs.version }}" \
+            --notes "Install with \`npm install -g @rustnet/cli@${{ needs.plan.outputs.version }}\`." \
+            dist/tarballs/*.tgz dist/rustnet-*.tar.gz
+
+  publish:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: tarballs
+      - name: Publish the platform packages, then the main package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          main=$(ls tarballs/rustnet-cli-[0-9]*.tgz)
+          for tarball in tarballs/*.tgz; do
+            if [[ "$tarball" != "$main" ]]; then npm publish "$tarball" --access public --provenance; fi
+          done
+          npm publish "$main" --access public --provenance

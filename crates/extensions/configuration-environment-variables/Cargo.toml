@@ -1,0 +1,13 @@
+[package]
+name = "rustnet-extensions-configuration-environment-variables"
+description = "Microsoft.Extensions.Configuration.EnvironmentVariables for Rust: configuration from environment variables (__ as separator, prefixes, connection strings)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-primitives.workspace = true
+rustnet-extensions-configuration.workspace = true

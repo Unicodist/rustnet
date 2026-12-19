@@ -1,0 +1,19 @@
+[package]
+name = "rustnet-io"
+description = "System.IO for rustnet: File, Directory, Path, FileInfo/DirectoryInfo, FileStream, MemoryStream, StreamReader/Writer and BinaryReader/Writer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+getrandom.workspace = true
+memchr = "2.7"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.155"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
