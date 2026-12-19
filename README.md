@@ -75,6 +75,8 @@ See [npm/README.md](npm/README.md) for every command, and
 | [`rustnet-extensions-logging-debug`](crates/extensions/logging-debug) | `Microsoft.Extensions.Logging.Debug` | `add_debug()` (feature `logging-debug`) |
 | [`rustnet-extensions-logging-log`](crates/extensions/logging-log) | — | Bridges to and from the `log` crate (feature `logging-log`) |
 | [`rustnet-extensions-logging-configuration`](crates/extensions/logging-configuration) | `Microsoft.Extensions.Logging.Configuration` | `add_configuration(config.get_section("Logging"))`: levels and provider options from configuration, with reload (feature `logging-configuration`) |
+| [`rustnet-extensions-hosting-abstractions`](crates/extensions/hosting-abstractions) | `Microsoft.Extensions.Hosting.Abstractions` | `IHost`, `IHostedService`, `BackgroundService`, `IHostApplicationLifetime`, `IHostEnvironment` |
+| [`rustnet-extensions-hosting`](crates/extensions/hosting) | `Microsoft.Extensions.Hosting` | `Host.CreateApplicationBuilder`, `HostBuilder`, `HostOptions`, graceful shutdown on Ctrl+C/SIGTERM (feature `hosting`) |
 
 ## Coming from C#
 

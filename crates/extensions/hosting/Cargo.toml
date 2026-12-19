@@ -1,0 +1,33 @@
+[package]
+name = "rustnet-extensions-hosting"
+description = "Microsoft.Extensions.Hosting for Rust: the generic host, HostApplicationBuilder, graceful shutdown and the console lifetime."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-threading.workspace = true
+rustnet-extensions-dependency-injection.workspace = true
+rustnet-extensions-hosting-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
+rustnet-extensions-configuration.workspace = true
+rustnet-extensions-configuration-file-extensions.workspace = true
+rustnet-extensions-configuration-json.workspace = true
+rustnet-extensions-configuration-environment-variables.workspace = true
+rustnet-extensions-configuration-command-line.workspace = true
+rustnet-extensions-logging.workspace = true
+rustnet-extensions-logging-configuration.workspace = true
+rustnet-extensions-logging-console = { workspace = true, features = ["configuration"] }
+rustnet-extensions-logging-debug.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros"] }
+
+[[bench]]
+name = "host"
+harness = false

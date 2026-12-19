@@ -21,6 +21,8 @@ pub struct Template {
     pub name: &'static str,
     pub short_name: &'static str,
     pub tags: &'static str,
+    /// The `rustnet` features the template's project turns on.
+    pub features: &'static [&'static str],
     pub files: &'static [(&'static str, &'static str)],
 }
 
@@ -30,6 +32,7 @@ pub const TEMPLATES: &[Template] = &[
         name: "Console App",
         short_name: "console",
         tags: "Common/Console",
+        features: &[],
         files: &[
             ("Cargo.toml", include_str!("../templates/console/Cargo.toml")),
             ("src/main.rs", include_str!("../templates/console/src/main.rs")),
@@ -40,6 +43,7 @@ pub const TEMPLATES: &[Template] = &[
         name: "Class Library",
         short_name: "classlib",
         tags: "Common/Library",
+        features: &[],
         files: &[
             ("Cargo.toml", include_str!("../templates/classlib/Cargo.toml")),
             ("src/lib.rs", include_str!("../templates/classlib/src/lib.rs")),
@@ -47,9 +51,24 @@ pub const TEMPLATES: &[Template] = &[
         ],
     },
     Template {
+        name: "Worker Service",
+        short_name: "worker",
+        tags: "Common/Worker/Service",
+        features: &["hosting"],
+        files: &[
+            ("Cargo.toml", include_str!("../templates/worker/Cargo.toml")),
+            ("src/main.rs", include_str!("../templates/worker/src/main.rs")),
+            ("src/worker.rs", include_str!("../templates/worker/src/worker.rs")),
+            ("appsettings.json", include_str!("../templates/worker/appsettings.json")),
+            ("appsettings.Development.json", include_str!("../templates/worker/appsettings.Development.json")),
+            (".gitignore", include_str!("../templates/worker/gitignore")),
+        ],
+    },
+    Template {
         name: "gitignore file",
         short_name: "gitignore",
         tags: "Config",
+        features: &[],
         files: &[(".gitignore", include_str!("../templates/console/gitignore"))],
     },
 ];
@@ -58,7 +77,7 @@ pub const TEMPLATES: &[Template] = &[
 #[derive(Debug, Args)]
 #[command(after_help = "Run `rustnet new list` to see the templates.")]
 pub struct NewArgs {
-    /// The template to create: console, classlib or gitignore; `list` shows them all.
+    /// The template to create: console, classlib, worker or gitignore; `list` shows them all.
     #[arg(value_name = "TEMPLATE")]
     pub template: Option<String>,
 
@@ -108,7 +127,8 @@ pub fn run(args: &NewArgs) -> CliResult {
                 .map(|n| n.to_string_lossy().into_owned())
                 .ok_or_else(|| CliError::new("could not work out a project name; pass --name"))?,
         };
-        (package_name(&display_name)?, rustnet_dependency(args.rustnet_path.as_deref(), &cwd)?)
+        let dependency = rustnet_dependency(args.rustnet_path.as_deref(), &cwd)?;
+        (package_name(&display_name)?, with_features(&dependency, template.features))
     } else {
         (String::new(), String::new())
     };
@@ -207,6 +227,17 @@ fn rustnet_dependency_with(local: Option<&Path>, cwd: &Path, rev: Option<&str>) 
         Some(rev) => format!("rustnet = {{ git = {}, rev = {} }}", toml_string(RUSTNET_GIT), toml_string(rev)),
         None => format!("rustnet = {{ git = {} }}", toml_string(RUSTNET_GIT)),
     })
+}
+
+/// Adds `features = [...]` to a `rustnet = { ... }` dependency line.
+fn with_features(dependency: &str, features: &[&str]) -> String {
+    match dependency.strip_suffix(" }") {
+        Some(table) if !features.is_empty() => {
+            let features: Vec<String> = features.iter().map(|f| toml_string(f)).collect();
+            format!("{table}, features = [{}] }}", features.join(", "))
+        }
+        _ => dependency.to_owned(),
+    }
 }
 
 /// A TOML basic string literal.
@@ -370,6 +401,24 @@ mod tests {
         let line = rustnet_dependency_with(Some(&root), &cwd, None).unwrap();
         assert!(line.starts_with("rustnet = { path = \"") && line.ends_with("crates/rustnet\" }"), "{line}");
         assert!(rustnet_dependency_with(Some(Path::new("/definitely/not/here")), &cwd, None).is_err());
+    }
+
+    #[test]
+    fn template_features_extend_the_dependency_line() {
+        assert_eq!(
+            with_features(r#"rustnet = { git = "x" }"#, &["hosting"]),
+            r#"rustnet = { git = "x", features = ["hosting"] }"#
+        );
+        assert_eq!(with_features(r#"rustnet = { git = "x" }"#, &[]), r#"rustnet = { git = "x" }"#);
+        for t in TEMPLATES {
+            for feature in t.features {
+                assert!(
+                    crate::packages::DOTNET_PACKAGES.iter().any(|(_, f)| f == feature),
+                    "{} turns on unknown feature {feature}",
+                    t.short_name
+                );
+            }
+        }
     }
 
     #[test]

@@ -8,7 +8,8 @@
 //! `concurrent`, `linq`, `linq-async`, `io`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
-//! friends, and `logging-console`, `logging-debug` and `logging-log` add log providers), so an
+//! friends, `logging-console`, `logging-debug` and `logging-log` add log providers, and `hosting` adds
+//! the generic host), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -224,6 +225,25 @@ pub mod microsoft {
                 pub use rustnet_extensions_logging_log::*;
             }
         }
+
+        /// `Microsoft.Extensions.Hosting`: the generic host
+        /// (`Host::create_application_builder`), plus
+        /// [`abstractions`](hosting::abstractions) (`IHostedService`,
+        /// `BackgroundService`, ...) for library authors.
+        #[cfg(feature = "hosting")]
+        pub mod hosting {
+            pub use rustnet_extensions_hosting::{
+                ApplicationLifetime, BackgroundServiceExceptionBehavior, ConsoleLifetime, ConsoleLifetimeOptions, Host,
+                HostApplicationBuilder, HostApplicationBuilderSettings, HostBuilder, HostBuilderContext, HostDefaults,
+                HostOptions, HostingEnvironment,
+            };
+            pub use rustnet_extensions_hosting_abstractions::*;
+
+            /// `Microsoft.Extensions.Hosting.Abstractions`
+            pub mod abstractions {
+                pub use rustnet_extensions_hosting_abstractions::*;
+            }
+        }
     }
 }
 
@@ -253,6 +273,12 @@ pub mod prelude {
         FromServiceProvider, IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
         ServiceCollectionContainerBuilderExtensions, ServiceDescriptor, ServiceLifetime, ServiceProvider,
         ServiceProviderExt, ServiceProviderOptions, ServiceScope,
+    };
+    #[cfg(feature = "hosting")]
+    pub use crate::microsoft::extensions::hosting::{
+        BackgroundService, BackgroundServiceBase, Host, HostEnvironmentEnvExtensions,
+        HostingAbstractionsHostExtensions, IHost, IHostApplicationLifetime, IHostEnvironment, IHostedService,
+        ServiceCollectionHostedServiceExtensions,
     };
     #[cfg(feature = "logging-console")]
     pub use crate::microsoft::extensions::logging::ConsoleLoggerExtensions;

@@ -85,9 +85,30 @@ impl ServiceDescriptor {
         TService: ?Sized + Send + Sync + 'static,
         TImpl: Injectable + ServiceCast<TService>,
     {
-        let factory: ServiceFactory = Arc::new(|services: &dyn IServiceProvider, _key: Option<&ServiceKey>| {
+        Self::describe_with_cast::<TService, TImpl>(lifetime, key, <TImpl as ServiceCast<TService>>::cast)
+    }
+
+    /// A type registration whose conversion to the service type is passed in
+    /// explicitly instead of coming from [`ServiceCast`].
+    ///
+    /// Packages use it to register implementations of their own interfaces
+    /// generically (`AddHostedService<T>()` registers any `T: IHostedService`
+    /// as `dyn IHostedService`), where Rust's orphan rule rules out a blanket
+    /// `ServiceCast` impl. The descriptor keeps `TImpl` as its
+    /// implementation type, so `TryAddEnumerable` and `ValidateOnBuild` treat
+    /// it like [`describe`](Self::describe).
+    pub fn describe_with_cast<TService, TImpl>(
+        lifetime: ServiceLifetime,
+        key: Option<ServiceKey>,
+        cast: fn(Arc<TImpl>) -> Arc<TService>,
+    ) -> Self
+    where
+        TService: ?Sized + Send + Sync + 'static,
+        TImpl: Injectable,
+    {
+        let factory: ServiceFactory = Arc::new(move |services: &dyn IServiceProvider, _key: Option<&ServiceKey>| {
             let instance = Arc::new(TImpl::create(services)?);
-            Ok(ServiceInstance::new::<TService>(instance.cast()))
+            Ok(ServiceInstance::new::<TService>(cast(instance)))
         });
         Self {
             service_type: ServiceType::of::<TService>(),
