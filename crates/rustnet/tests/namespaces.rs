@@ -75,3 +75,19 @@ fn system_numerics_formatting_and_conversion() -> rustnet::system::Result<()> {
     assert_eq!(Convert::to_string_base(255, 2)?, "11111111");
     Ok(())
 }
+
+#[test]
+fn time_zones_and_offsets() -> rustnet::system::Result<()> {
+    let tokyo = TimeZoneInfo::create_custom_time_zone("Tokyo", TimeSpan::from_hours(9.0)?, "(UTC+09:00) Tokyo", "JST")?;
+    let noon = DateTimeOffset::new_ymd_hms(2026, 6, 1, 12, 0, 0, TimeSpan::ZERO)?;
+    let in_tokyo = TimeZoneInfo::convert_time(noon, &tokyo);
+    assert_eq!(in_tokyo.to_string_format("yyyy-MM-dd HH:mm zzz")?, "2026-06-01 21:00 +09:00");
+    assert_eq!(in_tokyo, noon);
+    let _: Vec<rustnet::system::AdjustmentRule> = TimeZoneInfo::utc().get_adjustment_rules();
+    let _ = rustnet::system::TransitionTime::create_fixed_date_rule(DateTime::new(1, 1, 1)?, 3, 1)?;
+    fn offset<T: rustnet::system::ZonedTime>(zone: &TimeZoneInfo, time: T) -> TimeSpan {
+        zone.get_utc_offset(time)
+    }
+    assert_eq!(offset(&tokyo, DateTime::utc_now()), TimeSpan::from_hours(9.0)?);
+    Ok(())
+}

@@ -8,13 +8,17 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["collections", "immutable", "linq", "dependency-injection", "options"]
+default = ["collections", "immutable", "concurrent", "linq", "io", "dependency-injection", "options"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
 ## `System.Collections.Immutable` (persistent collections)
 immutable = ["dep:rustnet-collections-immutable"]
+## `System.Collections.Concurrent` (thread-safe collections)
+concurrent = ["dep:rustnet-collections-concurrent"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
+## `System.IO`
+io = ["dep:rustnet-io"]
 ## `Microsoft.Extensions.DependencyInjection` (container + abstractions + `#[derive(Injectable)]`)
 dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
 ## `System.Threading` and `System.Threading.Tasks`: `Task`, `CancellationToken`,
@@ -31,7 +35,9 @@ wasm_js = ["rustnet-system/wasm_js"]
 rustnet-system.workspace = true
 rustnet-collections = { workspace = true, optional = true }
 rustnet-collections-immutable = { workspace = true, optional = true }
+rustnet-collections-concurrent = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
+rustnet-io = { workspace = true, optional = true }
 rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
 rustnet-extensions-primitives = { workspace = true, optional = true }
@@ -41,6 +47,8 @@ rustnet-extensions-options = { workspace = true, optional = true }
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", default-features = false }
+crossbeam-queue = "0.3"
+dashmap = "6"
 
 [[bench]]
 name = "collections_linq"
@@ -57,6 +65,16 @@ name = "collections_immutable"
 harness = false
 required-features = ["immutable"]
 
+[[bench]]
+name = "collections_concurrent"
+harness = false
+required-features = ["concurrent"]
+
+[[bench]]
+name = "io"
+harness = false
+required-features = ["io"]
+
 [[example]]
 name = "hello_world"
 required-features = ["linq"]
@@ -67,6 +85,10 @@ required-features = ["linq"]
 
 [[bench]]
 name = "system_numbers"
+harness = false
+
+[[bench]]
+name = "system_time"
 harness = false
 
 [[bench]]

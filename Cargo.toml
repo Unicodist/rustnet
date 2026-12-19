@@ -4,7 +4,9 @@ members = [
     "crates/system",
     "crates/collections",
     "crates/collections-immutable",
+    "crates/collections-concurrent",
     "crates/linq",
+    "crates/io",
     "crates/extensions/dependency-injection-abstractions",
     "crates/extensions/dependency-injection",
     "crates/extensions/dependency-injection-macros",
@@ -32,12 +34,17 @@ rust-version = "1.85"
 atomic-waker = "1.1"
 getrandom = "0.3"
 imbl = "7.1"
+crossbeam-utils = "0.8"
+hashbrown = { version = "0.16", default-features = false, features = ["default-hasher", "inline-more"] }
+parking_lot = "0.12"
 pin-project-lite = "0.2"
 tokio = { version = "1.43", default-features = false }
 rustnet-system = { path = "crates/system", version = "0.1.0" }
 rustnet-collections = { path = "crates/collections", version = "0.1.0" }
+rustnet-collections-concurrent = { path = "crates/collections-concurrent", version = "0.1.0" }
 rustnet-collections-immutable = { path = "crates/collections-immutable", version = "0.1.0" }
 rustnet-linq = { path = "crates/linq", version = "0.1.0" }
+rustnet-io = { path = "crates/io", version = "0.1.0" }
 rustnet-extensions-dependency-injection-abstractions = { path = "crates/extensions/dependency-injection-abstractions", version = "0.1.0" }
 rustnet-extensions-dependency-injection = { path = "crates/extensions/dependency-injection", version = "0.1.0" }
 rustnet-extensions-dependency-injection-macros = { path = "crates/extensions/dependency-injection-macros", version = "0.1.0" }
