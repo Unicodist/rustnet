@@ -2,6 +2,7 @@
 //! so logging never waits on console I/O unless the queue is full.
 
 use crate::options::ConsoleLoggerQueueFullMode;
+use arc_swap::ArcSwapOption;
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -32,13 +33,16 @@ impl Output {
     }
 }
 
-enum Item {
-    Message { text: String, to_stderr: bool },
-    Shutdown,
+struct Item {
+    text: String,
+    to_stderr: bool,
 }
 
 pub(crate) struct Processor {
-    sender: SyncSender<Item>,
+    /// Taken on shutdown. The channel disconnects once every in-flight
+    /// `enqueue` has released its guard, and the writer drains it to the end,
+    /// so nothing accepted into the queue is lost.
+    sender: ArcSwapOption<SyncSender<Item>>,
     output: Arc<Output>,
     dropped: Arc<AtomicUsize>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -57,14 +61,16 @@ impl Processor {
             .name("Console logger queue processing thread".into())
             .spawn(move || process(receiver, &worker_output, &worker_dropped))
             .ok();
-        Self { sender, output, dropped, thread: Mutex::new(thread) }
+        Self { sender: ArcSwapOption::from_pointee(sender), output, dropped, thread: Mutex::new(thread) }
     }
 
     pub(crate) fn enqueue(&self, text: String, to_stderr: bool, mode: ConsoleLoggerQueueFullMode) {
-        let item = Item::Message { text, to_stderr };
-        let rejected = match mode {
-            ConsoleLoggerQueueFullMode::Wait => self.sender.send(item).err().map(|e| e.0),
-            ConsoleLoggerQueueFullMode::DropWrite => match self.sender.try_send(item) {
+        let item = Item { text, to_stderr };
+        let sender = self.sender.load();
+        let rejected = match (&*sender, mode) {
+            (None, _) => Some(item),
+            (Some(sender), ConsoleLoggerQueueFullMode::Wait) => sender.send(item).err().map(|e| e.0),
+            (Some(sender), ConsoleLoggerQueueFullMode::DropWrite) => match sender.try_send(item) {
                 Ok(()) => None,
                 Err(TrySendError::Full(_)) => {
                     self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -73,8 +79,10 @@ impl Processor {
                 Err(TrySendError::Disconnected(item)) => Some(item),
             },
         };
-        // The writer thread is gone (provider disposed): write synchronously.
-        if let Some(Item::Message { text, to_stderr }) = rejected {
+        drop(sender);
+        // The writer thread is gone (provider disposed, or it could not be
+        // started): write synchronously.
+        if let Some(Item { text, to_stderr }) = rejected {
             self.output.write(&text, to_stderr);
             self.output.flush();
         }
@@ -82,9 +90,9 @@ impl Processor {
 
     /// Writes everything queued, then stops the writer thread.
     pub(crate) fn shutdown(&self) {
+        self.sender.store(None);
         let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(thread) = thread {
-            let _ = self.sender.send(Item::Shutdown);
             let _ = thread.join();
         }
         let lost = self.dropped.swap(0, Ordering::Relaxed);
@@ -96,27 +104,18 @@ impl Processor {
 }
 
 fn process(receiver: Receiver<Item>, output: &Output, dropped: &AtomicUsize) {
+    // Ends when the processor drops its sender and every in-flight send is done.
     while let Ok(first) = receiver.recv() {
         let mut next = Some(first);
-        let mut stop = false;
         // Write everything already queued before flushing once.
-        while let Some(item) = next.take() {
+        while let Some(Item { text, to_stderr }) = next.take() {
             let lost = dropped.swap(0, Ordering::Relaxed);
             if lost > 0 {
                 output.write(&format!("{lost} {DROPPED_WARNING}{}", crate::formatter::NEW_LINE), true);
             }
-            match item {
-                Item::Message { text, to_stderr } => output.write(&text, to_stderr),
-                Item::Shutdown => {
-                    stop = true;
-                    break;
-                }
-            }
+            output.write(&text, to_stderr);
             next = receiver.try_recv().ok();
         }
         output.flush();
-        if stop {
-            return;
-        }
     }
 }

@@ -175,6 +175,38 @@ fn queue_keeps_order_under_load() {
 }
 
 #[test]
+fn nothing_is_lost_when_the_provider_is_dropped_while_others_log() {
+    for _ in 0..20 {
+        let out = Buffer::default();
+        let provider = ConsoleLoggerProvider::with_output(
+            OptionsSource::fixed(ConsoleLoggerOptions { max_queue_length: 8, ..Default::default() }),
+            vec![simple(SimpleConsoleFormatterOptions { single_line: true, ..Default::default() })],
+            Box::new(out.clone()),
+            Box::new(Buffer::default()),
+        );
+        let barrier = Arc::new(std::sync::Barrier::new(5));
+        let workers: Vec<_> = (0..4)
+            .map(|t| {
+                let logger = provider.create_logger("C");
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for i in 0..200 {
+                        log_information!(logger, "{T}-{I}", t, i);
+                    }
+                })
+            })
+            .collect();
+        barrier.wait();
+        drop(provider);
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(out.text().lines().count(), 800);
+    }
+}
+
+#[test]
 fn drop_write_reports_dropped_messages() {
     // A writer that blocks until released, so the tiny queue overflows.
     struct Gate(Arc<(Mutex<bool>, std::sync::Condvar)>, Buffer);

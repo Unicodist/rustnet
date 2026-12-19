@@ -140,7 +140,9 @@ impl<'kvs> VisitSource<'kvs> for Collect<'_> {
 
 impl log::Log for LogBridge {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        self.factory.create_logger(metadata.target()).is_enabled(from_log_level(metadata.level()))
+        // Inside a crossing the other side is asking; answering would loop.
+        crossing(|| self.factory.create_logger(metadata.target()).is_enabled(from_log_level(metadata.level())))
+            .unwrap_or(false)
     }
 
     fn log(&self, record: &log::Record<'_>) {
@@ -266,7 +268,10 @@ impl ILogger for LogCrateLogger {
     fn is_enabled(&self, log_level: LogLevel) -> bool {
         to_log_level(log_level).is_some_and(|level| {
             level <= log::max_level()
-                && log::logger().enabled(&log::Metadata::builder().level(level).target(&self.target).build())
+                && crossing(|| {
+                    log::logger().enabled(&log::Metadata::builder().level(level).target(&self.target).build())
+                })
+                .unwrap_or(false)
         })
     }
 
