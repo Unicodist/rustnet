@@ -35,7 +35,9 @@ fn main() -> rustnet::system::Result<()> {
 |-------|----------------|----------|
 | [`rustnet`](crates/rustnet) | all | Umbrella crate laid out by namespace, plus `prelude` |
 | [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `DateTime`, `TimeSpan`, `StringBuilder`, `Encoding`, `IDisposable`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
-| [`rustnet-collections`](crates/collections) | `System.Collections.Generic` | `List`, `Dictionary`, `SortedDictionary`, `HashSet`, `SortedSet`, `Queue`, `Stack` |
+| [`rustnet-collections`](crates/collections) | `System.Collections.Generic`, `System.Collections.ObjectModel` | `List`, `Dictionary`, `SortedDictionary`, `SortedList`, `HashSet`, `SortedSet`, `Queue`, `Stack`, `LinkedList`, `PriorityQueue`, `ReadOnlyCollection`, `ObservableCollection` |
+| [`rustnet-collections-immutable`](crates/collections-immutable) | `System.Collections.Immutable` | `ImmutableList`, `ImmutableArray`, `ImmutableDictionary`, `ImmutableSortedDictionary`, `ImmutableHashSet`, `ImmutableSortedSet`, `ImmutableStack`, `ImmutableQueue` (feature `immutable`) |
+| [`rustnet-collections-concurrent`](crates/collections-concurrent) | `System.Collections.Concurrent` | `ConcurrentDictionary`, `ConcurrentQueue`, `ConcurrentStack`, `ConcurrentBag`, `BlockingCollection` (feature `concurrent`) |
 | [`rustnet-linq`](crates/linq) | `System.Linq` | `IEnumerable` operators, `Enumerable`, `Lookup`, `Grouping` |
 | [`rustnet-extensions-dependency-injection-abstractions`](crates/extensions/dependency-injection-abstractions) | `Microsoft.Extensions.DependencyInjection.Abstractions` | `ServiceCollection`, `ServiceDescriptor`, `IServiceProvider`, `Injectable`, `#[derive(Injectable)]` |
 | [`rustnet-extensions-dependency-injection`](crates/extensions/dependency-injection) | `Microsoft.Extensions.DependencyInjection` | `ServiceProvider`, scopes, validation |
