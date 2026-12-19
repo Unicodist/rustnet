@@ -1,6 +1,7 @@
 //! `System.TimeSpan`: a time interval measured in 100-nanosecond ticks.
 
-use crate::{Exception, Result};
+use crate::globalization::{IFormatProvider, TimeSpanStyles};
+use crate::{Exception, Result, time_span_text};
 use std::fmt;
 use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
 use std::str::FromStr;
@@ -228,87 +229,122 @@ impl TimeSpan {
         self.ticks as f64 / other.ticks as f64
     }
 
-    /// `TimeSpan.Parse(s)`: accepts `[-][d.]hh:mm[:ss[.fffffff]]` or a whole number of days.
+    /// `TimeSpan.Parse(s)`: the invariant `c` form `[-][d.]hh:mm[:ss[.fffffff]]`,
+    /// the `g`/`G` form `[-][d:]h:mm[:ss[.FFFFFFF]]`, or a whole number of
+    /// days, with surrounding white space. Fails with `FormatException`, or
+    /// `OverflowException` when a component is out of range.
     pub fn parse(s: &str) -> Result<TimeSpan> {
-        Self::try_parse(s)
-            .ok_or_else(|| Exception::format(format!("String '{s}' was not recognized as a valid TimeSpan.")))
+        Self::parse_with_provider(s, None)
     }
 
     /// `TimeSpan.TryParse(s, out result)`
     pub fn try_parse(s: &str) -> Option<TimeSpan> {
-        let s = s.trim();
-        let (negative, s) = match s.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, s),
-        };
-        let num = |p: &str| -> Option<i64> {
-            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            p.parse().ok()
-        };
-        let ticks = if !s.contains(':') {
-            num(s)?.checked_mul(Self::TICKS_PER_DAY)?
-        } else {
-            let (days, time) = match s.split_once(':') {
-                Some((head, _)) if head.contains('.') => {
-                    let (d, rest) = s.split_once('.')?;
-                    (num(d)?, rest)
-                }
-                _ => (0, s),
-            };
-            let parts: Vec<&str> = time.split(':').collect();
-            if parts.len() < 2 || parts.len() > 3 {
-                return None;
-            }
-            let hours = num(parts[0])?;
-            let minutes = num(parts[1])?;
-            let (seconds, fraction) = match parts.get(2) {
-                None => (0, 0),
-                Some(p) => match p.split_once('.') {
-                    None => (num(p)?, 0),
-                    Some((sec, frac)) => {
-                        if frac.is_empty() || frac.len() > 7 {
-                            return None;
-                        }
-                        let f = num(frac)? * 10i64.pow(7 - frac.len() as u32);
-                        (num(sec)?, f)
-                    }
-                },
-            };
-            if hours > 23 || minutes > 59 || seconds > 59 {
-                return None;
-            }
-            days.checked_mul(Self::TICKS_PER_DAY)?
-                .checked_add(Self::from_hms(hours, minutes, seconds).ticks + fraction)?
-        };
-        Some(Self::from_ticks(if negative { -ticks } else { ticks }))
+        time_span_text::parse(s, None).ok()
+    }
+
+    /// `TimeSpan.Parse(s, provider)`: the `g`/`G` forms use the provider's
+    /// decimal separator.
+    pub fn parse_with_provider(s: &str, provider: Option<&dyn IFormatProvider>) -> Result<TimeSpan> {
+        time_span_text::parse(s, provider).map_err(|f| f.into_exception(s))
+    }
+
+    /// `TimeSpan.TryParse(s, provider, out result)`
+    pub fn try_parse_with_provider(s: &str, provider: Option<&dyn IFormatProvider>) -> Option<TimeSpan> {
+        time_span_text::parse(s, provider).ok()
+    }
+
+    /// `TimeSpan.ParseExact(s, format, CultureInfo.InvariantCulture)`:
+    /// `format` is `c`, `g`, `G` or a custom format such as `hh\:mm\:ss`.
+    ///
+    /// ```
+    /// use rustnet_system::TimeSpan;
+    ///
+    /// let t = TimeSpan::parse_exact("1:02:03:04.5", "G")?;
+    /// assert_eq!(t, TimeSpan::from_dhms_ms(1, 2, 3, 4, 500));
+    /// assert_eq!(TimeSpan::parse_exact("17h 05m", "hh'h 'mm'm'")?, TimeSpan::from_hms(17, 5, 0));
+    /// assert!(TimeSpan::parse_exact("1:02", "c").is_ok());
+    /// assert!(TimeSpan::parse_exact("1.02:03", "g").is_err());
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn parse_exact(s: &str, format: &str) -> Result<TimeSpan> {
+        Self::parse_exact_with_provider(s, format, None, TimeSpanStyles::None)
+    }
+
+    /// `TimeSpan.ParseExact(s, format, provider, styles)`.
+    /// [`TimeSpanStyles::AssumeNegative`] negates the result of a custom format.
+    pub fn parse_exact_styles(s: &str, format: &str, styles: TimeSpanStyles) -> Result<TimeSpan> {
+        Self::parse_exact_with_provider(s, format, None, styles)
+    }
+
+    /// `TimeSpan.ParseExact(s, format, provider, styles)` with a provider.
+    pub fn parse_exact_with_provider(
+        s: &str,
+        format: &str,
+        provider: Option<&dyn IFormatProvider>,
+        styles: TimeSpanStyles,
+    ) -> Result<TimeSpan> {
+        time_span_text::parse_exact(s, format, provider, styles).map_err(|f| f.into_exception(s))
+    }
+
+    /// `TimeSpan.TryParseExact(s, format, provider, out result)`
+    pub fn try_parse_exact(s: &str, format: &str) -> Option<TimeSpan> {
+        time_span_text::parse_exact(s, format, None, TimeSpanStyles::None).ok()
+    }
+
+    /// `TimeSpan.TryParseExact(s, format, provider, styles, out result)`
+    pub fn try_parse_exact_styles(s: &str, format: &str, styles: TimeSpanStyles) -> Option<TimeSpan> {
+        time_span_text::parse_exact(s, format, None, styles).ok()
+    }
+
+    /// `TimeSpan.ParseExact(s, formats, provider, styles)`: the first format
+    /// that matches wins.
+    pub fn parse_exact_multiple(s: &str, formats: &[&str], styles: TimeSpanStyles) -> Result<TimeSpan> {
+        time_span_text::parse_exact_multiple(s, formats, None, styles).map_err(|f| f.into_exception(s))
+    }
+
+    /// `TimeSpan.TryParseExact(s, formats, provider, styles, out result)`
+    pub fn try_parse_exact_multiple(s: &str, formats: &[&str], styles: TimeSpanStyles) -> Option<TimeSpan> {
+        time_span_text::parse_exact_multiple(s, formats, None, styles).ok()
+    }
+}
+
+impl crate::IFormattable for TimeSpan {
+    /// `TimeSpan.ToString(format, provider)`: `c` (also `t`, `T` or empty),
+    /// `g`, `G`, or a custom format of `d`, `h`, `m`, `s`, `f`, `F`, quoted
+    /// literals and `\` escapes.
+    ///
+    /// ```
+    /// use rustnet_system::{IFormattable, TimeSpan};
+    ///
+    /// let t = TimeSpan::from_dhms_ms(1, 2, 3, 4, 500);
+    /// assert_eq!(t.to_string_format("c")?, "1.02:03:04.5000000");
+    /// assert_eq!(t.to_string_format("g")?, "1:2:03:04.5");
+    /// assert_eq!(t.to_string_format("G")?, "1:02:03:04.5000000");
+    /// assert_eq!(t.to_string_format(r"d\.hh\:mm")?, "1.02:03");
+    /// assert_eq!(t.to_string_format("%h")?, "2");
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    fn format_to(&self, destination: &mut String, format: &str, provider: Option<&dyn IFormatProvider>) -> Result<()> {
+        time_span_text::format(destination, *self, format, provider)
+    }
+}
+
+impl crate::IParsable for TimeSpan {
+    fn parse_provider(s: &str, provider: Option<&dyn IFormatProvider>) -> Result<Self> {
+        TimeSpan::parse_with_provider(s, provider)
+    }
+
+    fn try_parse_provider(s: &str, provider: Option<&dyn IFormatProvider>) -> Option<Self> {
+        TimeSpan::try_parse_with_provider(s, provider)
     }
 }
 
 impl fmt::Display for TimeSpan {
-    /// The constant ("c") format: `[-][d.]hh:mm:ss[.fffffff]`.
+    /// The constant (`c`) format: `[-][d.]hh:mm:ss[.fffffff]`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let negative = self.ticks < 0;
-        let abs = self.ticks.unsigned_abs();
-        let tpd = Self::TICKS_PER_DAY as u64;
-        let days = abs / tpd;
-        let rem = abs % tpd;
-        let hours = rem / Self::TICKS_PER_HOUR as u64;
-        let minutes = rem / Self::TICKS_PER_MINUTE as u64 % 60;
-        let seconds = rem / Self::TICKS_PER_SECOND as u64 % 60;
-        let fraction = rem % Self::TICKS_PER_SECOND as u64;
-        if negative {
-            f.write_str("-")?;
-        }
-        if days > 0 {
-            write!(f, "{days}.")?;
-        }
-        write!(f, "{hours:02}:{minutes:02}:{seconds:02}")?;
-        if fraction > 0 {
-            write!(f, ".{fraction:07}")?;
-        }
-        Ok(())
+        let mut s = String::with_capacity(26);
+        let _ = time_span_text::format(&mut s, *self, "c", None);
+        f.write_str(&s)
     }
 }
 
@@ -405,9 +441,10 @@ mod tests {
         }
         assert_eq!(TimeSpan::parse("3").unwrap(), TimeSpan::from_days(3.0).unwrap());
         assert_eq!(TimeSpan::parse("10:20").unwrap(), TimeSpan::from_hms(10, 20, 0));
-        assert!(TimeSpan::parse("25:00:00").is_err());
+        // .NET reads an out-of-range first component of hh:mm:ss as days.
+        assert_eq!(TimeSpan::parse("25:00:00").unwrap(), TimeSpan::from_dhms(25, 0, 0, 0));
         assert!(TimeSpan::parse("abc").is_err());
-        assert!(TimeSpan::try_parse("1:2:3:4").is_none());
+        assert_eq!(TimeSpan::try_parse("1:2:3:4"), Some(TimeSpan::from_dhms(1, 2, 3, 4)));
     }
 
     #[test]
