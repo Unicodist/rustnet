@@ -87,7 +87,7 @@ async fn take_does_not_pull_more_than_needed() {
     let pulled = Arc::new(AtomicUsize::new(0));
     let p = Arc::clone(&pulled);
     let source = async_enumerable(async move |mut y| {
-        for i in 0.. {
+        for i in 0..i32::MAX {
             p.fetch_add(1, Ordering::SeqCst);
             y.yield_return(i).await;
         }
@@ -377,7 +377,7 @@ mod cancellation {
         let token = cts.token();
         let mut seen = Vec::new();
         let infinite = async_enumerable(async |mut y| {
-            for i in 0.. {
+            for i in 0..i32::MAX {
                 if i == 3 {
                     cts.cancel();
                 }
