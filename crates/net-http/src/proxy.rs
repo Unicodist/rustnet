@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use hyper_util::client::proxy::matcher::Matcher;
 use parking_lot::RwLock;
 use rustnet_system::{Convert, Exception, Result};
-use rustnet_uri::Uri;
+use rustnet_uri::{Uri, UriHostNameType};
 
 /// `NetworkCredential`: a user name and password (and optional domain).
 #[derive(Clone, PartialEq, Eq, Default)]
@@ -133,8 +133,13 @@ impl WebProxy {
     fn bypass_matches(&self, destination: &Uri) -> bool {
         let Ok(host) = destination.host() else { return true };
         let host = host.trim_start_matches('[').trim_end_matches(']');
-        if self.bypass_proxy_on_local && (destination.is_loopback().unwrap_or(false) || !host.contains('.')) {
-            return true;
+        if self.bypass_proxy_on_local {
+            // .NET's IsLocal: loopback, or a dot-less host name (IP
+            // addresses other than loopback are not local).
+            let is_ip = matches!(destination.host_name_type(), Ok(UriHostNameType::IPv4 | UriHostNameType::IPv6));
+            if destination.is_loopback().unwrap_or(false) || (!is_ip && !host.contains('.')) {
+                return true;
+            }
         }
         let port = destination.port().unwrap_or(-1);
         self.bypass_list.iter().any(|entry| {
@@ -149,9 +154,10 @@ impl WebProxy {
             }
             match pattern.strip_prefix("*.") {
                 Some(suffix) => {
+                    let (host, suffix) = (host.as_bytes(), suffix.as_bytes());
                     host.len() > suffix.len()
                         && host[host.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-                        && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+                        && host[host.len() - suffix.len() - 1] == b'.'
                 }
                 None if pattern == "*" => true,
                 None => host.eq_ignore_ascii_case(pattern),
@@ -186,9 +192,12 @@ impl HttpEnvironmentProxy {
         HttpEnvironmentProxy { matcher: Matcher::from_env() }
     }
 
+    /// The proxy for `destination`. Only `http://` proxies are used: a
+    /// variable naming another kind (such as `socks5://`) is ignored, so
+    /// requests connect directly rather than fail.
     fn intercept(&self, destination: &Uri) -> Option<hyper_util::client::proxy::matcher::Intercept> {
         let dst: http::Uri = destination.get_left_part(rustnet_uri::UriPartial::Authority).ok()?.parse().ok()?;
-        self.matcher.intercept(&dst)
+        self.matcher.intercept(&dst).filter(|i| i.uri().scheme_str().is_some_and(|s| s.eq_ignore_ascii_case("http")))
     }
 }
 

@@ -1299,10 +1299,14 @@ name = "rustnet"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "bytes",
  "criterion",
  "crossbeam-queue",
  "dashmap",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "log",
  "rustnet-collections",
  "rustnet-collections-concurrent",

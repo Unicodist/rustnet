@@ -1,6 +1,6 @@
 [package]
 name = "rustnet-net-http"
-description = "System.Net.Http for rustnet: HttpClient, HttpRequestMessage/HttpResponseMessage, HttpContent types, typed headers and the HttpMessageHandler pipeline."
+description = "System.Net.Http for rustnet: HttpClient, SocketsHttpHandler, the HttpMessageHandler pipeline, HttpRequestMessage/HttpResponseMessage, HttpContent types and typed headers."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

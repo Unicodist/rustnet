@@ -10,7 +10,7 @@ use bytes::{Bytes, BytesMut};
 use http_body::Body;
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
-use rustnet_system::{Encoding, Exception, Result};
+use rustnet_system::{Encoding, Exception, ExceptionKind, Result};
 use rustnet_threading::CancellationToken;
 use sync_wrapper::SyncWrapper;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -179,7 +179,7 @@ impl HttpContent {
                 if hint.is_some_and(|l| l > max) {
                     return Err(too_large(max));
                 }
-                let bytes = read_all(body.get_mut(), hint.unwrap_or(0), max).await?;
+                let bytes = read_all(body.get_mut(), hint.unwrap_or(0), max).await.map_err(wrap_stream_copy)?;
                 self.payload = Payload::Buffered(bytes.clone());
                 Ok(bytes)
             }
@@ -242,6 +242,10 @@ impl HttpContent {
     /// `CopyToAsync(stream)`: writes the body to `writer` without buffering
     /// streaming content.
     pub async fn copy_to_async<W: AsyncWrite + Unpin + ?Sized>(&mut self, writer: &mut W) -> Result<()> {
+        self.copy_to_core(writer).await.map_err(wrap_stream_copy)
+    }
+
+    async fn copy_to_core<W: AsyncWrite + Unpin + ?Sized>(&mut self, writer: &mut W) -> Result<()> {
         match &mut self.payload {
             Payload::Buffered(b) => writer.write_all(b).await.map_err(Exception::from)?,
             Payload::Consumed => return Err(consumed()),
@@ -298,9 +302,27 @@ fn too_large(max: usize) -> Exception {
 fn copy_error(e: Box<dyn std::error::Error + Send + Sync>) -> Exception {
     match e.downcast::<Exception>() {
         Ok(ex) => *ex,
-        Err(e) => Exception::io(format!("Error while copying content to a stream. {e}")),
+        Err(e) => Exception::io(e.to_string()),
     }
 }
+
+/// .NET's `HttpContent.WrapStreamCopyException`: I/O failures while
+/// buffering or copying a body surface as `HttpRequestException` ("Error
+/// while copying content to a stream."), keeping an `HttpIOException`'s
+/// `HttpRequestError`.
+pub(crate) fn wrap_stream_copy(e: Exception) -> Exception {
+    if !e.is(&ExceptionKind::IOException) && e.kind() != &ExceptionKind::ObjectDisposedException {
+        return e;
+    }
+    let error = if e.kind() == &ExceptionKind::HttpIOException {
+        crate::HttpRequestExceptionExt::http_request_error(&e)
+    } else {
+        HttpRequestError::Unknown
+    };
+    http_request_exception(error, "Error while copying content to a stream.", Some(e), None)
+}
+
+const PREALLOCATION_LIMIT: usize = 1 << 20;
 
 /// Reads a whole body, failing once it passes `max` bytes.
 pub(crate) async fn read_all(body: &mut BoxBody, capacity_hint: usize, max: usize) -> Result<Bytes> {
@@ -317,7 +339,10 @@ pub(crate) async fn read_all(body: &mut BoxBody, capacity_hint: usize, max: usiz
         match (&mut first, &mut buf) {
             (None, None) => first = Some(data),
             (Some(f), None) => {
-                let mut b = BytesMut::with_capacity(capacity_hint.max(f.len() + data.len()).min(max));
+                // Content-Length comes from the server: trust it for at most
+                // PREALLOCATION_LIMIT bytes and grow past that as data arrives.
+                let mut b =
+                    BytesMut::with_capacity(capacity_hint.min(PREALLOCATION_LIMIT).max(f.len() + data.len()).min(max));
                 b.extend_from_slice(f);
                 b.extend_from_slice(&data);
                 buf = Some(b);

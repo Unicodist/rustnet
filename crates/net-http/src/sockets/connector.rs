@@ -11,8 +11,8 @@ use std::time::Duration;
 use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_util::client::legacy::connect::{Connected, Connection, HttpConnector};
 use hyper_util::rt::TokioIo;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
@@ -152,13 +152,16 @@ impl Connector {
         if let Some(route) = &route {
             tunnel(&mut tcp, &host, port, route).await?;
         }
-        let server_name = ServerName::try_from(host.clone())
-            .map_err(|_| Exception::uri_format(format!("Invalid host '{host}'.")))?;
+        let server_name =
+            ServerName::try_from(host.clone()).map_err(|_| Exception::uri_format(format!("Invalid host '{host}'.")))?;
         let tls = self.tls.connect(server_name, tcp).await.map_err(|e| {
             http_request_exception(
                 HttpRequestError::SecureConnectionError,
                 "The SSL connection could not be established, see inner exception.",
-                Some(Exception::of_kind(ExceptionKind::Custom("System.Security.Authentication.AuthenticationException".into()), e.to_string())),
+                Some(Exception::of_kind(
+                    ExceptionKind::Custom("System.Security.Authentication.AuthenticationException".into()),
+                    e.to_string(),
+                )),
                 None,
             )
         })?;
@@ -216,7 +219,10 @@ async fn tunnel(tcp: &mut TcpStream, host: &str, port: u16, route: &ProxyRoute) 
         }
     }
     let status_line = buf.split(|&b| b == b'\n').next().unwrap_or_default();
-    let status = std::str::from_utf8(status_line).ok().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse::<u16>().ok());
+    let status = std::str::from_utf8(status_line)
+        .ok()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok());
     match status {
         Some(200..=299) => Ok(()),
         other => Err(tunnel_error(route, None, other)),
@@ -249,14 +255,17 @@ impl Service<http::Uri> for Connector {
                 None => this.connect(dst).await,
                 Some(t) => match tokio::time::timeout(t, this.connect(dst)).await {
                     Ok(r) => r,
-                    Err(_) => Err(Exception::of_kind(ExceptionKind::TaskCanceledException, "The operation was canceled.")
-                        .with_inner(Exception::of_kind(
-                            ExceptionKind::TimeoutException,
-                            format!(
-                                "A connection could not be established within the configured ConnectTimeout ({} seconds).",
-                                t.as_secs_f64()
-                            ),
-                        ))),
+                    Err(_) => Err(Exception::of_kind(
+                        ExceptionKind::TaskCanceledException,
+                        "The operation was canceled.",
+                    )
+                    .with_inner(Exception::of_kind(
+                        ExceptionKind::TimeoutException,
+                        format!(
+                            "A connection could not be established within the configured ConnectTimeout ({} seconds).",
+                            t.as_secs_f64()
+                        ),
+                    ))),
                 },
             }
         })
@@ -337,8 +346,12 @@ impl ServerCertVerifier for CallbackVerifier {
         let Some(callback) = &self.callback else { return result };
         let host = server_name.to_str();
         let chain: Vec<&[u8]> = intermediates.iter().map(|c| c.as_ref()).collect();
-        let certificate =
-            RemoteCertificate { host: &host, certificate: end_entity.as_ref(), chain: &chain, ssl_policy_errors: errors };
+        let certificate = RemoteCertificate {
+            host: &host,
+            certificate: end_entity.as_ref(),
+            chain: &chain,
+            ssl_policy_errors: errors,
+        };
         if callback(&certificate) {
             Ok(ServerCertVerified::assertion())
         } else {

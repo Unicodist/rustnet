@@ -113,7 +113,16 @@ pub mod system {
     /// `System.Net`
     #[cfg(feature = "http")]
     pub mod net {
-        pub use rustnet_net_http::{HttpStatusCode, HttpVersion};
+        pub use rustnet_net_http::{
+            DecompressionMethods, HttpStatusCode, HttpVersion, IWebProxy, NetworkCredential, WebProxy,
+        };
+
+        /// `System.Net.Security`
+        pub mod security {
+            pub use rustnet_net_http::{
+                RemoteCertificate, RemoteCertificateValidationCallback, SslClientAuthenticationOptions, SslPolicyErrors,
+            };
+        }
 
         /// `System.Net.Http`, with `System.Net.Http.Headers` as
         /// [`headers`](http::headers).

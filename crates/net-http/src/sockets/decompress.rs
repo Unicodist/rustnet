@@ -1,6 +1,9 @@
 //! `AutomaticDecompression`: gzip, deflate and Brotli response bodies.
 
 use std::ops::{BitOr, BitOrAssign};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZlibDecoder};
 use bytes::Bytes;
@@ -76,46 +79,66 @@ impl BitOrAssign for DecompressionMethods {
     }
 }
 
-/// Wraps `body` in the decoder for `method`.
+/// Wraps `body` in the decoder for `method`. A body that ends before
+/// sending any bytes (a HEAD response, 204, 304) decodes to an empty body
+/// instead of failing, as in .NET.
 pub(crate) fn decode(body: BoxBody, method: DecompressionMethods) -> BoxBody {
-    let data = body.into_data_stream();
-    let reader = StreamReader::new(MapIo(data));
-    fn finish<R: tokio::io::AsyncRead + Send + 'static>(reader: R) -> BoxBody {
-        let stream = ReaderStream::new(Box::pin(reader));
-        StreamBody::new(MapFrames(stream)).boxed_unsync()
-    }
+    let empty = Arc::new(AtomicBool::new(false));
+    let reader = StreamReader::new(MapIo { inner: body.into_data_stream(), seen_data: false, empty: empty.clone() });
+    let finish = |reader: Pin<Box<dyn tokio::io::AsyncRead + Send>>| -> BoxBody {
+        StreamBody::new(MapFrames { inner: ReaderStream::new(reader), empty }).boxed_unsync()
+    };
     if method == DecompressionMethods::GZIP {
-        finish(GzipDecoder::new(reader))
+        let mut decoder = GzipDecoder::new(reader);
+        // Concatenated gzip members are one stream, as GZipStream reads them.
+        decoder.multiple_members(true);
+        finish(Box::pin(decoder))
     } else if method == DecompressionMethods::DEFLATE {
-        finish(ZlibDecoder::new(reader))
+        finish(Box::pin(ZlibDecoder::new(reader)))
     } else {
-        finish(BrotliDecoder::new(reader))
+        finish(Box::pin(BrotliDecoder::new(reader)))
     }
 }
 
-/// Body chunks as `io::Result`, for `StreamReader`.
-struct MapIo<S>(S);
+/// Body chunks as `io::Result`, for `StreamReader`; records a body that
+/// ended without data.
+struct MapIo<S> {
+    inner: S,
+    seen_data: bool,
+    empty: Arc<AtomicBool>,
+}
 
 impl<S: Stream<Item = Result<Bytes, Exception>> + Unpin> Stream for MapIo<S> {
     type Item = std::io::Result<Bytes>;
-    fn poll_next(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_next(cx).map(|o| o.map(|r| r.map_err(std::io::Error::from)))
+    fn poll_next(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        let next = std::task::ready!(Pin::new(&mut this.inner).poll_next(cx));
+        match &next {
+            Some(Ok(chunk)) if !chunk.is_empty() => this.seen_data = true,
+            None if !this.seen_data => this.empty.store(true, Ordering::Relaxed),
+            _ => {}
+        }
+        std::task::Poll::Ready(next.map(|r| r.map_err(std::io::Error::from)))
     }
 }
 
 /// Decoded chunks as body frames; a decoding error is an `HttpIOException`.
-struct MapFrames<S>(S);
+struct MapFrames<S> {
+    inner: S,
+    empty: Arc<AtomicBool>,
+}
 
 impl<S: Stream<Item = std::io::Result<Bytes>> + Unpin> Stream for MapFrames<S> {
     type Item = Result<Frame<Bytes>, Exception>;
-    fn poll_next(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_next(cx).map(|o| {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        let empty = &this.empty;
+        Pin::new(&mut this.inner).poll_next(cx).map(|o| {
+            // The decoder fails on an empty input (no header); that's an
+            // empty body, not a corrupt one.
+            if matches!(o, Some(Err(_))) && empty.load(Ordering::Relaxed) {
+                return None;
+            }
             o.map(|r| {
                 r.map(Frame::data).map_err(|e| {
                     // An error from the connection keeps its own exception.

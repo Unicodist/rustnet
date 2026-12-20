@@ -26,7 +26,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use connector::Connector;
 pub use decompress::DecompressionMethods;
-pub use ssl::{RemoteCertificate, RemoteCertificateValidationCallback, SslClientAuthenticationOptions, SslPolicyErrors};
+pub use ssl::{
+    RemoteCertificate, RemoteCertificateValidationCallback, SslClientAuthenticationOptions, SslPolicyErrors,
+};
 
 use crate::content::{BoxBody, HttpContent, RequestBody};
 use crate::error::{HttpRequestError, http_io_exception, http_request_exception};
@@ -101,7 +103,10 @@ fn to_duration(value: TimeSpan, name: &str, allow_zero: bool) -> Result<Option<D
     if value < TimeSpan::ZERO || (!allow_zero && value == TimeSpan::ZERO) {
         return Err(Exception::argument_out_of_range(
             name,
-            format!("The value must be greater than {}zero, or Timeout.InfiniteTimeSpan.", if allow_zero { "or equal to " } else { "" }),
+            format!(
+                "The value must be greater than {}zero, or Timeout.InfiniteTimeSpan.",
+                if allow_zero { "or equal to " } else { "" }
+            ),
         ));
     }
     Ok(Some(Duration::try_from(value)?))
@@ -308,7 +313,12 @@ struct Generation {
 
 impl Generation {
     fn new() -> Self {
-        Generation { created: Instant::now(), http1: OnceLock::new(), negotiated: OnceLock::new(), http2: OnceLock::new() }
+        Generation {
+            created: Instant::now(),
+            http1: OnceLock::new(),
+            negotiated: OnceLock::new(),
+            http2: OnceLock::new(),
+        }
     }
 }
 
@@ -321,8 +331,14 @@ struct State {
 
 impl State {
     fn new(settings: Settings) -> Self {
-        let proxy = if settings.use_proxy { Some(settings.proxy.clone().unwrap_or_else(proxy::default_proxy)) } else { None };
-        State { settings, proxy, generation: RwLock::new(Arc::new(Generation::new())), limits: Mutex::new(HashMap::new()) }
+        let proxy =
+            if settings.use_proxy { Some(settings.proxy.clone().unwrap_or_else(proxy::default_proxy)) } else { None };
+        State {
+            settings,
+            proxy,
+            generation: RwLock::new(Arc::new(Generation::new())),
+            limits: Mutex::new(HashMap::new()),
+        }
     }
 
     fn client(&self, protocol: Protocol) -> HyperClient {
@@ -365,7 +381,9 @@ impl State {
             }
         }
         builder.http1_max_buf_size(s.max_response_headers_length.saturating_mul(1024).max(8192));
-        builder.http2_max_header_list_size(u32::try_from(s.max_response_headers_length.saturating_mul(1024)).unwrap_or(u32::MAX));
+        builder.http2_max_header_list_size(
+            u32::try_from(s.max_response_headers_length.saturating_mul(1024)).unwrap_or(u32::MAX),
+        );
         builder.http2_adaptive_window(true);
         if protocol == Protocol::Http2 {
             builder.http2_only(true);
@@ -425,11 +443,11 @@ impl State {
     }
 
     async fn send_once(&self, request: &mut HttpRequestMessage) -> Result<HttpResponseMessage> {
-        let uri = request
-            .request_uri
-            .clone()
-            .filter(Uri::is_absolute_uri)
-            .ok_or_else(|| Exception::invalid_operation("An invalid request URI was provided. The request URI must be an absolute URI."))?;
+        let uri = request.request_uri.clone().filter(Uri::is_absolute_uri).ok_or_else(|| {
+            Exception::invalid_operation(
+                "An invalid request URI was provided. The request URI must be an absolute URI.",
+            )
+        })?;
         let scheme = uri.scheme()?.to_ascii_lowercase();
         if scheme != "http" && scheme != "https" {
             return Err(Exception::not_supported(format!("The '{scheme}' scheme is not supported.")));
@@ -440,10 +458,21 @@ impl State {
             UriHostNameType::IPv6 => uri.host()?.to_owned(),
             _ => uri.idn_host()?.to_owned(),
         };
-        let authority = format!("{host}:{}", uri.port()?);
-        let target: http::Uri = format!("{scheme}://{authority}{}", uri.path_and_query()?)
-            .parse()
-            .map_err(|_| Exception::uri_format(format!("Invalid URI: '{uri}'.")))?;
+        let port = uri.port()?;
+        let mut authority = String::with_capacity(host.len() + 6);
+        authority.push_str(&host);
+        authority.push(':');
+        push_decimal(&mut authority, port.unsigned_abs());
+        // The request target leaves a default port out, as .NET does.
+        let target_authority = if uri.is_default_port()? { host.as_str() } else { authority.as_str() };
+        let path_and_query = uri.path_and_query()?;
+        let mut target = String::with_capacity(scheme.len() + 3 + target_authority.len() + path_and_query.len());
+        target.push_str(&scheme);
+        target.push_str("://");
+        target.push_str(target_authority);
+        target.push_str(path_and_query);
+        let target =
+            http::Uri::try_from(target).map_err(|_| Exception::uri_format(format!("Invalid URI: '{uri}'.")))?;
 
         let mut headers = HeaderMap::with_capacity(request.headers.len() + 4);
         coalesce_into(&mut headers, request.headers.as_header_map());
@@ -468,10 +497,12 @@ impl State {
             }
         }
 
-        let mut builder = http::Request::builder().method(request.method.as_http().clone()).uri(target).version(version);
+        let mut builder =
+            http::Request::builder().method(request.method.as_http().clone()).uri(target).version(version);
         *builder.headers_mut().expect("valid request parts") = headers;
-        let hyper_request =
-            builder.body(RequestBody::from_payload(payload)?).map_err(|e| Exception::argument("request", e.to_string()))?;
+        let hyper_request = builder
+            .body(RequestBody::from_payload(payload)?)
+            .map_err(|e| Exception::argument("request", e.to_string()))?;
 
         let permit = self.acquire(&authority).await;
         let client = self.client(protocol);
@@ -529,7 +560,8 @@ impl State {
 fn remove_last_encoding(headers: &mut HeaderMap) {
     let values: Vec<String> =
         headers.get_all(header::CONTENT_ENCODING).iter().filter_map(|v| v.to_str().ok().map(str::to_owned)).collect();
-    let mut codings: Vec<&str> = values.iter().flat_map(|v| v.split(',')).map(str::trim).filter(|c| !c.is_empty()).collect();
+    let mut codings: Vec<&str> =
+        values.iter().flat_map(|v| v.split(',')).map(str::trim).filter(|c| !c.is_empty()).collect();
     codings.pop();
     headers.remove(header::CONTENT_ENCODING);
     if !codings.is_empty() {
@@ -570,7 +602,9 @@ fn select_protocol(version: Version, policy: HttpVersionPolicy, https: bool) -> 
     let unsupported = || {
         http_request_exception(
             HttpRequestError::VersionNegotiationError,
-            format!("Requesting HTTP version {version} with version policy {policy:?} while unable to establish HTTP/{version} connection."),
+            format!(
+                "Requesting HTTP version {version} with version policy {policy:?} while unable to establish HTTP/{version} connection."
+            ),
             None,
             None,
         )
@@ -616,6 +650,14 @@ fn redirect_target(request: &HttpRequestMessage, response: &HttpResponseMessage)
     Some(next)
 }
 
+fn push_decimal(out: &mut String, n: impl Into<u64>) {
+    let n = n.into();
+    if n >= 10 {
+        push_decimal(out, n / 10);
+    }
+    out.push(char::from(b'0' + (n % 10) as u8));
+}
+
 fn map_send_error(error: &hyper_util::client::legacy::Error, authority: &str) -> Exception {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(e) = source {
@@ -636,7 +678,8 @@ fn map_send_error(error: &hyper_util::client::legacy::Error, authority: &str) ->
             None,
         );
     }
-    let kind = if text.contains("version") { HttpRequestError::VersionNegotiationError } else { HttpRequestError::Unknown };
+    let kind =
+        if text.contains("version") { HttpRequestError::VersionNegotiationError } else { HttpRequestError::Unknown };
     http_request_exception(kind, "An error occurred while sending the request.", Some(Exception::io(text)), None)
 }
 
@@ -684,7 +727,7 @@ impl Body for ResponseBody {
                 let message = if kind == HttpRequestError::ResponseEnded {
                     "The response ended prematurely.".to_owned()
                 } else {
-                    format!("Error while copying content to a stream. {e}")
+                    e.to_string()
                 };
                 Poll::Ready(Some(Err(http_io_exception(kind, message, Some(Exception::io(e.to_string()))))))
             }

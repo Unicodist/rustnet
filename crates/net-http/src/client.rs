@@ -108,11 +108,14 @@ impl HttpClient {
 
     /// `BaseAddress = value`. Relative request URIs are resolved against it
     /// (end it with `/` so `"users"` means `{base}/users`). Fails with
-    /// `ArgumentException` for a relative URI.
+    /// `ArgumentException` for a relative or non-HTTP URI.
     pub fn set_base_address(&mut self, base_address: Option<Uri>) -> Result<()> {
         if let Some(uri) = &base_address {
             if !uri.is_absolute_uri() {
                 return Err(Exception::argument("value", "The base address must be an absolute URI."));
+            }
+            if !matches!(uri.scheme()?.to_ascii_lowercase().as_str(), "http" | "https") {
+                return Err(Exception::argument("value", "Only 'http' and 'https' schemes are allowed."));
             }
         }
         self.base_address = base_address;
@@ -134,7 +137,10 @@ impl HttpClient {
         } else if span <= TimeSpan::ZERO || span.ticks() > i64::from(i32::MAX) * TimeSpan::TICKS_PER_MILLISECOND {
             return Err(Exception::argument_out_of_range(
                 "value",
-                format!("The value must be greater than 0 and less than or equal to {}. (Parameter 'value')\nActual value was {span}.", i32::MAX),
+                format!(
+                    "The value must be greater than 0 and less than or equal to {}. (Parameter 'value')\nActual value was {span}.",
+                    i32::MAX
+                ),
             ));
         } else {
             self.timeout = Some(Duration::try_from(span)?);
@@ -180,7 +186,10 @@ impl HttpClient {
     /// `ArgumentOutOfRangeException` for 0 or more than `int.MaxValue`.
     pub fn set_max_response_content_buffer_size(&mut self, size: usize) -> Result<()> {
         if size == 0 || size > DEFAULT_MAX_BUFFER {
-            return Err(Exception::argument_out_of_range("value", "Buffering more than 2147483647 bytes is not supported."));
+            return Err(Exception::argument_out_of_range(
+                "value",
+                "Buffering more than 2147483647 bytes is not supported.",
+            ));
         }
         self.max_response_content_buffer_size = size;
         Ok(())
@@ -203,8 +212,12 @@ impl HttpClient {
 
     /// `SendAsync(request)`
     pub async fn send_async(&self, request: HttpRequestMessage) -> Result<HttpResponseMessage> {
-        self.send_with_option_and_token_async(request, HttpCompletionOption::ResponseContentRead, &CancellationToken::none())
-            .await
+        self.send_with_option_and_token_async(
+            request,
+            HttpCompletionOption::ResponseContentRead,
+            &CancellationToken::none(),
+        )
+        .await
     }
 
     /// `SendAsync(request, completionOption)`
@@ -265,12 +278,21 @@ impl HttpClient {
                 None => std::future::pending::<()>().await,
             }
         };
-        match race3(work, canceled, timed_out).await {
-            Race::Work(Ok(response)) => Ok(response),
+        // Until the handler answers, a timeout, a cancellation or this future
+        // being dropped cancels the token the handler got, as in .NET, so
+        // work it started elsewhere (a Task::run, a spawned retry) stops too.
+        let mut guard = CancelOnDrop(Some(&linked));
+        let result = match race3(work, canceled, timed_out).await {
+            Race::Work(Ok(response)) => {
+                guard.0 = None;
+                return Ok(response);
+            }
             Race::Work(Err(e)) => Err(map_error(e)),
             Race::Canceled => Err(Exception::task_canceled()),
             Race::TimedOut => Err(self.timeout_exception()),
-        }
+        };
+        drop(guard);
+        result
     }
 
     fn timeout_exception(&self) -> Exception {
@@ -489,6 +511,17 @@ impl HttpClient {
         let response = self.send_with_token_async(request, cancellation_token).await?;
         ensure_success(&response)?;
         Ok(response)
+    }
+}
+
+/// Cancels the handler's token when dropped while armed.
+struct CancelOnDrop<'a>(Option<&'a CancellationTokenSource>);
+
+impl Drop for CancelOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(source) = self.0 {
+            source.cancel();
+        }
     }
 }
 
