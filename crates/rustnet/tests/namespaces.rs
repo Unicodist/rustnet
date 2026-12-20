@@ -151,3 +151,17 @@ fn uri() -> rustnet::system::Result<()> {
     assert_eq!(builder.uri()?.to_string(), "https://example.com/docs/api/index.html?v=2#top");
     Ok(())
 }
+
+#[cfg(feature = "http")]
+#[test]
+fn system_net_http_namespace() -> rustnet::system::Result<()> {
+    use rustnet::system::net::HttpStatusCode;
+    use rustnet::system::net::http::headers::MediaTypeHeaderValue;
+    use rustnet::system::net::http::{HttpMethod, HttpRequestMessage, HttpResponseMessage, StringContent};
+
+    let mut request = HttpRequestMessage::with_uri(HttpMethod::PUT, "https://example.com/a")?;
+    request.content = Some(StringContent::new("x").into());
+    assert_eq!(MediaTypeHeaderValue::parse("text/plain")?.media_type(), "text/plain");
+    assert!(HttpResponseMessage::with_status(HttpStatusCode::CREATED).is_success_status_code());
+    Ok(())
+}

@@ -53,6 +53,13 @@ impl Version {
         Ok(Version { major: check("major", major)?, minor: check("minor", minor)?, build: -1, revision: -1 })
     }
 
+    /// `new Version(major, minor)` for components known at compile time, so
+    /// versions can be constants (`HttpVersion.Version11`). Unsigned
+    /// components can't be negative, so this can't fail.
+    pub const fn from_major_minor(major: u16, minor: u16) -> Version {
+        Version { major: major as i32, minor: minor as i32, build: -1, revision: -1 }
+    }
+
     /// `new Version(major, minor, build)`.
     pub fn with_build(major: i32, minor: i32, build: i32) -> Result<Version> {
         Ok(Version { build: check("build", build)?, ..Version::new(major, minor)? })
