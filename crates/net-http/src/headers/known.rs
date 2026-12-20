@@ -264,3 +264,9 @@ pub(crate) fn lookup(lower: &str) -> Option<&'static KnownHeader> {
         _ => return None,
     })
 }
+
+/// Whether a (lower-case) header name is a content header, which .NET
+/// moves from the response onto `response.Content.Headers`.
+pub(crate) fn is_content_header(lower: &str) -> bool {
+    lookup(lower).is_some_and(|k| k.category == Category::CONTENT)
+}

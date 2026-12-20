@@ -37,23 +37,36 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod client;
+mod client_handler;
 mod content;
 mod error;
+mod handler;
 pub mod headers;
 mod method;
+mod proxy;
 mod request;
 mod response;
+mod sockets;
 mod status;
 mod util;
 mod version;
 
+pub use client::HttpClient;
+pub use client_handler::HttpClientHandler;
 pub use content::{
     ByteArrayContent, FormUrlEncodedContent, HttpContent, HttpContentStream, MultipartContent,
     MultipartFormDataContent, ReadOnlyMemoryContent, StreamContent, StringContent,
 };
 pub use error::{HttpRequestError, HttpRequestExceptionExt, http_io_exception, http_request_exception};
+pub use handler::{DelegatingHandler, HttpClientFactory, HttpFuture, HttpMessageHandler, HttpMessageInvoker};
 pub use method::HttpMethod;
+pub use proxy::{HttpEnvironmentProxy, IWebProxy, NetworkCredential, WebProxy};
 pub use request::{HttpRequestMessage, HttpRequestOptions, HttpRequestOptionsKey, IntoRequestUri};
 pub use response::HttpResponseMessage;
+pub use sockets::{
+    DecompressionMethods, RemoteCertificate, RemoteCertificateValidationCallback, SocketsHttpHandler,
+    SslClientAuthenticationOptions, SslPolicyErrors,
+};
 pub use status::HttpStatusCode;
 pub use version::{HttpCompletionOption, HttpVersion, HttpVersionPolicy};

@@ -355,5 +355,59 @@ pub(crate) fn decode_string(bytes: &[u8], char_set: Option<&str>) -> Result<Stri
     Ok(encoding.get_string(&bytes[skip..]))
 }
 
+/// The body that is sent for a request: a buffered payload, a stream, or
+/// nothing.
+pub(crate) enum RequestBody {
+    Empty,
+    Full(Option<Bytes>),
+    Stream(SyncWrapper<BoxBody>),
+}
+
+impl RequestBody {
+    pub(crate) fn from_payload(payload: Option<Payload>) -> Result<Self> {
+        Ok(match payload {
+            None => RequestBody::Empty,
+            Some(Payload::Buffered(b)) => RequestBody::Full(Some(b)),
+            Some(Payload::Streaming(s)) => RequestBody::Stream(s),
+            Some(Payload::Consumed) => return Err(consumed()),
+        })
+    }
+}
+
+impl Body for RequestBody {
+    type Data = Bytes;
+    type Error = Exception;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>>>> {
+        use std::task::Poll;
+        match self.get_mut() {
+            RequestBody::Empty => Poll::Ready(None),
+            RequestBody::Full(b) => {
+                Poll::Ready(b.take().filter(|b| !b.is_empty()).map(|b| Ok(http_body::Frame::data(b))))
+            }
+            RequestBody::Stream(s) => std::pin::Pin::new(s.get_mut()).poll_frame(cx),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            RequestBody::Empty => true,
+            RequestBody::Full(b) => b.as_ref().is_none_or(Bytes::is_empty),
+            RequestBody::Stream(_) => false,
+        }
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        match self {
+            RequestBody::Empty => http_body::SizeHint::with_exact(0),
+            RequestBody::Full(b) => http_body::SizeHint::with_exact(b.as_ref().map_or(0, |b| b.len() as u64)),
+            RequestBody::Stream(_) => http_body::SizeHint::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
