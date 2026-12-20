@@ -263,8 +263,11 @@ impl HttpHeaders {
                     Ok(hv) => {
                         self.map.insert(name, hv);
                     }
-                    // Values built by the typed setters never contain new lines.
-                    Err(_) => debug_assert!(false, "typed header value '{text}' is not a valid header value"),
+                    // The typed values refuse control characters, so this can't
+                    // happen; never store half a value if it somehow does.
+                    Err(_) => {
+                        self.map.remove(&name);
+                    }
                 }
             }
             None => {
@@ -749,7 +752,7 @@ impl HttpRequestHeaders {
     /// `From = value`
     pub fn set_from(&mut self, value: Option<&str>) -> Result<()> {
         let value = value.filter(|v| !v.is_empty());
-        if let Some(v) = value.filter(|v| rules::contains_new_line_or_nul(v) || !v.contains('@')) {
+        if let Some(v) = value.filter(|v| v.bytes().any(|b| b.is_ascii_control() && b != b'\t') || !v.contains('@')) {
             return Err(invalid_format(v));
         }
         self.0.set_value(h::FROM, value);

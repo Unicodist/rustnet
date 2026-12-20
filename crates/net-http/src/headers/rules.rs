@@ -47,13 +47,14 @@ fn delimited_length(s: &[u8], start: usize, open: u8, close: u8, nested: bool) -
         match s[i] {
             b'\\' => {
                 // quoted-pair: a backslash escapes any visible char, SP or HTAB.
-                if i + 1 >= s.len() || s[i + 1] == b'\r' || s[i + 1] == b'\n' {
+                if i + 1 >= s.len() || (s[i + 1] < b' ' && s[i + 1] != b'\t') || s[i + 1] == 0x7F {
                     return None;
                 }
                 i += 2;
                 continue;
             }
-            b'\r' | b'\n' => return None,
+            // Control characters (other than HTAB) are never allowed in a header.
+            b if (b < b' ' && b != b'\t') || b == 0x7F => return None,
             b if nested && b == open => depth += 1,
             b if b == close => {
                 depth -= 1;

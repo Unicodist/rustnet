@@ -47,6 +47,10 @@ fn typed_accessors_round_trip() {
     assert_eq!(h.get_values("Connection").unwrap(), ["keep-alive"]);
     assert!(h.connection().add("bad value").is_err());
     h.set_host(Some("example.com:8080")).unwrap();
+    h.set_host(Some("[::1]:80")).unwrap();
+    assert!(h.set_host(Some("[::1]junk")).is_err());
+    assert!(h.set_from(Some("a\u{1}@b")).is_err());
+    h.add("User-Agent", "MyApp / 1.0").unwrap();
     assert!(h.set_host(Some("bad host/")).is_err());
     h.set_if_modified_since(Some(DateTimeOffset::from_unix_time_seconds(784111777).unwrap()));
     assert_eq!(h.get_values("If-Modified-Since").unwrap(), ["Sun, 06 Nov 1994 08:49:37 GMT"]);

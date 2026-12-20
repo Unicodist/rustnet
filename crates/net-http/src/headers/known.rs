@@ -93,7 +93,11 @@ pub(crate) fn is_host(value: &str) -> bool {
     }
     let (host, port) = if let Some(rest) = value.strip_prefix('[') {
         match rest.split_once(']') {
-            Some((_, after)) => ("[]", after.strip_prefix(':')),
+            Some((_, "")) => ("[]", None),
+            Some((_, after)) => match after.strip_prefix(':') {
+                Some(port) => ("[]", Some(port)),
+                None => return false,
+            },
             None => return false,
         }
     } else {

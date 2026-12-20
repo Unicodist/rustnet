@@ -741,11 +741,20 @@ impl HeaderValueElement for ProductInfoHeaderValue {
             let len = if bytes[i] == b'(' {
                 comment_length(bytes, i).unwrap_or(bytes.len() - i)
             } else {
+                let stop = |j: usize| j >= bytes.len() || matches!(bytes[j], b' ' | b'\t' | b'(');
                 let mut j = i;
-                while j < bytes.len() && bytes[j] != b' ' && bytes[j] != b'\t' && bytes[j] != b'(' {
+                while !stop(j) {
                     j += 1;
                 }
                 // `name / version` with spaces around the slash is one product.
+                let after = j + whitespace_length(bytes, j);
+                if !line[i..j].contains('/') && bytes.get(after) == Some(&b'/') {
+                    j = after + 1;
+                    j += whitespace_length(bytes, j);
+                    while !stop(j) {
+                        j += 1;
+                    }
+                }
                 j - i
             };
             out.push(&line[i..i + len.max(1)]);
@@ -1128,7 +1137,7 @@ impl ContentDispositionHeaderValue {
         let encoded = value.map(|v| {
             if is_token(v) {
                 v.to_owned()
-            } else if v.is_ascii() {
+            } else if v.bytes().all(|b| b == b'\t' || (b' '..0x7F).contains(&b)) {
                 quote(v)
             } else {
                 format!("\"=?utf-8?B?{}?=\"", Convert::to_base64_string(v.as_bytes()))
@@ -1607,8 +1616,10 @@ mod tests {
 
     #[test]
     fn products() {
-        let parts = ProductInfoHeaderValue::split_line("Mozilla/5.0 (Windows NT 10.0; (nested)) rustnet/1.0");
-        assert_eq!(parts, vec!["Mozilla/5.0", "(Windows NT 10.0; (nested))", "rustnet/1.0"]);
+        let parts =
+            ProductInfoHeaderValue::split_line("Mozilla/5.0 (Windows NT 10.0; (nested)) rustnet/1.0 MyApp / 2.0");
+        assert_eq!(parts, vec!["Mozilla/5.0", "(Windows NT 10.0; (nested))", "rustnet/1.0", "MyApp / 2.0"]);
+        assert_eq!(ProductInfoHeaderValue::parse("MyApp / 2.0").unwrap().to_string(), "MyApp/2.0");
         let p = ProductInfoHeaderValue::parse("rustnet/1.0").unwrap();
         assert_eq!(p.product().unwrap().version(), Some("1.0"));
         assert!(ProductInfoHeaderValue::from_comment("no parens").is_err());
@@ -1649,6 +1660,8 @@ mod tests {
         let back = ContentDispositionHeaderValue::parse(&cd.to_string()).unwrap();
         assert_eq!(back.file_name().as_deref(), Some("my report.pdf"));
         assert_eq!(back.file_name_star().as_deref(), Some("résumé.pdf"));
+        cd.set_file_name(Some("a\u{1}b"));
+        assert_eq!(cd.file_name().as_deref(), Some("a\u{1}b"), "control characters are MIME-encoded");
         cd.set_file_name(Some("ünï"));
         assert_eq!(cd.file_name().as_deref(), Some("ünï"));
         cd.set_size(Some(10)).unwrap();
