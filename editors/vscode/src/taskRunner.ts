@@ -43,6 +43,8 @@ export async function runTaskToCompletion(task: vscode.Task): Promise<number | u
   });
 }
 
+let runs = 0;
+
 /**
  * Runs `work` as a task whose terminal shows what it writes, so builds for
  * debugging appear in the Terminal panel like any other build. Closing the
@@ -56,11 +58,14 @@ export function runInTaskTerminal<T>(
   outerToken?: vscode.CancellationToken,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const execution = new vscode.CustomExecution(() =>
-      Promise.resolve(new WorkTerminal(work, outerToken, resolve, reject)),
-    );
+    let opened = false;
+    const execution = new vscode.CustomExecution(() => {
+      opened = true;
+      return Promise.resolve(new WorkTerminal(work, outerToken, resolve, reject));
+    });
+    // A unique definition, so a second build of the same target isn't refused as "already active".
     const task = new vscode.Task(
-      { type: "rustnet", command: label },
+      { type: "rustnet", command: label, run: ++runs },
       scope ?? vscode.TaskScope.Workspace,
       label,
       "rustnet",
@@ -72,9 +77,22 @@ export function runInTaskTerminal<T>(
       panel: vscode.TaskPanelKind.Dedicated,
     };
     task.group = vscode.TaskGroup.Build;
-    vscode.tasks
-      .executeTask(task)
-      .then(undefined, (e: unknown) => reject(e instanceof Error ? e : new Error(String(e))));
+    let started: vscode.TaskExecution | undefined;
+    const ended = vscode.tasks.onDidEndTask((e) => {
+      if (e.execution === started) {
+        ended.dispose();
+        if (!opened) {
+          reject(new Error(`VS Code did not run the task "${label}".`));
+        }
+      }
+    });
+    vscode.tasks.executeTask(task).then(
+      (e) => (started = e),
+      (e: unknown) => {
+        ended.dispose();
+        reject(e instanceof Error ? e : new Error(String(e)));
+      },
+    );
   });
 }
 

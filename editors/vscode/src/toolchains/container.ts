@@ -405,7 +405,12 @@ function cargoRunArgs(
   mapper: PathMapper,
   manifest: string,
   command: readonly string[],
-  options: Pick<RunOptions, "interactive" | "name"> & { image?: string; workdir?: string },
+  options: Pick<RunOptions, "interactive" | "name"> & {
+    image?: string;
+    workdir?: string;
+    /** Whether this container runs the user's program (and so gets rustnet.container.runArgs). */
+    runsProgram?: boolean;
+  },
 ): string[] {
   const toContainer = (hostPath: string) => {
     const mapped = mapper.toContainer(hostPath);
@@ -425,10 +430,13 @@ function cargoRunArgs(
       workdir: options.workdir ?? toContainer(path.dirname(manifest)),
       env: { ...config.env, CARGO_TARGET_DIR: targetDir },
       cargoHomeDir: `${targetDir}/cargo-home`,
+      rustupHomeDir: hasToolchainFile(manifest) ? `${targetDir}/rustup-home` : undefined,
       command,
       interactive: options.interactive,
       name: options.name,
-      extraArgs: config.runArgs,
+      // Published ports, names and the like belong to the program's container only: a build
+      // running next to a live debug session must not claim the same port.
+      extraArgs: options.runsProgram === true ? config.runArgs : [],
     },
     host,
   );
@@ -476,7 +484,10 @@ export async function containerTaskProcess(
   }
   return {
     command: config.enginePath,
-    args: cargoRunArgs(config, host, mapper, request.manifest, ["cargo", ...cargo], { interactive: true }),
+    args: cargoRunArgs(config, host, mapper, request.manifest, ["cargo", ...cargo], {
+      interactive: true,
+      runsProgram: request.command === "run",
+    }),
     cwd: path.dirname(request.manifest),
   };
 }
@@ -522,6 +533,21 @@ async function hostInfo(config: ContainerSettings): Promise<HostInfo> {
     info.catch(() => hostInfos.delete(config.enginePath));
   }
   return info;
+}
+
+/**
+ * Whether a `rust-toolchain(.toml)` pins the toolchain for the project (in
+ * its folder or any above it), which rustup then installs.
+ */
+function hasToolchainFile(manifest: string): boolean {
+  for (let dir = path.dirname(manifest); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, "rust-toolchain.toml")) || fs.existsSync(path.join(dir, "rust-toolchain"))) {
+      return true;
+    }
+    if (path.dirname(dir) === dir) {
+      return false;
+    }
+  }
 }
 
 /** The nearest folder above the manifest whose Cargo.toml declares `[workspace]`. */

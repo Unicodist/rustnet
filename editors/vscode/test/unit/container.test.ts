@@ -67,6 +67,14 @@ describe("runArgs", () => {
     ]);
   });
 
+  it("gives the host user a rustup home when the project pins a toolchain", () => {
+    const host: HostInfo = { platform: "linux", uid: 1000, gid: 1000, rootless: false };
+    const args = runArgs({ ...options, rustupHomeDir: "/src/app/target/rustnet-container/rustup-home" }, host);
+    assert.ok(args.includes("RUSTUP_HOME=/src/app/target/rustnet-container/rustup-home"));
+    const rootless = runArgs({ ...options, rustupHomeDir: "/x" }, { ...host, rootless: true });
+    assert.ok(!rootless.some((a) => a.startsWith("RUSTUP_HOME=")));
+  });
+
   it("shares the cargo cache volume when the engine maps users itself", () => {
     const host: HostInfo = { platform: "darwin", uid: 501, gid: 20, rootless: false };
     const args = runArgs(

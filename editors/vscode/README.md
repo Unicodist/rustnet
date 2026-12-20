@@ -84,7 +84,9 @@ The `rustnet` task type runs `build`, `run`, `test` and `clean` with the selecte
   Windows), so file paths in build output and debug info match your editor's.
 - Container builds go to `target/rustnet-container`, next to (not mixed with) your host builds. Cargo's download cache
   is a shared `rustnet-cargo-home` volume; on Linux with a rootful engine, builds run as your user (so you own the
-  output) and the cache lives in `target/rustnet-container/cargo-home` instead.
+  output) and the cache lives in `target/rustnet-container/cargo-home` instead. A toolchain pinned with
+  `rust-toolchain.toml` is then installed into `target/rustnet-container/rustup-home`, since the image's own rustup
+  folder belongs to root.
 - For debugging, the program starts in a container under `lldb-server`, in a terminal named after the session, and
   CodeLLDB connects to it through a port published on `127.0.0.1` only. The container is removed when the session
   ends; **Restart** reconnects to a fresh run of the same build. Start the session again (F5) to rebuild.

@@ -40,9 +40,12 @@ export async function resolveProject(
   }
 
   const active = vscode.window.activeTextEditor?.document;
-  if (active?.uri.scheme === "file" && active.languageId === "rust") {
-    const scope = vscode.workspace.getWorkspaceFolder(active.uri);
-    const manifest = nearestManifest(path.dirname(active.uri.fsPath), scope?.uri.fsPath);
+  // Only files of the workspace count: a dependency's source opened with Go to Definition
+  // lives in cargo's registry, and its crate is not the project.
+  const activeScope = active?.uri.scheme === "file" ? vscode.workspace.getWorkspaceFolder(active.uri) : undefined;
+  if (active !== undefined && activeScope !== undefined && active.languageId === "rust") {
+    const scope = activeScope;
+    const manifest = nearestManifest(path.dirname(active.uri.fsPath), scope.uri.fsPath);
     if (manifest !== undefined) {
       return { manifest, scope };
     }

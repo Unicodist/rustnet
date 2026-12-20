@@ -44,6 +44,12 @@ export interface RunOptions {
    * instead, since a root-owned volume would not be writable.
    */
   readonly cargoHomeDir?: string;
+  /**
+   * A writable rustup home for containers that run as the host user, used
+   * when the project pins a toolchain (rust-toolchain.toml) that rustup has to
+   * install: the image's own rustup home belongs to root.
+   */
+  readonly rustupHomeDir?: string;
   readonly mounts: readonly Mount[];
   readonly workdir: string;
   readonly env: Readonly<Record<string, string>>;
@@ -104,6 +110,9 @@ export function runArgs(options: RunOptions, host: HostInfo): string[] {
   if (userArgs(host).length > 0) {
     // The host user has no home in the image.
     env.HOME ??= "/tmp";
+    if (options.rustupHomeDir !== undefined) {
+      env.RUSTUP_HOME = options.rustupHomeDir;
+    }
   }
   for (const [name, value] of Object.entries(env)) {
     args.push("-e", `${name}=${value}`);
