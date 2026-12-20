@@ -1,0 +1,79 @@
+{
+  "packages": [
+    {
+      "name": "hello",
+      "version": "0.1.0",
+      "id": "path+file:///work/hello#0.1.0",
+      "license": null,
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": ["lib"],
+          "crate_types": ["lib"],
+          "name": "hello",
+          "src_path": "/work/hello/src/lib.rs",
+          "edition": "2021",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        },
+        {
+          "kind": ["bin"],
+          "crate_types": ["bin"],
+          "name": "hello",
+          "src_path": "/work/hello/src/main.rs",
+          "edition": "2021",
+          "doc": true,
+          "doctest": false,
+          "test": true
+        },
+        {
+          "kind": ["example"],
+          "crate_types": ["bin"],
+          "name": "demo",
+          "src_path": "/work/hello/examples/demo.rs",
+          "edition": "2021",
+          "doc": false,
+          "doctest": false,
+          "test": false
+        },
+        {
+          "kind": ["test"],
+          "crate_types": ["bin"],
+          "name": "smoke",
+          "src_path": "/work/hello/tests/smoke.rs",
+          "edition": "2021",
+          "doc": false,
+          "doctest": false,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "/work/hello/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2021",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    }
+  ],
+  "workspace_members": ["path+file:///work/hello#0.1.0"],
+  "workspace_default_members": ["path+file:///work/hello#0.1.0"],
+  "resolve": null,
+  "target_directory": "/work/hello/target",
+  "build_directory": "/work/hello/target",
+  "version": 1,
+  "workspace_root": "/work/hello",
+  "metadata": null
+}

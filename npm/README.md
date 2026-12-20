@@ -36,6 +36,7 @@ in the same folder. `npm uninstall -g @rustnet/cli` removes it all.
 | `rustnet list package` | List packages with requested and resolved versions. | `dotnet list package` |
 | `rustnet add/remove/list reference <path>` | Manage project-to-project references. | `dotnet add reference` |
 | `rustnet sdk check/install/update/uninstall` | Show or manage the Rust toolchain rustnet uses. | `dotnet sdk check` |
+| `rustnet sdk env` | Print, as JSON, where that toolchain is and the environment its tools need (for editors). | — |
 | `rustnet --info` | Show version and toolchain information. | `dotnet --info` |
 
 Build commands take the dotnet options: `-c Debug|Release`, `-r <runtime>`

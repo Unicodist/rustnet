@@ -156,3 +156,56 @@ jobs:
           rustnet --version
           rustnet new console -n SmokeApp --rustnet-path "$GITHUB_WORKSPACE"
           test "$(rustnet run --project SmokeApp -v q)" = "Hello, World!"
+          rustnet sdk env | node -e 'const env = JSON.parse(require("fs").readFileSync(0, "utf8")); if (!env.installed || !env.cargo) process.exit(1)'
+
+  vscode:
+    name: VS Code extension (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: Build the rustnet CLI for the extension
+        working-directory: .
+        run: cargo build -p rustnet-cli --locked
+      - name: Container debugging end to end (Docker and the host's lldb)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y lldb
+          docker pull docker.io/library/rust:1-slim-bookworm
+          npm run test:e2e
+        env:
+          RUSTNET_E2E_IMAGE: docker.io/library/rust:1-slim-bookworm
+      - name: Run and debug inside VS Code with CodeLLDB
+        run: |
+          cli="$GITHUB_WORKSPACE/target/debug/rustnet${{ runner.os == 'Windows' && '.exe' || '' }}"
+          if [ "$RUNNER_OS" = Windows ]; then cli=$(cygpath -w "$cli"); fi
+          export RUSTNET_CLI="$cli"
+          if [ "$RUNNER_OS" = Linux ]; then
+            export RUSTNET_TEST_CONTAINER=docker RUSTNET_TEST_IMAGE=docker.io/library/rust:1-slim-bookworm
+            xvfb-run -a npm run test:integration
+          else
+            npm run test:integration
+          fi
+      - run: npm run package
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: rustnet-vscode-vsix
+          path: editors/vscode/rustnet-vscode.vsix

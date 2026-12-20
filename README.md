@@ -44,6 +44,12 @@ rustnet run
 See [npm/README.md](npm/README.md) for every command, and
 `.github/workflows/release-cli.yml` for building and publishing the packages.
 
+## VS Code
+
+The extension in [editors/vscode](editors/vscode) runs and debugs rustnet apps
+(through CodeLLDB) with the CLI's Rust or inside a Docker or Podman Rust
+container.
+
 ## Crates
 
 | Crate | .NET namespace | Contents |

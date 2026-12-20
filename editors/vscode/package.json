@@ -1,0 +1,446 @@
+{
+  "name": "rustnet-vscode",
+  "displayName": "rustnet",
+  "description": "Run and debug rustnet apps with the rustnet CLI's Rust or a Rust container (Docker or Podman).",
+  "version": "0.1.0",
+  "publisher": "rustnet",
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Unicodist/rustnet.git",
+    "directory": "editors/vscode"
+  },
+  "homepage": "https://github.com/Unicodist/rustnet/tree/main/editors/vscode#readme",
+  "bugs": "https://github.com/Unicodist/rustnet/issues",
+  "engines": {
+    "vscode": "^1.90.0",
+    "node": ">=22"
+  },
+  "categories": [
+    "Debuggers",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "rustnet",
+    "rust",
+    "dotnet",
+    "debug",
+    "docker",
+    "podman"
+  ],
+  "extensionDependencies": [
+    "vadimcn.vscode-lldb"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/Cargo.toml",
+    "onDebugResolve:rustnet",
+    "onDebugDynamicConfigurations:rustnet",
+    "onDebugInitialConfigurations"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Building and running a project executes its code and build scripts."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "rustnet.selectToolchain",
+        "title": "Select Toolchain",
+        "category": "rustnet"
+      },
+      {
+        "command": "rustnet.run",
+        "title": "Run Project",
+        "category": "rustnet",
+        "icon": "$(play)"
+      },
+      {
+        "command": "rustnet.debug",
+        "title": "Debug Project",
+        "category": "rustnet",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "rustnet.build",
+        "title": "Build Project",
+        "category": "rustnet"
+      },
+      {
+        "command": "rustnet.test",
+        "title": "Test Project",
+        "category": "rustnet"
+      },
+      {
+        "command": "rustnet.installCli",
+        "title": "Install the rustnet CLI",
+        "category": "rustnet"
+      },
+      {
+        "command": "rustnet.installSdk",
+        "title": "Install the Rust Toolchain for the rustnet CLI",
+        "category": "rustnet"
+      },
+      {
+        "command": "rustnet.cleanContainers",
+        "title": "Remove Container Images, Caches and Debug Containers",
+        "category": "rustnet"
+      },
+      {
+        "command": "rustnet.showOutput",
+        "title": "Show Output",
+        "category": "rustnet"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "rustnet.run",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "rustnet.debug",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "rustnet.build",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "rustnet.test",
+          "when": "isWorkspaceTrusted"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "rustnet.run",
+          "when": "resourceLangId == rust && isWorkspaceTrusted",
+          "group": "navigation@1"
+        },
+        {
+          "command": "rustnet.debug",
+          "when": "resourceLangId == rust && isWorkspaceTrusted",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "rustnet",
+      "properties": {
+        "rustnet.toolchain": {
+          "type": "string",
+          "enum": [
+            "cli",
+            "container"
+          ],
+          "enumDescriptions": [
+            "The Rust that the rustnet CLI uses: your own Rust install if there is one, otherwise the CLI's private copy.",
+            "Rust inside a container, run with Docker or Podman (see rustnet.container.engine)."
+          ],
+          "default": "cli",
+          "markdownDescription": "Where rustnet builds, runs and debugs your projects. A launch configuration can override this with its `toolchain` attribute.",
+          "scope": "resource"
+        },
+        "rustnet.cli.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `rustnet` executable. Leave empty to find it on `PATH` (including an `npm install -g @rustnet/cli`).",
+          "scope": "machine-overridable"
+        },
+        "rustnet.container.engine": {
+          "type": "string",
+          "enum": [
+            "docker",
+            "podman"
+          ],
+          "default": "docker",
+          "description": "The container engine that runs the Rust container.",
+          "scope": "machine-overridable"
+        },
+        "rustnet.container.enginePath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `docker` or `podman` executable. Leave empty to find it on `PATH`.",
+          "scope": "machine-overridable"
+        },
+        "rustnet.container.image": {
+          "type": "string",
+          "default": "docker.io/library/rust:1",
+          "markdownDescription": "The image that builds and runs your project. It needs `cargo` on `PATH`. For debugging, rustnet derives an image from it with `lldb-server` added (with `apt-get`, `apk`, `dnf`, `microdnf` or `zypper`); an image that already has `lldb-server` is used as it is. Use a full name (`docker.io/library/rust:1`) so Podman doesn't ask which registry to use.",
+          "scope": "resource"
+        },
+        "rustnet.container.runArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra arguments for `docker run` / `podman run`, for example `[\"-p\", \"8080:8080\"]` to publish a port or `[\"-v\", \"/data:/data\"]` to mount a folder. Linux and macOS mount your project at the same path inside the container, so extra mounts of host folders can use the same path too.",
+          "scope": "resource"
+        },
+        "rustnet.container.buildArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra arguments for `docker build` / `podman build` when rustnet derives the debugging image, for example `[\"--network\", \"host\"]` behind a proxy.",
+          "scope": "machine-overridable"
+        },
+        "rustnet.container.env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Environment variables set inside the container for builds, runs and debugging.",
+          "scope": "resource"
+        },
+        "rustnet.configuration": {
+          "type": "string",
+          "default": "Debug",
+          "markdownDescription": "The build configuration for Run, Debug, Build and Test: `Debug`, `Release`, or a custom cargo profile name.",
+          "scope": "resource"
+        }
+      }
+    },
+    "taskDefinitions": [
+      {
+        "type": "rustnet",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "build",
+              "run",
+              "test",
+              "clean"
+            ],
+            "description": "The rustnet command to run."
+          },
+          "project": {
+            "type": "string",
+            "description": "The project folder or Cargo.toml. Defaults to the workspace folder."
+          },
+          "bin": {
+            "type": "string",
+            "description": "For run: the executable to run when the project has more than one."
+          },
+          "configuration": {
+            "type": "string",
+            "description": "Debug, Release or a custom cargo profile name. Defaults to the rustnet.configuration setting."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Arguments for the app (run), the test harness (test) or cargo (build, clean)."
+          },
+          "toolchain": {
+            "type": "string",
+            "enum": [
+              "cli",
+              "container"
+            ],
+            "description": "Overrides the rustnet.toolchain setting."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "rustnet",
+        "label": "rustnet (rustc diagnostics)",
+        "owner": "rustnet",
+        "source": "rustc",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": [
+          {
+            "regexp": "^(warning|warn|error)(?:\\[(\\S+)\\])?: (.*)$",
+            "severity": 1,
+            "code": 2,
+            "message": 3
+          },
+          {
+            "regexp": "^\\s*-->\\s+(.+?):(\\d+):(\\d+)\\s*$",
+            "file": 1,
+            "line": 2,
+            "column": 3
+          }
+        ]
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "rustnet",
+        "label": "rustnet",
+        "languages": [
+          "rust"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "The project folder or its Cargo.toml.",
+                "default": "${workspaceFolder}"
+              },
+              "bin": {
+                "type": "string",
+                "description": "The executable (bin target) to debug. Asked for when the project has several."
+              },
+              "example": {
+                "type": "string",
+                "description": "Debug this example instead of an executable."
+              },
+              "test": {
+                "type": "string",
+                "description": "Debug this integration test (a file in tests/) instead of an executable."
+              },
+              "lib": {
+                "type": "boolean",
+                "description": "Debug the library's unit tests instead of an executable.",
+                "default": true
+              },
+              "package": {
+                "type": "string",
+                "description": "The workspace member to build, when the project is a workspace."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments for the program (for tests: the test harness, for example a test name filter and --exact).",
+                "default": []
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables for the program.",
+                "default": {}
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The program's working directory. Defaults to the project folder."
+              },
+              "configuration": {
+                "type": "string",
+                "description": "Debug (default), Release, or a custom cargo profile name."
+              },
+              "cargoArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Extra arguments for the cargo build, for example [\"--features\", \"tracing\"].",
+                "default": []
+              },
+              "toolchain": {
+                "type": "string",
+                "enum": [
+                  "cli",
+                  "container"
+                ],
+                "description": "Overrides the rustnet.toolchain setting for this configuration."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the program's entry point.",
+                "default": false
+              },
+              "lldb": {
+                "type": "object",
+                "description": "Extra CodeLLDB launch attributes (terminal, expressions, initCommands, sourceMap, ...), merged into the configuration rustnet starts."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "rustnet",
+            "request": "launch",
+            "name": "rustnet: Debug",
+            "project": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "rustnet: Debug an executable",
+            "description": "Build and debug a bin target with the selected toolchain.",
+            "body": {
+              "type": "rustnet",
+              "request": "launch",
+              "name": "rustnet: Debug ${1:app}",
+              "project": "^\"\\${workspaceFolder}\"",
+              "bin": "${1:app}",
+              "args": []
+            }
+          },
+          {
+            "label": "rustnet: Debug unit tests",
+            "description": "Build and debug a library's unit tests.",
+            "body": {
+              "type": "rustnet",
+              "request": "launch",
+              "name": "rustnet: Debug unit tests",
+              "project": "^\"\\${workspaceFolder}\"",
+              "lib": true,
+              "args": []
+            }
+          },
+          {
+            "label": "rustnet: Debug in a container",
+            "description": "Build and debug inside the Rust container (Docker or Podman).",
+            "body": {
+              "type": "rustnet",
+              "request": "launch",
+              "name": "rustnet: Debug in container",
+              "project": "^\"\\${workspaceFolder}\"",
+              "toolchain": "container"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run bundle -- --minify",
+    "bundle": "node esbuild.mjs",
+    "compile": "tsc -p .",
+    "watch": "node esbuild.mjs --watch",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write .",
+    "test": "npm run compile && node --test \"out/test/unit/**/*.test.js\"",
+    "test:integration": "npm run compile && npm run bundle && vscode-test",
+    "package": "vsce package --no-dependencies --out rustnet-vscode.vsix",
+    "test:e2e": "npm run compile && node --test --test-concurrency=1 \"out/test/e2e/**/*.test.js\""
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.20.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/test-cli": "^0.0.16",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.0.0",
+    "prettier": "^3.6.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}
