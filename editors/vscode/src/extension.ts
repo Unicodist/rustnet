@@ -21,7 +21,7 @@ import { cleanContainerState } from "./toolchains/container";
 let sessions: DebugSessions | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
-  const output = vscode.window.createOutputChannel("rustnet", { log: true });
+  const output = mirrorToConsole(vscode.window.createOutputChannel("rustnet", { log: true }));
   const diagnostics = vscode.languages.createDiagnosticCollection("rustnet");
   const services: Services = { output, storage: context.globalStorageUri, diagnostics };
   sessions = new DebugSessions();
@@ -68,6 +68,29 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }),
   );
+}
+
+/**
+ * With RUSTNET_LOG_TO_CONSOLE set (the integration tests set it), the output
+ * channel's messages also go to the extension host's console.
+ */
+function mirrorToConsole(channel: vscode.LogOutputChannel): vscode.LogOutputChannel {
+  if (process.env.RUSTNET_LOG_TO_CONSOLE === undefined) {
+    return channel;
+  }
+  const levels = ["trace", "debug", "info", "warn", "error"] as const;
+  return new Proxy(channel, {
+    get(target, key, receiver) {
+      const value: unknown = Reflect.get(target, key, receiver);
+      if (typeof key === "string" && (levels as readonly string[]).includes(key) && typeof value === "function") {
+        return (message: unknown, ...args: unknown[]) => {
+          console.log(`[rustnet ${key}]`, message instanceof Error ? message.message : message, ...args);
+          return (value as (...a: unknown[]) => unknown).call(target, message, ...args);
+        };
+      }
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
 }
 
 export async function deactivate(): Promise<void> {

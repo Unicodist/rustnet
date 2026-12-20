@@ -31,17 +31,30 @@ async function debugToBreakpoint(config: vscode.DebugConfiguration, timeoutMs: n
   const disposables: vscode.Disposable[] = [];
   try {
     return await new Promise<{ total: string }>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("the debug session did not finish in time")), timeoutMs);
+      const timer = setTimeout(() => {
+        const terminals = vscode.window.terminals.map((t) => t.name).join(", ");
+        const session = vscode.debug.activeDebugSession;
+        reject(
+          new Error(
+            `the debug session did not finish in time (stopped at breakpoint: ${total ?? "no"}; ` +
+              `active session: ${session === undefined ? "none" : `${session.type} ${session.name}`}; terminals: ${terminals})`,
+          ),
+        );
+      }, timeoutMs);
       let total: string | undefined;
       disposables.push(
         vscode.debug.registerDebugAdapterTrackerFactory("lldb", {
           createDebugAdapterTracker(session) {
             return {
+              onWillReceiveMessage: (message: unknown) => console.log(`[dap ->] ${JSON.stringify(message)}`),
+              onError: (error: Error) => console.log(`[dap error] ${error.message}`),
+              onExit: (code: number | undefined) => console.log(`[dap exit] ${String(code)}`),
               onDidSendMessage: (message: {
                 type?: string;
                 event?: string;
                 body?: { threadId?: number; reason?: string };
               }) => {
+                console.log(`[dap <-] ${JSON.stringify(message).slice(0, 500)}`);
                 if (message.type !== "event" || message.event !== "stopped" || message.body?.reason !== "breakpoint") {
                   return;
                 }
