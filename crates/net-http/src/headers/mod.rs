@@ -660,31 +660,48 @@ macro_rules! general_headers {
     () => {
         single!(
             /// `CacheControl`
-            cache_control, set_cache_control, h::CACHE_CONTROL, CacheControlHeaderValue
+            cache_control,
+            set_cache_control,
+            h::CACHE_CONTROL,
+            CacheControlHeaderValue
         );
         list!(
             /// `Connection`
-            connection, h::CONNECTION, String
+            connection,
+            h::CONNECTION,
+            String
         );
         bool_token!(
             /// `ConnectionClose`: whether `Connection` contains `close`.
-            connection_close, set_connection_close, h::CONNECTION, "close"
+            connection_close,
+            set_connection_close,
+            h::CONNECTION,
+            "close"
         );
         date!(
             /// `Date`
-            date, set_date, h::DATE
+            date,
+            set_date,
+            h::DATE
         );
         list!(
             /// `Pragma`
-            pragma, h::PRAGMA, NameValueHeaderValue
+            pragma,
+            h::PRAGMA,
+            NameValueHeaderValue
         );
         list!(
             /// `Trailer`
-            trailer, h::TRAILER, String
+            trailer,
+            h::TRAILER,
+            String
         );
         bool_token!(
             /// `TransferEncodingChunked`: whether `Transfer-Encoding` contains `chunked`.
-            transfer_encoding_chunked, set_transfer_encoding_chunked, h::TRANSFER_ENCODING, "chunked"
+            transfer_encoding_chunked,
+            set_transfer_encoding_chunked,
+            h::TRANSFER_ENCODING,
+            "chunked"
         );
     };
 }
@@ -693,55 +710,85 @@ impl HttpRequestHeaders {
     general_headers!();
     list!(
         /// `Accept`
-        accept, h::ACCEPT, MediaTypeWithQualityHeaderValue
+        accept,
+        h::ACCEPT,
+        MediaTypeWithQualityHeaderValue
     );
     list!(
         /// `AcceptCharset`
-        accept_charset, h::ACCEPT_CHARSET, StringWithQualityHeaderValue
+        accept_charset,
+        h::ACCEPT_CHARSET,
+        StringWithQualityHeaderValue
     );
     list!(
         /// `AcceptEncoding`
-        accept_encoding, h::ACCEPT_ENCODING, StringWithQualityHeaderValue
+        accept_encoding,
+        h::ACCEPT_ENCODING,
+        StringWithQualityHeaderValue
     );
     list!(
         /// `AcceptLanguage`
-        accept_language, h::ACCEPT_LANGUAGE, StringWithQualityHeaderValue
+        accept_language,
+        h::ACCEPT_LANGUAGE,
+        StringWithQualityHeaderValue
     );
     single!(
         /// `Authorization`
-        authorization, set_authorization, h::AUTHORIZATION, AuthenticationHeaderValue
+        authorization,
+        set_authorization,
+        h::AUTHORIZATION,
+        AuthenticationHeaderValue
     );
     single!(
         /// `ProxyAuthorization`
-        proxy_authorization, set_proxy_authorization, h::PROXY_AUTHORIZATION, AuthenticationHeaderValue
+        proxy_authorization,
+        set_proxy_authorization,
+        h::PROXY_AUTHORIZATION,
+        AuthenticationHeaderValue
     );
     bool_token!(
         /// `ExpectContinue`: whether `Expect` contains `100-continue`.
-        expect_continue, set_expect_continue, h::EXPECT, "100-continue"
+        expect_continue,
+        set_expect_continue,
+        h::EXPECT,
+        "100-continue"
     );
     list!(
         /// `IfMatch`
-        if_match, h::IF_MATCH, EntityTagHeaderValue
+        if_match,
+        h::IF_MATCH,
+        EntityTagHeaderValue
     );
     list!(
         /// `IfNoneMatch`
-        if_none_match, h::IF_NONE_MATCH, EntityTagHeaderValue
+        if_none_match,
+        h::IF_NONE_MATCH,
+        EntityTagHeaderValue
     );
     date!(
         /// `IfModifiedSince`
-        if_modified_since, set_if_modified_since, h::IF_MODIFIED_SINCE
+        if_modified_since,
+        set_if_modified_since,
+        h::IF_MODIFIED_SINCE
     );
     date!(
         /// `IfUnmodifiedSince`
-        if_unmodified_since, set_if_unmodified_since, h::IF_UNMODIFIED_SINCE
+        if_unmodified_since,
+        set_if_unmodified_since,
+        h::IF_UNMODIFIED_SINCE
     );
     single!(
         /// `Range`
-        range, set_range, h::RANGE, RangeHeaderValue
+        range,
+        set_range,
+        h::RANGE,
+        RangeHeaderValue
     );
     list!(
         /// `UserAgent`
-        user_agent, h::USER_AGENT, ProductInfoHeaderValue
+        user_agent,
+        h::USER_AGENT,
+        ProductInfoHeaderValue
     );
 
     /// `From`: the user's e-mail address.
@@ -800,31 +847,47 @@ impl HttpResponseHeaders {
     general_headers!();
     list!(
         /// `AcceptRanges`
-        accept_ranges, h::ACCEPT_RANGES, String
+        accept_ranges,
+        h::ACCEPT_RANGES,
+        String
     );
     single!(
         /// `ETag`
-        e_tag, set_e_tag, h::ETAG, EntityTagHeaderValue
+        e_tag,
+        set_e_tag,
+        h::ETAG,
+        EntityTagHeaderValue
     );
     list!(
         /// `ProxyAuthenticate`
-        proxy_authenticate, h::PROXY_AUTHENTICATE, AuthenticationHeaderValue
+        proxy_authenticate,
+        h::PROXY_AUTHENTICATE,
+        AuthenticationHeaderValue
     );
     single!(
         /// `RetryAfter`
-        retry_after, set_retry_after, h::RETRY_AFTER, RetryConditionHeaderValue
+        retry_after,
+        set_retry_after,
+        h::RETRY_AFTER,
+        RetryConditionHeaderValue
     );
     list!(
         /// `Server`
-        server, h::SERVER, ProductInfoHeaderValue
+        server,
+        h::SERVER,
+        ProductInfoHeaderValue
     );
     list!(
         /// `Vary`
-        vary, h::VARY, String
+        vary,
+        h::VARY,
+        String
     );
     list!(
         /// `WwwAuthenticate`
-        www_authenticate, h::WWW_AUTHENTICATE, AuthenticationHeaderValue
+        www_authenticate,
+        h::WWW_AUTHENTICATE,
+        AuthenticationHeaderValue
     );
 
     /// `Age`
@@ -851,35 +914,54 @@ impl HttpResponseHeaders {
 impl HttpContentHeaders {
     list!(
         /// `Allow`
-        allow, h::ALLOW, String
+        allow,
+        h::ALLOW,
+        String
     );
     single!(
         /// `ContentDisposition`
-        content_disposition, set_content_disposition, h::CONTENT_DISPOSITION, ContentDispositionHeaderValue
+        content_disposition,
+        set_content_disposition,
+        h::CONTENT_DISPOSITION,
+        ContentDispositionHeaderValue
     );
     list!(
         /// `ContentEncoding`
-        content_encoding, h::CONTENT_ENCODING, String
+        content_encoding,
+        h::CONTENT_ENCODING,
+        String
     );
     list!(
         /// `ContentLanguage`
-        content_language, h::CONTENT_LANGUAGE, String
+        content_language,
+        h::CONTENT_LANGUAGE,
+        String
     );
     single!(
         /// `ContentRange`
-        content_range, set_content_range, h::CONTENT_RANGE, ContentRangeHeaderValue
+        content_range,
+        set_content_range,
+        h::CONTENT_RANGE,
+        ContentRangeHeaderValue
     );
     single!(
         /// `ContentType`
-        content_type, set_content_type, h::CONTENT_TYPE, MediaTypeHeaderValue
+        content_type,
+        set_content_type,
+        h::CONTENT_TYPE,
+        MediaTypeHeaderValue
     );
     date!(
         /// `Expires`
-        expires, set_expires, h::EXPIRES
+        expires,
+        set_expires,
+        h::EXPIRES
     );
     date!(
         /// `LastModified`
-        last_modified, set_last_modified, h::LAST_MODIFIED
+        last_modified,
+        set_last_modified,
+        h::LAST_MODIFIED
     );
 
     /// `ContentLength`
