@@ -33,6 +33,16 @@ fn version_and_help() {
     assert!(text(&out.stderr).contains("Usage: rustnet"));
 }
 
+/// Cargo parses every `Cargo.toml` in a git dependency and reports the ones it
+/// can't read, so users would see errors about template placeholders.
+#[test]
+fn template_manifests_are_not_named_cargo_toml() {
+    for template in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/templates")).unwrap() {
+        let manifest = template.unwrap().path().join("Cargo.toml");
+        assert!(!manifest.exists(), "rename {} to Cargo.toml.template", manifest.display());
+    }
+}
+
 #[test]
 fn new_lists_templates() {
     let dir = tempfile::tempdir().unwrap();
