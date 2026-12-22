@@ -146,7 +146,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/artifacts/${{ matrix.platform }}" "$RUNNER_TEMP/tarballs"
           cp target/release/rustnet${{ runner.os == 'Windows' && '.exe' || '' }} "$RUNNER_TEMP/artifacts/${{ matrix.platform }}/"
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' crates/cli/Cargo.toml)
           node npm/scripts/build-packages.mjs --version "$version" --artifacts "$RUNNER_TEMP/artifacts" --out "$RUNNER_TEMP/npm" --allow-missing
           cd "$RUNNER_TEMP/tarballs"
           npm pack "$RUNNER_TEMP/npm/${{ matrix.platform }}" "$RUNNER_TEMP/npm/cli"
