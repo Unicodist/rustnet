@@ -1,0 +1,69 @@
+# The checks that run once per operating system, shared by ci.yml and macos.yml.
+name: Platforms
+
+on:
+  workflow_call:
+    inputs:
+      test:
+        description: JSON list of { os, toolchain } to run the test suite on
+        type: string
+        required: true
+      cli:
+        description: JSON list of { os, platform } to try the CLI's npm package on
+        type: string
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.toolchain }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.test) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-targets --all-features
+      - run: cargo test --workspace --doc --all-features
+
+  cli-npm:
+    name: cli npm package (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.cli) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo build -p rustnet-cli --release --locked
+      - name: Assemble and install the npm packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/artifacts/${{ matrix.platform }}" "$RUNNER_TEMP/tarballs"
+          cp target/release/rustnet${{ runner.os == 'Windows' && '.exe' || '' }} "$RUNNER_TEMP/artifacts/${{ matrix.platform }}/"
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' crates/cli/Cargo.toml)
+          node npm/scripts/build-packages.mjs --version "$version" --artifacts "$RUNNER_TEMP/artifacts" --out "$RUNNER_TEMP/npm" --allow-missing
+          cd "$RUNNER_TEMP/tarballs"
+          npm pack "$RUNNER_TEMP/npm/${{ matrix.platform }}" "$RUNNER_TEMP/npm/cli"
+          npm install -g ./*.tgz
+      - name: Create, build and run an app through the installed command
+        working-directory: ${{ runner.temp }}
+        run: |
+          rustnet --version
+          rustnet new console -n SmokeApp --rustnet-path "$GITHUB_WORKSPACE"
+          test "$(rustnet run --project SmokeApp -v q)" = "Hello, World!"
