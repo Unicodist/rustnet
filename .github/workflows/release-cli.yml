@@ -1,9 +1,11 @@
 # Builds the rustnet CLI for every platform in npm/platforms.json and
 # assembles the npm packages (@rustnet/cli plus one package per platform).
 #
-# - Push a tag `cli-v<version>` (matching crates/cli/Cargo.toml) to build, attach
-#   the npm tarballs and executables to a GitHub release, and stop there.
-#   Publish them yourself with `npm publish <tarball>`, platform packages first.
+# - Push a `release/*` branch, such as release/cli-0.1.0-beta.1, to build,
+#   attach the npm tarballs and executables to a GitHub release, and stop there.
+#   The version comes from crates/cli/Cargo.toml, and the release creates the
+#   tag cli-v<version>. If a build fails, push the fix to the same branch.
+#   Publish the tarballs yourself with `npm publish`, platform packages first.
 #   A version like 0.1.0-beta.1 makes a GitHub prerelease, and its packages go
 #   to the npm dist-tag `beta` instead of `latest`.
 # - Or run this workflow by hand with "publish" checked to also publish to
@@ -13,7 +15,7 @@ name: Release CLI
 
 on:
   push:
-    tags: ["cli-v*"]
+    branches: ["release/**"]
   workflow_dispatch:
     inputs:
       publish:
@@ -23,6 +25,11 @@ on:
 
 permissions:
   contents: read
+
+# A newer push to a release branch replaces the build in progress.
+concurrency:
+  group: release-cli-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -39,8 +46,8 @@ jobs:
         run: |
           echo "platforms=$(jq -c . npm/platforms.json)" >> "$GITHUB_OUTPUT"
           version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' crates/cli/Cargo.toml)
-          if [[ "$GITHUB_REF_TYPE" == tag && "${GITHUB_REF_NAME#cli-v}" != "$version" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match the crate version $version"
+          if [[ "$GITHUB_EVENT_NAME" == push ]] && git ls-remote --exit-code origin "refs/tags/cli-v$version" > /dev/null; then
+            echo "::error::cli-v$version is already released. Raise the version in crates/cli/Cargo.toml."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -110,7 +117,7 @@ jobs:
           path: dist/tarballs
           if-no-files-found: error
       - name: Attach to a GitHub release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -119,9 +126,10 @@ jobs:
             tar -czf "dist/rustnet-${{ needs.plan.outputs.version }}-$platform.tar.gz" -C "$dir" .
           done
           version="${{ needs.plan.outputs.version }}"
+          tag="cli-v$version"
           flags=()
           if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
           cat > dist/notes.md <<EOF
           Install these files directly with npm, choosing the platform package for your machine (Linux x64 here):
 
@@ -131,7 +139,7 @@ jobs:
 
           Once this version is on npm, \`npm install -g @rustnet/cli@$version\` picks the platform for you.
           EOF
-          gh release create "$GITHUB_REF_NAME" --title "rustnet CLI $version" --notes-file dist/notes.md "${flags[@]}" \
+          gh release create "$tag" --target "$GITHUB_SHA" --title "rustnet CLI $version" --notes-file dist/notes.md "${flags[@]}" \
             dist/tarballs/*.tgz dist/rustnet-*.tar.gz
 
   publish:
