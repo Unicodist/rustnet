@@ -5,6 +5,7 @@ mod stream;
 mod types;
 
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 use bytes::{Bytes, BytesMut};
 use http_body::Body;
@@ -14,6 +15,7 @@ use rustnet_system::{Encoding, Exception, ExceptionKind, Result};
 use rustnet_threading::CancellationToken;
 use sync_wrapper::SyncWrapper;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::error::{HttpRequestError, http_request_exception};
 use crate::headers::HttpContentHeaders;
@@ -396,7 +398,16 @@ pub(crate) fn decode_string(bytes: &[u8], char_set: Option<&str>) -> Result<Stri
 pub(crate) enum RequestBody {
     Empty,
     Full(Option<Bytes>),
-    Stream(SyncWrapper<BoxBody>),
+    Stream(StreamBody),
+}
+
+pub(crate) struct StreamBody {
+    body: SyncWrapper<BoxBody>,
+    /// Where the error is kept that ends the stream early: hyper reports
+    /// only that the body failed, over HTTP/2 not even that.
+    failure: Arc<OnceLock<Exception>>,
+    /// Kept until the stream ends, as its connection is in use until then.
+    permit: Option<Arc<OwnedSemaphorePermit>>,
 }
 
 impl RequestBody {
@@ -404,9 +415,26 @@ impl RequestBody {
         Ok(match payload {
             None => RequestBody::Empty,
             Some(Payload::Buffered(b)) => RequestBody::Full(Some(b)),
-            Some(Payload::Streaming(s)) => RequestBody::Stream(s),
+            Some(Payload::Streaming(body)) => {
+                RequestBody::Stream(StreamBody { body, failure: Arc::default(), permit: None })
+            }
             Some(Payload::Consumed) => return Err(consumed()),
         })
+    }
+
+    /// Where the exception that ends a streamed body early will be.
+    pub(crate) fn failure(&self) -> Option<Arc<OnceLock<Exception>>> {
+        match self {
+            RequestBody::Stream(s) => Some(s.failure.clone()),
+            _ => None,
+        }
+    }
+
+    /// Holds on to `permit` until a streamed body has been sent.
+    pub(crate) fn hold(&mut self, permit: Option<Arc<OwnedSemaphorePermit>>) {
+        if let RequestBody::Stream(s) = self {
+            s.permit = permit;
+        }
     }
 }
 
@@ -424,7 +452,17 @@ impl Body for RequestBody {
             RequestBody::Full(b) => {
                 Poll::Ready(b.take().filter(|b| !b.is_empty()).map(|b| Ok(http_body::Frame::data(b))))
             }
-            RequestBody::Stream(s) => std::pin::Pin::new(s.get_mut()).poll_frame(cx),
+            RequestBody::Stream(s) => {
+                let frame = std::pin::Pin::new(s.body.get_mut()).poll_frame(cx);
+                match &frame {
+                    Poll::Ready(Some(Err(e))) => {
+                        let _ = s.failure.set(e.clone());
+                    }
+                    Poll::Ready(None) => s.permit = None,
+                    _ => {}
+                }
+                frame
+            }
         }
     }
 

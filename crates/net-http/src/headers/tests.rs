@@ -108,3 +108,18 @@ fn non_utf8_values_decode_as_latin1() {
     let h = HttpResponseHeaders::from_map(map);
     assert_eq!(h.get_values("x-name").unwrap(), ["aé"]);
 }
+
+#[test]
+fn cache_control_reads_every_line() {
+    let mut h = HttpResponseHeaders::new();
+    h.add("Cache-Control", "no-store").unwrap();
+    h.add("Cache-Control", "max-age=60, private").unwrap();
+    let cache = h.cache_control().unwrap();
+    assert!(cache.no_store && cache.private);
+    assert_eq!(cache.max_age, Some(TimeSpan::from_hms(0, 1, 0)));
+    // A line that doesn't parse is skipped, not the whole header.
+    assert!(h.try_add_without_validation("Cache-Control", "max-age=soon"));
+    assert_eq!(h.cache_control().unwrap(), cache);
+    h.set_cache_control(None);
+    assert_eq!(h.cache_control(), None);
+}

@@ -11,13 +11,13 @@ use std::time::Duration;
 use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_util::client::legacy::connect::{Connected, Connection, HttpConnector};
 use hyper_util::rt::TokioIo;
-use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{WebPkiServerVerifier, verify_server_name};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::server::ParsedCertificate;
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use rustnet_system::{Exception, ExceptionKind, Result};
-use rustnet_uri::Uri;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -26,7 +26,7 @@ use tower_service::Service;
 
 use super::ssl::{RemoteCertificate, SslClientAuthenticationOptions, SslPolicyErrors};
 use crate::error::{HttpRequestError, http_request_exception};
-use crate::proxy::{self, IWebProxy, ProxyRoute};
+use crate::proxy::ProxyRoute;
 
 /// A connection: plain TCP, or TLS over TCP (possibly through a tunnel).
 pub(crate) enum Conn {
@@ -101,12 +101,19 @@ impl Write for Conn {
     }
 }
 
-/// Opens connections for one hyper client (one ALPN setting).
+/// Opens connections for one hyper client: one ALPN setting, one route.
+///
+/// The route is fixed, never looked up here, so a pool only holds
+/// connections that go where its requests were meant to go.
 #[derive(Clone)]
 pub(crate) struct Connector {
     tcp: HttpConnector,
     tls: TlsConnector,
-    proxy: Option<Arc<dyn IWebProxy>>,
+    /// The proxy to go through, or `None` to connect directly.
+    proxy: Option<Arc<ProxyRoute>>,
+    /// The zone of a link-local IPv6 destination (`eth0` in `fe80::1%eth0`),
+    /// which the request URI leaves out.
+    zone: Option<Arc<str>>,
     connect_timeout: Option<Duration>,
 }
 
@@ -114,7 +121,8 @@ impl Connector {
     pub(crate) fn new(
         alpn: &[&[u8]],
         ssl: &SslClientAuthenticationOptions,
-        proxy: Option<Arc<dyn IWebProxy>>,
+        proxy: Option<Arc<ProxyRoute>>,
+        zone: Option<Arc<str>>,
         connect_timeout: Option<Duration>,
     ) -> Self {
         let mut tcp = HttpConnector::new();
@@ -123,29 +131,19 @@ impl Connector {
         tcp.set_happy_eyeballs_timeout(Some(Duration::from_millis(300)));
         let mut config = tls_config(ssl);
         config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
-        Connector { tcp, tls: TlsConnector::from(Arc::new(config)), proxy, connect_timeout }
+        Connector { tcp, tls: TlsConnector::from(Arc::new(config)), proxy, zone, connect_timeout }
     }
 
     async fn connect(mut self, dst: http::Uri) -> Result<Conn> {
         let https = dst.scheme_str() == Some("https");
         let host = dst.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_owned();
         let port = dst.port_u16().unwrap_or(if https { 443 } else { 80 });
-        let route = match &self.proxy {
-            Some(p) => {
-                let destination = Uri::new(&dst.to_string())?;
-                proxy::route(&**p, &destination)?
-            }
-            None => None,
+        let route = self.proxy.take();
+        let mut tcp = match (&route, self.zone.take()) {
+            (Some(r), _) => self.open_tcp(&r.host, r.port).await?,
+            (None, Some(zone)) => self.open_tcp(&format!("{host}%{zone}"), port).await?,
+            (None, None) => self.open_tcp(&host, port).await?,
         };
-        let (tcp_host, tcp_port) = match &route {
-            Some(r) => (r.host.clone(), r.port),
-            None => (host.clone(), port),
-        };
-        let tcp_uri: http::Uri = format!("http://{}:{tcp_port}", bracket(&tcp_host))
-            .parse()
-            .map_err(|_| Exception::uri_format(format!("Invalid host '{tcp_host}'.")))?;
-        let tcp = self.tcp.call(tcp_uri).await.map_err(|e| connect_error(&e, &tcp_host, tcp_port))?;
-        let mut tcp = tcp.into_inner();
         if !https {
             return Ok(Conn::Plain(TokioIo::new(tcp), route.is_some()));
         }
@@ -167,6 +165,29 @@ impl Connector {
         })?;
         Ok(Conn::Tls(Box::new(TokioIo::new(tls))))
     }
+
+    async fn open_tcp(&mut self, host: &str, port: u16) -> Result<TcpStream> {
+        if host.contains('%') {
+            // An `http::Uri`, which hyper's connector takes, can't hold an
+            // IPv6 zone; the system's resolver understands it.
+            let addresses: Vec<_> = tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|e| socket_error(HttpRequestError::NameResolutionError, e.to_string(), host, port))?
+                .collect();
+            let connect = async {
+                let tcp = TcpStream::connect(&addresses[..]).await?;
+                tcp.set_nodelay(true)?;
+                Ok::<_, io::Error>(tcp)
+            };
+            return connect
+                .await
+                .map_err(|e| socket_error(HttpRequestError::ConnectionError, e.to_string(), host, port));
+        }
+        let uri: http::Uri = format!("http://{}:{port}", bracket(host))
+            .parse()
+            .map_err(|_| Exception::uri_format(format!("Invalid host '{host}'.")))?;
+        Ok(self.tcp.call(uri).await.map_err(|e| connect_error(&e, host, port))?.into_inner())
+    }
 }
 
 fn bracket(host: &str) -> String {
@@ -184,6 +205,10 @@ fn connect_error(e: &(dyn std::error::Error + 'static), host: &str, port: u16) -
     } else {
         HttpRequestError::ConnectionError
     };
+    socket_error(kind, detail, host, port)
+}
+
+fn socket_error(kind: HttpRequestError, detail: String, host: &str, port: u16) -> Exception {
     http_request_exception(
         kind,
         format!("{detail} ({host}:{port})"),
@@ -310,7 +335,8 @@ fn tls_config(ssl: &SslClientAuthenticationOptions) -> ClientConfig {
 }
 
 /// Runs the platform-root verification, then lets the
-/// `RemoteCertificateValidationCallback` decide, like .NET's `SslStream`.
+/// `RemoteCertificateValidationCallback` decide, like .NET's `SslStream`:
+/// the callback is told of every problem, not only the first.
 struct CallbackVerifier {
     inner: Option<Arc<WebPkiServerVerifier>>,
     callback: Option<super::ssl::RemoteCertificateValidationCallback>,
@@ -336,14 +362,24 @@ impl ServerCertVerifier for CallbackVerifier {
             Some(v) => v.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now),
             None => Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)),
         };
-        let errors = match &result {
-            Ok(_) => SslPolicyErrors::NONE,
-            Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. },
-            )) => SslPolicyErrors::REMOTE_CERTIFICATE_NAME_MISMATCH,
-            Err(_) => SslPolicyErrors::REMOTE_CERTIFICATE_CHAIN_ERRORS,
-        };
         let Some(callback) = &self.callback else { return result };
+        let mut errors = SslPolicyErrors::NONE;
+        if let Err(error) = &result {
+            // The verifier checks the name last and stops at the first
+            // failure, so after any other one the name is still unchecked.
+            let name = ParsedCertificate::try_from(end_entity).and_then(|c| verify_server_name(&c, server_name));
+            if name.is_err() {
+                errors |= SslPolicyErrors::REMOTE_CERTIFICATE_NAME_MISMATCH;
+            }
+            if !matches!(
+                error,
+                rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. }
+                )
+            ) {
+                errors |= SslPolicyErrors::REMOTE_CERTIFICATE_CHAIN_ERRORS;
+            }
+        }
         let host = server_name.to_str();
         let chain: Vec<&[u8]> = intermediates.iter().map(|c| c.as_ref()).collect();
         let certificate = RemoteCertificate {

@@ -230,10 +230,12 @@ impl HttpHeaders {
     /// Enumerates `(name, values)` pairs, the way `foreach` over .NET's
     /// `HttpHeaders` does. Known headers use their usual casing.
     pub fn iter(&self) -> impl Iterator<Item = (&str, Vec<String>)> + '_ {
-        self.map.keys().map(move |name| {
-            let display = known::lookup(name.as_str()).map_or(name.as_str(), |k| k.name);
-            (display, self.try_get_values(name.as_str()).unwrap_or_default())
-        })
+        self.names().map(move |name| (name, self.try_get_values(name).unwrap_or_default()))
+    }
+
+    /// The distinct names, known headers in their usual casing.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.map.keys().map(|name| known::lookup(name.as_str()).map_or(name.as_str(), |k| k.name))
     }
 
     /// The underlying [`HeaderMap`], for interop with the `http` crate.
@@ -350,8 +352,20 @@ impl fmt::Display for HttpHeaders {
 }
 
 impl fmt::Debug for HttpHeaders {
+    /// Like enumerating the headers, but without the values of credentials,
+    /// cookies and, in a request, custom headers (often API keys), so that
+    /// a logged message doesn't leak them. `Display` shows everything.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map().entries(self.iter()).finish()
+        const SECRET: [&str; 4] = ["Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie"];
+        let hidden = |name: &str| {
+            let custom = self.kind == HeaderKind::Request && known::lookup(&name.to_ascii_lowercase()).is_none();
+            custom || SECRET.contains(&name)
+        };
+        let entries = self.iter().map(|(name, values)| {
+            let values = if hidden(name) { vec!["***".to_owned()] } else { values };
+            (name, values)
+        });
+        f.debug_map().entries(entries).finish()
     }
 }
 
@@ -669,13 +683,17 @@ macro_rules! bool_token {
 /// Accessors every request and response share (`HttpHeaders` "general" headers).
 macro_rules! general_headers {
     () => {
-        single!(
-            /// `CacheControl`
-            cache_control,
-            set_cache_control,
-            h::CACHE_CONTROL,
-            CacheControlHeaderValue
-        );
+        /// `CacheControl`: the directives of every `Cache-Control` line
+        /// together. A line that doesn't parse is left out.
+        pub fn cache_control(&self) -> Option<CacheControlHeaderValue> {
+            CacheControlHeaderValue::parse_lines(self.0.lines(&h::CACHE_CONTROL).iter().map(String::as_str))
+        }
+
+        /// Sets (or with `None` removes) the value read by
+        /// [`cache_control`](Self::cache_control).
+        pub fn set_cache_control(&mut self, value: Option<CacheControlHeaderValue>) {
+            self.0.set_value(h::CACHE_CONTROL, value);
+        }
         list!(
             /// `Connection`
             connection,
