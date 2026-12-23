@@ -268,3 +268,159 @@ fn aliases_work_without_a_base_and_explain_themselves_with_one() -> Result<()> {
     assert!(err.message().contains("#[serde(alias)]"), "{err}");
     Ok(())
 }
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Wrapped(u16);
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Nullables {
+    number: Option<u16>,
+    ratio: Option<f64>,
+    flag: Option<bool>,
+    letter: Option<char>,
+    mode: Option<Mode>,
+    transport: Option<Transport>,
+    wrapped: Option<Wrapped>,
+    address: Option<std::net::IpAddr>,
+    text: Option<String>,
+    list: Option<Vec<u16>>,
+    endpoint: Option<Endpoint>,
+    last: u8,
+}
+
+const EMPTY_NULLABLES: [(&str, &str); 12] = [
+    ("Number", ""),
+    ("Ratio", ""),
+    ("Flag", ""),
+    ("Letter", ""),
+    ("Mode", ""),
+    ("Transport", ""),
+    ("Wrapped", ""),
+    ("Address", ""),
+    ("Text", ""),
+    ("List", ""),
+    ("Endpoint", ""),
+    ("Last", "9"),
+];
+
+/// `Nullable<T>` binds from an empty string as null, while a `string` and
+/// an array (`[]` in JSON) are empty, not null.
+#[test]
+fn empty_values_bind_options_as_none() -> Result<()> {
+    let expected = || Nullables { text: Some(String::new()), list: Some(vec![]), last: 9, ..Default::default() };
+    let c = config(&EMPTY_NULLABLES);
+    assert_eq!(c.get_as::<Nullables>()?.unwrap(), expected());
+    assert_eq!(c.deserialize::<Nullables>()?, expected());
+    Ok(())
+}
+
+#[test]
+fn empty_values_clear_existing_options() -> Result<()> {
+    let mut o = Nullables {
+        number: Some(1),
+        ratio: Some(1.0),
+        flag: Some(true),
+        letter: Some('x'),
+        mode: Some(Mode::Fast),
+        transport: Some(Transport::Tcp { port: 1 }),
+        wrapped: Some(Wrapped(1)),
+        address: Some([127, 0, 0, 1].into()),
+        text: Some("x".into()),
+        list: Some(vec![1]),
+        endpoint: Some(Endpoint { host: "old".into(), port: 1 }),
+        last: 1,
+    };
+    config(&EMPTY_NULLABLES).bind(&mut o)?;
+    let expected = Nullables { text: Some(String::new()), list: Some(vec![1]), last: 9, ..Default::default() };
+    assert_eq!(o, expected);
+    Ok(())
+}
+
+#[test]
+fn empty_options_in_collections_and_get_value() -> Result<()> {
+    let c = config(&[("0", "1"), ("1", ""), ("2", "3"), ("3", "")]);
+    assert_eq!(c.get_as::<Vec<Option<u16>>>()?.unwrap(), [Some(1), None, Some(3), None]);
+    let m: BTreeMap<String, Option<bool>> = config(&[("a", ""), ("b", "true")]).get_as()?.unwrap();
+    assert_eq!(m, BTreeMap::from([("a".into(), None), ("b".into(), Some(true))]));
+
+    let c = config(&[("Empty", ""), ("Blank", " ")]);
+    assert_eq!(c.get_value::<Option<u16>>("Empty")?, Some(None));
+    assert_eq!(c.get_value::<Option<String>>("Empty")?, Some(Some(String::new())));
+    assert_eq!(c.get_section("Empty").get_as::<Option<u16>>()?, Some(None));
+    assert!(c.get_value::<Option<u16>>("Blank").is_err());
+    Ok(())
+}
+
+#[test]
+fn empty_values_still_fail_for_required_values() {
+    let err = config(&[("Number", ""), ("Last", "")]).get_as::<Nullables>().unwrap_err();
+    assert_eq!(err.message(), "Failed to convert configuration value at 'Last' to type 'u8'.");
+    let err = config(&[("Number", "x")]).get_as::<Nullables>().unwrap_err();
+    assert_eq!(err.message(), "Failed to convert configuration value at 'Number' to type 'u16'.");
+    assert!(config(&[("Port", "")]).get_value::<u16>("Port").is_err());
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Secret {
+    host: String,
+    #[serde(skip_serializing)]
+    password: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Existing {
+    timeout: Option<std::time::Duration>,
+    pair: Option<(u8, u8)>,
+    transport: Option<Transport>,
+    secret: Option<Secret>,
+    secrets: Option<Vec<Secret>>,
+    limits: Option<BTreeMap<String, u8>>,
+}
+
+#[test]
+fn empty_values_and_structured_content() -> Result<()> {
+    let limits = || Some(BTreeMap::from([("a".to_owned(), 1)]));
+    let mut o = Existing {
+        timeout: Some(std::time::Duration::from_secs(30)),
+        pair: Some((1, 2)),
+        transport: Some(Transport::Pipe("p".into())),
+        secret: Some(Secret { host: "h".into(), password: "p".into() }),
+        secrets: None,
+        limits: limits(),
+    };
+    let empty = [("Timeout", ""), ("Pair", ""), ("Transport", ""), ("Secret", ""), ("Limits", "")];
+    config(&empty).bind(&mut o)?;
+    assert_eq!(o, Existing { limits: limits(), ..Default::default() });
+    Ok(())
+}
+
+/// Existing items that cannot be read back are an error, not a reason to
+/// replace them with `None`.
+#[test]
+fn other_failures_under_an_empty_value_stay_errors() {
+    let secrets = || Some(vec![Secret { host: "h".into(), password: "p".into() }]);
+    let mut o = Existing { secrets: secrets(), ..Default::default() };
+    let err = config(&[("Secrets", "")]).bind(&mut o).unwrap_err();
+    assert!(err.message().contains("missing field `password`"), "{}", err.message());
+    assert_eq!(o.secrets, secrets());
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type")]
+enum Tagged {
+    File { path: String },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct WithTagged {
+    sink: Option<Tagged>,
+    endpoint: Option<Endpoint>,
+}
+
+#[test]
+fn empty_values_clear_tagged_enums_but_not_configured_keys() -> Result<()> {
+    let mut o = WithTagged { sink: Some(Tagged::File { path: "a".into() }), endpoint: None };
+    config(&[("Sink", ""), ("Endpoint", ""), ("Endpoint:Host", "h")]).bind(&mut o)?;
+    assert_eq!(o, WithTagged { sink: None, endpoint: Some(Endpoint { host: "h".into(), port: 0 }) });
+    Ok(())
+}

@@ -54,4 +54,10 @@ pub trait IHostLifetime: Send + Sync + 'static {
     /// `StopAsync(cancellationToken)`: called at the end of the host's
     /// `StopAsync`, once every hosted service has stopped.
     fn stop_async(self: Arc<Self>, cancellation_token: CancellationToken) -> HostingFuture<'static>;
+
+    /// `Dispose()`, for lifetimes that are `IDisposable` in .NET: called when
+    /// the host is dropped, after its services were released. Give back what
+    /// must not outlast the host here rather than in `Drop`, which waits for
+    /// the last reference to the lifetime. Does nothing by default.
+    fn dispose(&self) {}
 }

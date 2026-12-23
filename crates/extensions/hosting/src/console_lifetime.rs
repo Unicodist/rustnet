@@ -2,6 +2,7 @@
 
 use crate::ConsoleLifetimeOptions;
 use crate::application_lifetime::logger;
+use crate::signals::{Receiver, Registration};
 use rustnet_extensions_dependency_injection::{
     Dependency, DependencyKind, IServiceProvider, Injectable, ServiceProviderExt, implements,
 };
@@ -11,14 +12,12 @@ use rustnet_extensions_hosting_abstractions::{
 use rustnet_extensions_logging::{ILogger, ILoggerFactory, log_information};
 use rustnet_extensions_options::IOptions;
 use rustnet_system::{Exception, Result};
-use rustnet_threading::{
-    CancellationToken, CancellationTokenRegistration, CancellationTokenSource, Task, TaskCompletionSource,
-};
+use rustnet_threading::{CancellationToken, CancellationTokenRegistration, CancellationTokenSource, Task};
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::Poll;
 
 /// `ConsoleLifetime`: the default [`IHostLifetime`]. Requests a graceful
 /// shutdown (`IHostApplicationLifetime::stop_application`) when the process
@@ -27,10 +26,15 @@ use std::task::{Context, Poll};
 ///
 /// As in .NET, the handlers stay registered while the host shuts down, so a
 /// second Ctrl+C does not kill the process halfway through a graceful
-/// shutdown. Unlike .NET, the operating system handler cannot be removed
-/// again (a Tokio limitation): once a host has run, those signals no longer
-/// terminate the process by default. Replace this lifetime by registering
-/// another `dyn IHostLifetime` singleton.
+/// shutdown. They are removed when the host is dropped (`Dispose` in .NET),
+/// which `run` does before it returns; from then on the signals do what they
+/// did before the host started, which by default is to terminate the process.
+/// A host that was only stopped still handles them, so drop it if the process
+/// goes on. Handlers that the application installs itself (such as
+/// `tokio::signal::ctrl_c`) receive the signals too and are left in place.
+///
+/// Replace this lifetime by registering another `dyn IHostLifetime`
+/// singleton.
 ///
 /// Unless [`ConsoleLifetimeOptions::suppress_status_messages`] is set, it
 /// logs "Application started. Press Ctrl+C to shut down.", the environment
@@ -46,11 +50,24 @@ pub struct ConsoleLifetime {
     environment: Arc<dyn IHostEnvironment>,
     options: ConsoleLifetimeOptions,
     logger: Arc<dyn ILogger>,
-    listener: Mutex<Option<CancellationTokenSource>>,
+    listener: Mutex<Option<Listener>>,
     status_registrations: Mutex<Vec<CancellationTokenRegistration>>,
 }
 
 implements!(ConsoleLifetime: dyn IHostLifetime);
+
+/// The registered signal handlers and the task they notify. Dropping it ends
+/// the task, then removes the handlers.
+struct Listener {
+    stop: CancellationTokenSource,
+    _registration: Registration,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
 
 const LIFETIME_CATEGORY: &str = "Microsoft.Hosting.Lifetime";
 
@@ -114,13 +131,6 @@ impl ConsoleLifetime {
         });
         self.status_registrations.lock().unwrap_or_else(|e| e.into_inner()).extend([started, stopping]);
     }
-
-    fn stop_listening(&self) {
-        let listener = self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(listener) = listener {
-            listener.cancel();
-        }
-    }
 }
 
 impl IHostLifetime for ConsoleLifetime {
@@ -131,34 +141,38 @@ impl IHostLifetime for ConsoleLifetime {
             if !self.options.suppress_status_messages {
                 self.register_status_messages();
             }
+            let registration = Registration::new().map_err(registration_failed)?;
+            let source = registration.source().map_err(registration_failed)?;
+            // On a task, because it must run on the Tokio runtime, and to turn
+            // Tokio's panic about a disabled I/O driver into an error.
+            let signals = Task::run(async move { Ok(source.listen()?) }).await.map_err(registration_failed)?;
             let stop = CancellationTokenSource::new();
-            let stop_token = stop.token();
-            let previous = self.listener.lock().unwrap_or_else(|e| e.into_inner()).replace(stop);
-            if let Some(previous) = previous {
-                previous.cancel();
-            }
-            let registered = TaskCompletionSource::new();
-            let ready = registered.task();
-            let lifetime = self.application_lifetime.clone();
-            drop(Task::run(async move {
-                listen(lifetime, stop_token, registered).await;
-                Ok(())
-            }));
-            ready.await
+            let requests = request_shutdowns(signals, self.application_lifetime.clone(), stop.token());
+            let listener = Listener { stop, _registration: registration };
+            let previous = self.listener.lock().unwrap_or_else(|e| e.into_inner()).replace(listener);
+            drop(previous);
+            drop(Task::run(requests));
+            Ok(())
         })
     }
 
+    /// Nothing to do: the signal handlers stay until the host is dropped,
+    /// so another signal does not interrupt the clean-up that follows.
     fn stop_async(self: Arc<Self>, _cancellation_token: CancellationToken) -> HostingFuture<'static> {
-        self.stop_listening();
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Removes the signal handlers and the status messages.
+    fn dispose(&self) {
+        let listener = self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let messages = std::mem::take(&mut *self.status_registrations.lock().unwrap_or_else(|e| e.into_inner()));
+        drop((listener, messages)); // after releasing the locks
     }
 }
 
 impl Drop for ConsoleLifetime {
-    /// `Dispose()`: unregisters the signal handlers and status messages.
     fn drop(&mut self) {
-        self.stop_listening();
-        self.status_registrations.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
+        self.dispose();
     }
 }
 
@@ -168,85 +182,33 @@ impl fmt::Debug for ConsoleLifetime {
     }
 }
 
-fn registration_failed(error: std::io::Error) -> Exception {
+fn registration_failed(error: impl Into<Exception>) -> Exception {
+    let error = error.into();
     Exception::invalid_operation(format!(
-        "ConsoleLifetime could not register its shutdown signal handlers: {error}. Run the host on a Tokio runtime \
-         with the I/O driver enabled, or register another IHostLifetime."
+        "ConsoleLifetime could not register its shutdown signal handlers: {} Run the host on a Tokio runtime with the \
+         I/O driver enabled, or register another IHostLifetime.",
+        error.message()
     ))
-    .with_inner(Exception::from(error))
+    .with_inner(error)
 }
 
-/// Calls `on_signal` for every signal until `stop` is canceled.
-async fn pump(stop: CancellationToken, on_signal: impl Fn(), mut poll_signals: impl FnMut(&mut Context<'_>) -> bool) {
+/// Requests a shutdown for every signal until `stop` is canceled.
+async fn request_shutdowns(
+    mut signals: Receiver,
+    lifetime: Arc<dyn IHostApplicationLifetime>,
+    stop: CancellationToken,
+) -> Result<()> {
     let mut stopped = pin!(stop.when_canceled());
     poll_fn(|cx| {
         if stopped.as_mut().poll(cx).is_ready() {
             return Poll::Ready(());
         }
         // Drain every pending signal; each call re-registers the waker.
-        while poll_signals(cx) {
-            on_signal();
+        while signals.poll_signal(cx) {
+            lifetime.stop_application();
         }
         Poll::Pending
     })
     .await;
-}
-
-#[cfg(unix)]
-async fn listen(lifetime: Arc<dyn IHostApplicationLifetime>, stop: CancellationToken, ready: TaskCompletionSource<()>) {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    let signals = (|| {
-        Ok::<_, std::io::Error>([
-            signal(SignalKind::interrupt())?,
-            signal(SignalKind::terminate())?,
-            signal(SignalKind::quit())?,
-        ])
-    })();
-    let mut signals = match signals {
-        Ok(signals) => signals,
-        Err(e) => {
-            let _ = ready.try_set_exception(registration_failed(e));
-            return;
-        }
-    };
-    let _ = ready.try_set_result(());
-    pump(
-        stop,
-        || lifetime.stop_application(),
-        |cx| signals.iter_mut().any(|s| matches!(s.poll_recv(cx), Poll::Ready(Some(())))),
-    )
-    .await;
-}
-
-#[cfg(windows)]
-async fn listen(lifetime: Arc<dyn IHostApplicationLifetime>, stop: CancellationToken, ready: TaskCompletionSource<()>) {
-    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_shutdown};
-
-    let signals = (|| Ok::<_, std::io::Error>((ctrl_c()?, ctrl_break()?, ctrl_shutdown()?)))();
-    let (mut c, mut brk, mut shutdown) = match signals {
-        Ok(signals) => signals,
-        Err(e) => {
-            let _ = ready.try_set_exception(registration_failed(e));
-            return;
-        }
-    };
-    let _ = ready.try_set_result(());
-    pump(
-        stop,
-        || lifetime.stop_application(),
-        |cx| {
-            matches!(c.poll_recv(cx), Poll::Ready(Some(())))
-                || matches!(brk.poll_recv(cx), Poll::Ready(Some(())))
-                || matches!(shutdown.poll_recv(cx), Poll::Ready(Some(())))
-        },
-    )
-    .await;
-}
-
-/// No console signals on this platform: nothing to listen for.
-#[cfg(not(any(unix, windows)))]
-async fn listen(lifetime: Arc<dyn IHostApplicationLifetime>, stop: CancellationToken, ready: TaskCompletionSource<()>) {
-    let _ = (lifetime, stop);
-    let _ = ready.try_set_result(());
+    Ok(())
 }

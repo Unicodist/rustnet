@@ -11,6 +11,8 @@ pub(crate) struct BindError {
     path: Option<String>,
     inner: Option<Exception>,
     located: bool,
+    /// The value is empty, which this type cannot be made from.
+    pub(crate) rejects_empty: bool,
 }
 
 impl BindError {
@@ -21,6 +23,7 @@ impl BindError {
             path: Some(path.to_owned()),
             inner: Some(Exception::format(detail.to_string())),
             located: true,
+            rejects_empty: false,
         }
     }
 
@@ -33,7 +36,14 @@ impl BindError {
             path: Some(path.to_owned()),
             inner: None,
             located: true,
+            rejects_empty: false,
         }
+    }
+
+    /// Marks a failure as caused by an empty value, if `empty`.
+    pub(crate) fn rejects_empty(mut self, empty: bool) -> Self {
+        self.rejects_empty = empty;
+        self
     }
 
     pub(crate) fn message(&self) -> &str {
@@ -81,7 +91,7 @@ impl std::error::Error for BindError {}
 
 impl serde::de::Error for BindError {
     fn custom<T: fmt::Display>(msg: T) -> Self {
-        Self { message: msg.to_string(), path: None, inner: None, located: false }
+        Self { message: msg.to_string(), path: None, inner: None, located: false, rejects_empty: false }
     }
 }
 
