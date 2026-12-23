@@ -13,7 +13,7 @@ pub(crate) enum ParsingStatus {
 
 /// `IsWhite`: the whitespace .NET's numeric parser skips (U+0009–U+000D, U+0020).
 #[inline]
-fn is_white(ch: char) -> bool {
+pub(crate) fn is_white(ch: char) -> bool {
     ch == ' ' || ('\u{9}'..='\u{D}').contains(&ch)
 }
 

@@ -70,6 +70,8 @@ pub use exception::{Exception, ExceptionKind};
 pub use guid::Guid;
 pub use lazy::Lazy;
 pub use math::{Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding};
+#[doc(hidden)]
+pub use number::__private as __private_number;
 pub use number::{IFormattable, INumberBase, IParsable};
 pub use operating_system::{OperatingSystem, PlatformID};
 pub use random::{Random, RandomFloat, RandomInteger, SharedRandom};

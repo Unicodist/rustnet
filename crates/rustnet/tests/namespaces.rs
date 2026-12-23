@@ -138,6 +138,22 @@ fn environment() -> rustnet::system::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "numerics")]
+#[test]
+fn big_integers() -> rustnet::system::Result<()> {
+    use rustnet::system::numerics::{BigInteger, INumberBase};
+    // The formatting and parsing traits of the prelude apply to it too.
+    let value = BigInteger::parse("36893488147419103232")?;
+    assert_eq!(value, BigInteger::new(2).pow(65)?);
+    assert_eq!(value.to_string_format("N0")?, "36,893,488,147,419,103,232");
+    assert_eq!(string_format!("{0:X}", value + 10)?, "2000000000000000A");
+    fn hex<T: INumberBase>(s: &str) -> rustnet::system::Result<T> {
+        T::parse_styles(s, rustnet::system::globalization::NumberStyles::HEX_NUMBER)
+    }
+    assert_eq!(hex::<BigInteger>("0FF")?, hex::<i32>("0FF")?);
+    Ok(())
+}
+
 #[cfg(feature = "uri")]
 #[test]
 fn uri() -> rustnet::system::Result<()> {

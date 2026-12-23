@@ -95,6 +95,7 @@ container.
 | [`rustnet-extensions-options-configuration-extensions`](crates/extensions/options-configuration-extensions) | `Microsoft.Extensions.Options.ConfigurationExtensions` | `bind`, `bind_configuration`, `configure_from`, reload through `IOptionsMonitor` |
 | [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package` |
 | [`rustnet-uri`](crates/uri) | `System.Uri` (`System.Private.Uri`) | `Uri` (IRI, IDN hosts, IPv4/IPv6, implicit file paths, .NET resolution rules), `UriBuilder`, `UriComponents`, `UriKind` (feature `uri`) |
+| [`rustnet-runtime-numerics`](crates/numerics) | `System.Runtime.Numerics` | `BigInteger`: signed integers of any size with .NET's operators, parsing, format strings, `ModPow`, `GreatestCommonDivisor` and byte arrays (feature `numerics`) |
 | [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter` |
 | [`rustnet-extensions-logging-abstractions`](crates/extensions/logging-abstractions) | `Microsoft.Extensions.Logging.Abstractions` | `ILogger`, `Logger<T>`, `LogLevel`, `EventId`, scopes, `log_information!` and friends, `#[logger_message]` |
 | [`rustnet-extensions-logging`](crates/extensions/logging) | `Microsoft.Extensions.Logging` | `LoggerFactory`, filter rules, `services.add_logging(...)` (feature `logging`) |
@@ -144,6 +145,9 @@ container.
 | `services.AddHttpClient("api", c => c.Timeout = t)` | `services.add_http_client_named_with("api", move \|c\| c.set_timeout(t))` |
 | `services.AddHttpClient<GitHubClient>().AddHttpMessageHandler<Retry>()` | `services.add_http_client_typed::<GitHubClient>().add_http_message_handler::<Retry>()` |
 | `new SocketsHttpHandler { CookieContainer = cookies }` | `handler.set_cookie_container(cookies)` |
+| `BigInteger.Parse(s) * 3 + 1` | `BigInteger::parse(s)? * 3 + 1` |
+| `BigInteger.Pow(2, 100).ToString("N0")` | `BigInteger::new(2).pow(100)?.to_string_format("N0")?` |
+| `(long)big` | `i64::try_from(&big)?` |
 | `Uri.EscapeDataString(text)` | `Uri::escape_data_string(text)` |
 | `string.Format("{0,-10}|{1,8:N2}", name, total)` | `string_format!("{0,-10}|{1,8:N2}", name, total)?` |
 | `sb.AppendFormat("{0:X4}", code)` | `append_format!(sb, "{0:X4}", code)?` |
