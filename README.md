@@ -44,6 +44,26 @@ rustnet run
 See [npm/README.md](npm/README.md) for every command, and
 `.github/workflows/release-cli.yml` for building and publishing the packages.
 
+### From source (no npm)
+
+To use rustnet from a clone of this repository, for example in a VS Code
+devcontainer, install the CLI with Cargo and point new projects at your
+checkout:
+
+```sh
+cargo install --path crates/cli --locked      # installs `rustnet`
+mkdir -p ~/apps && cd ~/apps                  # outside the repo: it's a Cargo workspace
+rustnet new worker -n HelloHost --rustnet-path /workspaces/rustnet
+cd HelloHost
+rustnet run                                   # Ctrl+C to stop
+```
+
+`--rustnet-path` makes the project depend on your local crates instead of
+GitHub, so framework changes show up on the next build. The
+[getting-started guide](docs/getting-started.md) covers devcontainer setup,
+every command, a full example with DI, configuration, options, logging and the
+generic host, and installing the VS Code extension.
+
 ## Crates
 
 | Crate | .NET namespace | Contents |
