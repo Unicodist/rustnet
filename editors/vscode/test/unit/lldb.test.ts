@@ -102,6 +102,24 @@ describe("mergeUserAttributes", () => {
     assert.equal(merged.terminal, "external");
   });
 
+  it("runs the user's attach commands before a container session resumes", () => {
+    const attach = containerAttach({
+      name: "n",
+      hostProgram: "/w/app",
+      port: 7,
+      hostPlatform: "linux",
+      sourceMap: {},
+      stopOnEntry: false,
+      rust: {},
+    });
+    const merged = mergeUserAttributes(attach, { processCreateCommands: ["process handle SIGPIPE -s false"] });
+    assert.deepEqual(merged.processCreateCommands, [
+      "gdb-remote 127.0.0.1:7",
+      "process handle SIGPIPE -s false",
+      "process continue",
+    ]);
+  });
+
   it("leaves the configuration alone without user attributes", () => {
     assert.equal(mergeUserAttributes(base, undefined), base);
   });

@@ -13,6 +13,12 @@ export interface LldbConfiguration {
   [key: string]: unknown;
 }
 
+/**
+ * Ends a container session's processCreateCommands unless it stops on entry:
+ * CodeLLDB leaves a process made by those commands as it finds it.
+ */
+export const RESUME_COMMAND = "process continue";
+
 /** Rust support shared by local and container sessions. */
 export interface RustSupport {
   /** `<sysroot>/lib/rustlib/etc` holding `lldb_lookup.py` and `lldb_commands`, when present. */
@@ -82,18 +88,16 @@ export function containerAttach(options: {
       options.hostPlatform === "linux" ? [targetCreate] : ["platform select remote-linux", targetCreate],
     // CodeLLDB leaves a process made by processCreateCommands as it finds it (stopped where
     // lldb-server launched it, at the dynamic loader's entry) and ignores stopOnEntry.
-    processCreateCommands: [
-      `gdb-remote 127.0.0.1:${options.port}`,
-      ...(options.stopOnEntry ? [] : ["process continue"]),
-    ],
+    processCreateCommands: [`gdb-remote 127.0.0.1:${options.port}`, ...(options.stopOnEntry ? [] : [RESUME_COMMAND])],
     ...rustAttributes(options.rust, { ...options.sourceMap }),
   };
 }
 
 /**
  * Adds the user's own CodeLLDB attributes (`lldb` in a rustnet launch
- * configuration). Command lists run after rustnet's, source maps are merged,
- * and anything else replaces rustnet's value.
+ * configuration). Command lists run after rustnet's (but before the resume that
+ * ends a container attach, so they still see the stopped process), source maps
+ * are merged, and anything else replaces rustnet's value.
  */
 export function mergeUserAttributes(
   config: LldbConfiguration,
@@ -109,7 +113,11 @@ export function mergeUserAttributes(
     }
     const existing = merged[key];
     if (key.endsWith("Commands") && Array.isArray(existing) && Array.isArray(value)) {
-      merged[key] = [...(existing as unknown[]), ...(value as unknown[])];
+      const ours = existing as unknown[];
+      const resumes = key === "processCreateCommands" && ours.at(-1) === RESUME_COMMAND;
+      merged[key] = resumes
+        ? [...ours.slice(0, -1), ...(value as unknown[]), RESUME_COMMAND]
+        : [...ours, ...(value as unknown[])];
     } else if ((key === "sourceMap" || key === "env") && isRecord(existing) && isRecord(value)) {
       merged[key] = { ...existing, ...value };
     } else {
