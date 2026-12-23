@@ -22,11 +22,19 @@ rustnet-extensions-logging.workspace = true
 rustnet-extensions-logging-configuration.workspace = true
 rustnet-extensions-logging-console = { workspace = true, features = ["configuration"] }
 rustnet-extensions-logging-debug.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+errno = "0.3"
+libc = "0.2.155"
+tokio = { workspace = true, features = ["net"] }
+
+[target.'cfg(windows)'.dependencies]
 tokio = { workspace = true, features = ["signal"] }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros", "signal"] }
 
 [[bench]]
 name = "host"

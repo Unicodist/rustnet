@@ -5,6 +5,61 @@ use crate::BinderOptions;
 use crate::error::BindError;
 use crate::node::{BaseNode, ConfigNode};
 use serde::de::{self, DeserializeSeed, IntoDeserializer, Visitor};
+use std::any::type_name;
+use std::cell::RefCell;
+
+/// The `Option` types whose content cannot be made from an empty string.
+///
+/// .NET binds an empty string to a `Nullable<T>` as null, but to a `string`
+/// as an empty string. Serde does not tell a deserializer what an `Option`
+/// contains, and an `Option` that has begun to deserialize as `Some` cannot
+/// become `None` anymore. So when the content of an `Option` rejects an empty
+/// value, its type is recorded here, and [`deserialize_root`] starts over
+/// with every such `Option` being `None`.
+///
+/// Types are identified by the name of serde's visitor (visitors are not
+/// `'static`, so they have no `TypeId`).
+#[derive(Default)]
+pub(crate) struct NullWhenEmpty(RefCell<Vec<&'static str>>);
+
+impl NullWhenEmpty {
+    fn contains(&self, name: &str) -> bool {
+        self.0.borrow().contains(&name)
+    }
+
+    /// Deserializes an `Option` that is set to an empty value.
+    fn deserialize<'de, V: Visitor<'de>, D: de::Deserializer<'de>>(
+        &self,
+        visitor: V,
+        content: D,
+    ) -> Result<V::Value, D::Error> {
+        let name = type_name::<V>();
+        if self.contains(name) {
+            return visitor.visit_none();
+        }
+        let result = visitor.visit_some(content);
+        if result.is_err() && !self.contains(name) {
+            self.0.borrow_mut().push(name);
+        }
+        result
+    }
+}
+
+/// Runs `deserialize`, and again for as long as it fails after finding more
+/// `Option` types that an empty value makes `None`. That is at most once for
+/// each such type, however many values there are.
+pub(crate) fn deserialize_root<T>(
+    mut deserialize: impl FnMut(&NullWhenEmpty) -> Result<T, BindError>,
+) -> Result<T, BindError> {
+    let nulls = NullWhenEmpty::default();
+    loop {
+        let known = nulls.0.borrow().len();
+        let result = deserialize(&nulls);
+        if result.is_ok() || nulls.0.borrow().len() == known {
+            return result;
+        }
+    }
+}
 
 fn child_path(path: &str, key: &str) -> String {
     if path.is_empty() { key.to_owned() } else { format!("{path}:{key}") }
@@ -25,6 +80,7 @@ fn matches_field(key: &str, field: &str) -> bool {
 pub(crate) struct ScalarDe<'a> {
     pub value: &'a str,
     pub path: &'a str,
+    pub nulls: &'a NullWhenEmpty,
 }
 
 impl ScalarDe<'_> {
@@ -99,7 +155,7 @@ impl<'de> de::Deserializer<'de> for ScalarDe<'_> {
         visitor.visit_byte_buf(self.value.as_bytes().to_vec())
     }
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
-        visitor.visit_some(self)
+        if self.value.is_empty() { self.nulls.deserialize(visitor, self) } else { visitor.visit_some(self) }
     }
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
         visitor.visit_unit()
@@ -137,14 +193,26 @@ pub(crate) struct Src<'a> {
     pub base: Option<&'a BaseNode>,
     pub config: Option<&'a ConfigNode>,
     pub options: &'a BinderOptions,
+    pub nulls: &'a NullWhenEmpty,
 }
 
 pub(crate) struct NodeDe<'a> {
-    pub src: Src<'a>,
-    pub path: String,
+    src: Src<'a>,
+    path: String,
+    /// This is the content of an `Option`.
+    optional: bool,
 }
 
 impl<'a> NodeDe<'a> {
+    pub(crate) fn new(src: Src<'a>, path: String) -> Self {
+        Self { src, path, optional: false }
+    }
+
+    /// Configured, but as an empty string.
+    fn is_empty(&self) -> bool {
+        self.src.config.is_some_and(|c| c.value.as_deref() == Some("") && c.children.is_empty())
+    }
+
     fn scalar(&self) -> Option<&'a str> {
         if let Some(v) = self.src.config.and_then(|c| c.value.as_deref()) {
             return Some(v);
@@ -162,13 +230,13 @@ impl<'a> NodeDe<'a> {
 
     fn require_scalar(&self, type_name: &str) -> Result<ScalarDe<'_>, BindError> {
         match self.scalar() {
-            Some(value) => Ok(ScalarDe { value, path: &self.path }),
+            Some(value) => Ok(ScalarDe { value, path: &self.path, nulls: self.src.nulls }),
             None => Err(BindError::conversion(&self.path, type_name, "The configuration section has no value.")),
         }
     }
 
     fn child(&self, key: &str, base: Option<&'a BaseNode>, config: Option<&'a ConfigNode>) -> NodeDe<'a> {
-        NodeDe { src: Src { base, config, options: self.src.options }, path: child_path(&self.path, key) }
+        NodeDe::new(Src { base, config, ..self.src }, child_path(&self.path, key))
     }
 
     /// Children for a sequence: the existing elements, then the
@@ -338,7 +406,11 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
-        if self.exists() { visitor.visit_some(self) } else { visitor.visit_none() }
+        if !self.exists() {
+            return visitor.visit_none();
+        }
+        let content = NodeDe { optional: true, ..self };
+        if content.is_empty() { content.src.nulls.deserialize(visitor, content) } else { visitor.visit_some(content) }
     }
 
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
@@ -380,6 +452,11 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, BindError> {
+        // An empty string does not create the object, even if all of its
+        // fields have defaults.
+        if self.optional && self.is_empty() && self.src.base.is_none_or(|b| matches!(b, BaseNode::Null)) {
+            return Err(BindError::conversion(&self.path, name, "The configuration section has an empty value."));
+        }
         let entries = self.struct_entries(fields, name)?;
         let merged = self.src.base.is_some();
         visitor.visit_map(MapAccess { entries: entries.into_iter(), value: None, typed_keys: false }).map_err(|e| {
@@ -465,7 +542,7 @@ impl<'de> de::MapAccess<'de> for MapAccess<'_> {
         match self.entries.next() {
             Some((key, value)) => {
                 let result = if self.typed_keys {
-                    seed.deserialize(ScalarDe { value: &key, path: &value.path })
+                    seed.deserialize(ScalarDe { value: &key, path: &value.path, nulls: value.src.nulls })
                 } else {
                     seed.deserialize(de::value::StrDeserializer::<BindError>::new(&key))
                 };

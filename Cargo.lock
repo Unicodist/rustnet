@@ -1482,6 +1482,8 @@ name = "rustnet-extensions-hosting"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "errno",
+ "libc",
  "rustnet-extensions-configuration",
  "rustnet-extensions-configuration-command-line",
  "rustnet-extensions-configuration-environment-variables",

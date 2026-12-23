@@ -69,12 +69,18 @@
 //!   `InvalidOperationException` ("Failed to convert configuration value at
 //!   'Smtp:Port' to type 'u16'.") whose inner `FormatException` has the
 //!   parse error (the value itself is left out, in case it is a secret).
+//! - **Empty values** make an `Option` `None` when its content cannot be
+//!   empty, like `Nullable<T>` in .NET: `"Timeout": ""` (or an environment
+//!   variable `Timeout=`) sets an `Option<u64>` to `None`, also when the
+//!   instance had a value. An `Option<String>` becomes `Some("")` and an
+//!   `Option<Vec<T>>` keeps its items. Without the `Option`, an empty number
+//!   is an error.
 
 mod de;
 mod error;
 mod node;
 
-use de::{NodeDe, ScalarDe, Src};
+use de::{NodeDe, ScalarDe, Src, deserialize_root};
 use node::{BaseNode, ConfigNode};
 use rustnet_extensions_configuration_abstractions::IConfiguration;
 use rustnet_system::Result;
@@ -118,8 +124,11 @@ fn bind_into<T: Serialize + DeserializeOwned>(
     }
     let path = path_of(config);
     let base = BaseNode::of(instance).map_err(|e| e.at(&path).into_exception())?;
-    let de = NodeDe { src: Src { base: Some(&base), config: Some(&tree), options }, path: path.clone() };
-    *instance = T::deserialize(de).map_err(|e| e.at(&path).into_exception())?;
+    *instance = deserialize_root(|nulls| {
+        let src = Src { base: Some(&base), config: Some(&tree), options, nulls };
+        T::deserialize(NodeDe::new(src, path.clone()))
+    })
+    .map_err(|e| e.at(&path).into_exception())?;
     Ok(true)
 }
 
@@ -148,8 +157,11 @@ pub trait ConfigurationBinder: IConfiguration {
         let tree = ConfigNode::snapshot(config);
         let path = path_of(config);
         let options = BinderOptions::default();
-        let de = NodeDe { src: Src { base: None, config: Some(&tree), options: &options }, path: path.clone() };
-        T::deserialize(de).map_err(|e| e.at(&path).into_exception())
+        deserialize_root(|nulls| {
+            let src = Src { base: None, config: Some(&tree), options: &options, nulls };
+            T::deserialize(NodeDe::new(src, path.clone()))
+        })
+        .map_err(|e| e.at(&path).into_exception())
     }
 
     /// `Bind(instance)`: sets the configured values on `instance`, leaving
@@ -177,7 +189,9 @@ pub trait ConfigurationBinder: IConfiguration {
             Some(s) => format!("{}:{key}", s.path()),
             None => key.to_owned(),
         };
-        T::deserialize(ScalarDe { value: &value, path: &path }).map(Some).map_err(|e| e.at(&path).into_exception())
+        deserialize_root(|nulls| T::deserialize(ScalarDe { value: &value, path: &path, nulls }))
+            .map(Some)
+            .map_err(|e| e.at(&path).into_exception())
     }
 
     /// `GetValue<T>(key, defaultValue)`

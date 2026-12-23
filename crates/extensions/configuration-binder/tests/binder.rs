@@ -268,3 +268,96 @@ fn aliases_work_without_a_base_and_explain_themselves_with_one() -> Result<()> {
     assert!(err.message().contains("#[serde(alias)]"), "{err}");
     Ok(())
 }
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Wrapped(u16);
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Nullables {
+    number: Option<u16>,
+    ratio: Option<f64>,
+    flag: Option<bool>,
+    letter: Option<char>,
+    mode: Option<Mode>,
+    transport: Option<Transport>,
+    wrapped: Option<Wrapped>,
+    address: Option<std::net::IpAddr>,
+    text: Option<String>,
+    list: Option<Vec<u16>>,
+    endpoint: Option<Endpoint>,
+    last: u8,
+}
+
+const EMPTY_NULLABLES: [(&str, &str); 12] = [
+    ("Number", ""),
+    ("Ratio", ""),
+    ("Flag", ""),
+    ("Letter", ""),
+    ("Mode", ""),
+    ("Transport", ""),
+    ("Wrapped", ""),
+    ("Address", ""),
+    ("Text", ""),
+    ("List", ""),
+    ("Endpoint", ""),
+    ("Last", "9"),
+];
+
+/// `Nullable<T>` binds from an empty string as null, while a `string` and
+/// an array (`[]` in JSON) are empty, not null.
+#[test]
+fn empty_values_bind_options_as_none() -> Result<()> {
+    let expected = || Nullables { text: Some(String::new()), list: Some(vec![]), last: 9, ..Default::default() };
+    let c = config(&EMPTY_NULLABLES);
+    assert_eq!(c.get_as::<Nullables>()?.unwrap(), expected());
+    assert_eq!(c.deserialize::<Nullables>()?, expected());
+    Ok(())
+}
+
+#[test]
+fn empty_values_clear_existing_options() -> Result<()> {
+    let mut o = Nullables {
+        number: Some(1),
+        ratio: Some(1.0),
+        flag: Some(true),
+        letter: Some('x'),
+        mode: Some(Mode::Fast),
+        transport: Some(Transport::Tcp { port: 1 }),
+        wrapped: Some(Wrapped(1)),
+        address: Some([127, 0, 0, 1].into()),
+        text: Some("x".into()),
+        list: Some(vec![1]),
+        endpoint: Some(Endpoint { host: "kept".into(), ..Default::default() }),
+        last: 1,
+    };
+    config(&EMPTY_NULLABLES).bind(&mut o)?;
+    let endpoint = Some(Endpoint { host: "kept".into(), ..Default::default() });
+    let expected =
+        Nullables { text: Some(String::new()), list: Some(vec![1]), endpoint, last: 9, ..Default::default() };
+    assert_eq!(o, expected);
+    Ok(())
+}
+
+#[test]
+fn empty_options_in_collections_and_get_value() -> Result<()> {
+    let c = config(&[("0", "1"), ("1", ""), ("2", "3"), ("3", "")]);
+    assert_eq!(c.get_as::<Vec<Option<u16>>>()?.unwrap(), [Some(1), None, Some(3), None]);
+    let m: BTreeMap<String, Option<bool>> = config(&[("a", ""), ("b", "true")]).get_as()?.unwrap();
+    assert_eq!(m, BTreeMap::from([("a".into(), None), ("b".into(), Some(true))]));
+
+    let c = config(&[("Empty", ""), ("Blank", " ")]);
+    assert_eq!(c.get_value::<Option<u16>>("Empty")?, Some(None));
+    assert_eq!(c.get_value::<Option<String>>("Empty")?, Some(Some(String::new())));
+    assert_eq!(c.get_section("Empty").get_as::<Option<u16>>()?, Some(None));
+    assert!(c.get_value::<Option<u16>>("Blank").is_err());
+    Ok(())
+}
+
+#[test]
+fn empty_values_still_fail_for_required_values() {
+    let err = config(&[("Number", ""), ("Last", "")]).get_as::<Nullables>().unwrap_err();
+    assert_eq!(err.message(), "Failed to convert configuration value at 'Last' to type 'u8'.");
+    let err = config(&[("Number", "x")]).get_as::<Nullables>().unwrap_err();
+    assert_eq!(err.message(), "Failed to convert configuration value at 'Number' to type 'u16'.");
+    assert!(config(&[("Port", "")]).get_value::<u16>("Port").is_err());
+}

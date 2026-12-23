@@ -89,6 +89,7 @@ mod builder;
 mod console_lifetime;
 mod host;
 mod host_options;
+mod signals;
 
 pub use application_lifetime::ApplicationLifetime;
 pub use builder::{HostApplicationBuilder, HostApplicationBuilderSettings, HostBuilder, HostBuilderContext};
