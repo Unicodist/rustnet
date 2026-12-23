@@ -91,8 +91,7 @@ pub(crate) fn decode(body: BoxBody, method: DecompressionMethods) -> BoxBody {
         StreamBody::new(MapFrames { inner: ReaderStream::new(reader), empty }).boxed_unsync()
     };
     if method == DecompressionMethods::GZIP {
-        let reader: DynBufRead = Box::pin(reader);
-        finish(Box::pin(GzipMembers::Decoding(GzipDecoder::new(reader))))
+        finish(Box::pin(GzipMembers::new(Box::pin(reader))))
     } else if method == DecompressionMethods::DEFLATE {
         finish(Box::pin(Deflate::Detecting(Some(reader))))
     } else {
@@ -102,14 +101,63 @@ pub(crate) fn decode(body: BoxBody, method: DecompressionMethods) -> BoxBody {
 
 type DynBufRead = Pin<Box<dyn AsyncBufRead + Send>>;
 
+/// A reader with at most one byte put back in front of it (the `1F` of a
+/// gzip header that ended the previous chunk). Reused across members, so
+/// it never nests.
+struct Prefixed {
+    pending: Option<[u8; 1]>,
+    inner: DynBufRead,
+}
+
+impl AsyncRead for Prefixed {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if let Some(byte) = this.pending.take() {
+            if buf.remaining() > 0 {
+                buf.put_slice(&byte);
+                return Poll::Ready(Ok(()));
+            }
+            this.pending = Some(byte);
+        }
+        this.inner.as_mut().poll_read(cx, buf)
+    }
+}
+
+impl AsyncBufRead for Prefixed {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<&[u8]>> {
+        let this = self.get_mut();
+        match &this.pending {
+            Some(byte) => Poll::Ready(Ok(byte)),
+            None => this.inner.as_mut().poll_fill_buf(cx),
+        }
+    }
+
+    fn consume(self: Pin<&mut Self>, amt: usize) {
+        let this = self.get_mut();
+        if this.pending.is_some() {
+            if amt > 0 {
+                this.pending = None;
+            }
+        } else {
+            this.inner.as_mut().consume(amt);
+        }
+    }
+}
+
 /// gzip with .NET's member rules: concatenated members are one stream, and
 /// bytes after a member that don't start another (`1F 8B`) are ignored.
 enum GzipMembers {
-    Decoding(GzipDecoder<DynBufRead>),
+    Decoding(GzipDecoder<Prefixed>),
     /// After a member; `true` once a `1F` was taken and the next byte
     /// decides.
-    Between(Option<DynBufRead>, bool),
+    Between(Option<Prefixed>, bool),
     Done,
+}
+
+impl GzipMembers {
+    fn new(reader: DynBufRead) -> Self {
+        GzipMembers::Decoding(GzipDecoder::new(Prefixed { pending: None, inner: reader }))
+    }
 }
 
 impl AsyncRead for GzipMembers {
@@ -131,29 +179,28 @@ impl AsyncRead for GzipMembers {
                 }
                 GzipMembers::Between(reader, took_magic) => {
                     let r = reader.as_mut().expect("present until replaced");
-                    let available = ready!(r.as_mut().poll_fill_buf(cx))?;
-                    let next = if *took_magic {
+                    let available = ready!(Pin::new(&mut *r).poll_fill_buf(cx))?;
+                    let next_member = if *took_magic {
                         // The 1F ended the previous chunk: put it back in front.
-                        if available.first() == Some(&0x8B) {
-                            let rest = reader.take().expect("present");
-                            Some(Box::pin(tokio::io::AsyncReadExt::chain(&[0x1Fu8][..], rest)) as DynBufRead)
-                        } else {
-                            None
+                        let next = available.first() == Some(&0x8B);
+                        if next {
+                            r.pending = Some([0x1F]);
                         }
+                        next
                     } else {
                         match available {
-                            [0x1F, 0x8B, ..] => reader.take(),
+                            [0x1F, 0x8B, ..] => true,
                             [0x1F] => {
-                                r.as_mut().consume(1);
+                                Pin::new(&mut *r).consume(1);
                                 *took_magic = true;
                                 continue;
                             }
-                            _ => None,
+                            _ => false,
                         }
                     };
-                    *this = match next {
-                        Some(rest) => GzipMembers::Decoding(GzipDecoder::new(rest)),
-                        None => GzipMembers::Done,
+                    *this = match (next_member, reader.take()) {
+                        (true, Some(rest)) => GzipMembers::Decoding(GzipDecoder::new(rest)),
+                        _ => GzipMembers::Done,
                     };
                 }
                 GzipMembers::Done => return Poll::Ready(Ok(())),
@@ -299,6 +346,18 @@ mod tests {
         // One byte per chunk.
         let chunks = whole.iter().map(|b| vec![*b]).collect();
         assert_eq!(decode_chunks(chunks).unwrap(), b"first second");
+        // Many members split between their magic bytes don't pile up state.
+        let member = gzip(b"");
+        let many: Vec<u8> = std::iter::repeat_n(member.as_slice(), 20_000).flatten().copied().collect();
+        let mut chunks = Vec::new();
+        let mut start = 0;
+        for i in 1..20_000 {
+            let split = i * member.len() + 1;
+            chunks.push(many[start..split].to_vec());
+            start = split;
+        }
+        chunks.push(many[start..].to_vec());
+        assert_eq!(decode_chunks(chunks).unwrap(), b"");
     }
 
     #[test]
