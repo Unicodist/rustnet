@@ -102,6 +102,9 @@ hosting = [
     "dep:rustnet-extensions-hosting",
     "dep:rustnet-extensions-hosting-abstractions",
 ]
+## `System.Net.Http`: `HttpRequestMessage`/`HttpResponseMessage`, `HttpContent` types
+## and typed headers (`System.Net.Http.Headers`); implies `threading` and `uri`.
+http = ["threading", "uri", "dep:rustnet-net-http"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -113,6 +116,7 @@ rustnet-collections-concurrent = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
 rustnet-io = { workspace = true, optional = true }
 rustnet-uri = { workspace = true, optional = true }
+rustnet-net-http = { workspace = true, optional = true }
 rustnet-linq-async = { workspace = true, optional = true }
 rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }

@@ -78,6 +78,13 @@ pub enum ExceptionKind {
     UriFormatException,
     /// `System.Security.SecurityException`
     SecurityException,
+    /// `System.Net.Http.HttpRequestException`: a request failed (connection,
+    /// TLS, protocol error) or `EnsureSuccessStatusCode` saw a non-success
+    /// status code. Derives from `System.Exception` directly.
+    HttpRequestException,
+    /// `System.Net.Http.HttpIOException`: reading or writing a message body
+    /// failed. Derives from `System.IO.IOException`.
+    HttpIOException,
     /// A user-defined exception type, identified by its full name
     /// (for example `"MyApp.OrderRejectedException"`).
     Custom(String),
@@ -119,6 +126,8 @@ impl ExceptionKind {
             Self::EndOfStreamException => "System.IO.EndOfStreamException",
             Self::UriFormatException => "System.UriFormatException",
             Self::SecurityException => "System.Security.SecurityException",
+            Self::HttpRequestException => "System.Net.Http.HttpRequestException",
+            Self::HttpIOException => "System.Net.Http.HttpIOException",
             Self::UnauthorizedAccessException => "System.UnauthorizedAccessException",
             Self::Custom(name) => name,
         }
@@ -168,6 +177,8 @@ impl ExceptionKind {
             Self::UnauthorizedAccessException => "Attempted to perform an unauthorized operation.",
             Self::UriFormatException => "Exception of type 'System.UriFormatException' was thrown.",
             Self::SecurityException => "Security error.",
+            Self::HttpRequestException => "An error occurred while sending the request.",
+            Self::HttpIOException => "An error occurred while reading or writing the message body.",
             Self::SystemException => "System error.",
             Self::Exception | Self::Custom(_) => "Exception of type 'System.Exception' was thrown.",
         }
@@ -186,7 +197,8 @@ impl ExceptionKind {
                 | Self::DirectoryNotFoundException
                 | Self::DriveNotFoundException
                 | Self::PathTooLongException
-                | Self::EndOfStreamException,
+                | Self::EndOfStreamException
+                | Self::HttpIOException,
                 Self::IOException,
             ) => true,
             (Self::ObjectDisposedException, Self::InvalidOperationException) => true,
@@ -198,7 +210,7 @@ impl ExceptionKind {
             (Self::Custom(_), _) | (_, Self::Custom(_)) => false,
             (Self::Exception, _) => false,
             // These derive from System.Exception directly.
-            (Self::TimeZoneNotFoundException | Self::InvalidTimeZoneException, _) => false,
+            (Self::TimeZoneNotFoundException | Self::InvalidTimeZoneException | Self::HttpRequestException, _) => false,
             (_, Self::SystemException) => true,
             _ => false,
         }

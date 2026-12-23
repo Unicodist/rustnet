@@ -8,7 +8,7 @@
 //! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
-//! friends, `logging-console`, `logging-debug` and `logging-log` add log providers, and `hosting` adds
+//! friends, `http` adds `System.Net.Http`, `logging-console`, `logging-debug` and `logging-log` add log providers, and `hosting` adds
 //! the generic host), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
@@ -107,6 +107,18 @@ pub mod system {
         /// `System.Threading.Tasks`
         pub mod tasks {
             pub use rustnet_threading::{Task, TaskCompletionSource, TaskStatus, ValueTask, WhenAny, YieldAwaitable};
+        }
+    }
+
+    /// `System.Net`
+    #[cfg(feature = "http")]
+    pub mod net {
+        pub use rustnet_net_http::{HttpStatusCode, HttpVersion};
+
+        /// `System.Net.Http`, with `System.Net.Http.Headers` as
+        /// [`headers`](http::headers).
+        pub mod http {
+            pub use rustnet_net_http::*;
         }
     }
 

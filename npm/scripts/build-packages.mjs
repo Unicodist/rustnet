@@ -8,7 +8,7 @@
 //                      npm installs only the one matching the machine
 //
 // Usage:
-//   node npm/scripts/build-packages.mjs --version 0.1.0 --artifacts <dir> --out <dir>
+//   node npm/scripts/build-packages.mjs --version 0.1.0-beta.1 --artifacts <dir> --out <dir>
 //        [--name @rustnet/cli] [--allow-missing]
 //
 // <artifacts>/<platform>/rustnet[.exe] are the executables (platform names as
@@ -51,12 +51,19 @@ if (!/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)) {
 }
 
 // The packages must ship the version the executables report.
-const cargoToml = fs.readFileSync(path.join(repoRoot, "Cargo.toml"), "utf8");
-const workspaceVersion = cargoToml.match(/\[workspace\.package\][^[]*?\nversion\s*=\s*"([^"]+)"/)?.[1];
-if (!workspaceVersion) fail("could not read [workspace.package] version from Cargo.toml");
-if (version.split("+")[0] !== workspaceVersion) {
-  fail(`--version ${version} does not match the crate version ${workspaceVersion} in Cargo.toml`);
+const cargoToml = fs.readFileSync(path.join(repoRoot, "crates", "cli", "Cargo.toml"), "utf8");
+const crateVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+if (!crateVersion) fail("could not read the version from crates/cli/Cargo.toml");
+if (version.split("+")[0] !== crateVersion) {
+  fail(`--version ${version} does not match the version ${crateVersion} in crates/cli/Cargo.toml`);
 }
+
+// `npm publish` puts a version on the `latest` dist-tag by default. Send
+// prereleases to a tag named after their first identifier instead (`beta` for
+// 0.1.0-beta.1), so `npm install @rustnet/cli` keeps resolving to stable.
+const prerelease = version.split("+")[0].match(/-(.+)$/)?.[1];
+const prereleaseName = prerelease?.split(".")[0];
+const distTag = prerelease && (/^[a-z][a-z0-9-]*$/i.test(prereleaseName) ? prereleaseName : "next");
 
 const platforms = JSON.parse(fs.readFileSync(path.join(npmDir, "platforms.json"), "utf8"));
 const mainTemplate = JSON.parse(fs.readFileSync(path.join(npmDir, "cli", "package.json"), "utf8"));
@@ -70,6 +77,7 @@ const shared = {
   repository: mainTemplate.repository,
   homepage: mainTemplate.homepage,
   bugs: mainTemplate.bugs,
+  publishConfig: { access: "public", ...(distTag && { tag: distTag }) },
 };
 
 const built = [];
@@ -113,6 +121,7 @@ const main = {
   ...mainTemplate,
   name,
   version,
+  publishConfig: shared.publishConfig,
   optionalDependencies: Object.fromEntries(built.map((p) => [p, version])),
 };
 const mainDir = path.join(out, "cli");

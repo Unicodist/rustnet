@@ -1,0 +1,20 @@
+# The macOS checks, apart from ci.yml because they are optional: GitHub is often
+# short of Mac machines and cancels jobs that wait too long for one. A cancelled
+# job here doesn't hold up a merge. One that ran and failed is a real failure.
+name: macOS (optional)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  platforms:
+    uses: ./.github/workflows/platforms.yml
+    with:
+      test: '[{ "os": "macos-latest", "toolchain": "stable" }]'
+      cli: '[{ "os": "macos-latest", "platform": "darwin-arm64" }]'
+      vscode: '["macos-latest"]'

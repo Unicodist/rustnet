@@ -1,0 +1,23 @@
+[package]
+name = "rustnet-net-http"
+description = "System.Net.Http for rustnet: HttpClient, HttpRequestMessage/HttpResponseMessage, HttpContent types, typed headers and the HttpMessageHandler pipeline."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-uri.workspace = true
+rustnet-threading.workspace = true
+bytes = "1.7"
+http = "1.1"
+http-body = "1"
+http-body-util = "0.1.2"
+futures-core.workspace = true
+sync_wrapper = "1"
+tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "io-util"] }
