@@ -124,6 +124,7 @@ Rules every package follows:
 | 12 | ASP.NET Core | `WebApplication.CreateBuilder`, middleware, routing, minimal APIs (`map_get`), model binding with DI-injected handler parameters, `Results`, controllers via attribute macros, authentication/authorization, health checks | planned |
 | 13 | Query syntax | A `query!` macro for C# query expressions (`from x in xs where ... orderby ... select ...`) | planned |
 | Tools | `dotnet` CLI | `rustnet new/build/run/test/publish/pack/clean/restore/format`, `add/remove/list package` (.NET package names map to rustnet features) and `reference`, `--info`, `sdk`; installed from npm with prebuilt executables and a private Rust toolchain on machines without Rust (`crates/cli`, `npm/`) | ✅ done |
+| Tools | VS Code extension | Run, debug, build and test with the CLI's Rust or in a Docker/Podman Rust container; CodeLLDB debugging (lldb-server in the container), launch configurations, tasks, toolchain picker (`editors/vscode`, `rustnet sdk env`) | ✅ done |
 
 Phase 2 comes first because every later package registers through it.
 Phases 3–6 complete the `Microsoft.Extensions` stack that 10–12 build on;

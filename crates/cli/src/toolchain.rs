@@ -85,11 +85,28 @@ impl Toolchain {
     }
 
     fn apply_env(&self, command: &mut Command) {
-        if let Some(private) = &self.private {
-            let homes = PrivateHomes::new(&private.root);
-            command.env("RUSTUP_HOME", &homes.rustup).env("CARGO_HOME", &homes.cargo);
-            command.env("PATH", prepend_path(&homes.cargo.join("bin")));
+        if self.private.is_some() {
+            command.envs(self.env_vars());
+            command.env("PATH", prepend_path(&self.bin_dir()));
         }
+    }
+
+    /// The variables this toolchain's tools need set (`RUSTUP_HOME` and
+    /// `CARGO_HOME` for the private toolchain; none for the user's own).
+    pub fn env_vars(&self) -> Vec<(&'static str, PathBuf)> {
+        match &self.private {
+            Some(private) => {
+                let homes = PrivateHomes::new(&private.root);
+                vec![("RUSTUP_HOME", homes.rustup), ("CARGO_HOME", homes.cargo)]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The folder holding `cargo` (and, for rustup installs, `rustc`), which
+    /// goes first on `PATH` for this toolchain's tools.
+    pub fn bin_dir(&self) -> PathBuf {
+        self.cargo.parent().map_or_else(PathBuf::new, Path::to_path_buf)
     }
 
     /// Readies a target triple for a build. With the private toolchain, a

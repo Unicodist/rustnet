@@ -17,3 +17,4 @@ jobs:
     with:
       test: '[{ "os": "macos-latest", "toolchain": "stable" }]'
       cli: '[{ "os": "macos-latest", "platform": "darwin-arm64" }]'
+      vscode: '["macos-latest"]'

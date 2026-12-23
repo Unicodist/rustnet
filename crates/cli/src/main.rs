@@ -115,6 +115,9 @@ enum SdkCommand {
     Update,
     /// Delete rustnet's private Rust toolchain and its download cache.
     Uninstall,
+    /// Print, as JSON, where the Rust toolchain is and the environment its tools need (for editors and
+    /// other tools). Installs nothing.
+    Env,
 }
 
 fn main() -> ExitCode {
@@ -236,6 +239,10 @@ fn sdk(command: SdkCommand) -> CliResult {
                 .map_err(|e| CliError::io("run rustup", &e))?;
             Ok(toolchain::exit_code(status))
         }
+        SdkCommand::Env => {
+            println!("{}", sdk_env(toolchain::locate().as_ref()));
+            Ok(0)
+        }
         SdkCommand::Uninstall => {
             let removed = toolchain::uninstall_private()?;
             if removed.is_empty() {
@@ -247,6 +254,62 @@ fn sdk(command: SdkCommand) -> CliResult {
             Ok(0)
         }
     }
+}
+
+/// The JSON document `rustnet sdk env` prints. Format version 1:
+///
+/// ```json
+/// { "version": 1, "installed": true, "source": "private" | "user",
+///   "root": "<private toolchain root>" | null, "cargo": "<path>", "rustc": "<path>" | null,
+///   "binDir": "<folder to put first on PATH>", "env": { "RUSTUP_HOME": "...", ... },
+///   "host": "<triple>" | null, "release": "1.97.0" | null, "commitHash": "<hash>" | null,
+///   "sysroot": "<path>" | null }
+/// ```
+///
+/// or `{ "version": 1, "installed": false }`. The rustc details are read from
+/// the current folder, so a `rust-toolchain.toml` there is honoured, and are
+/// `null` when rustc can't be run.
+fn sdk_env(toolchain: Option<&toolchain::Toolchain>) -> serde_json::Value {
+    use serde_json::json;
+    let Some(toolchain) = toolchain else { return json!({ "version": 1, "installed": false }) };
+    let lossy = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let rustc_output = |args: &[&str]| {
+        toolchain
+            .tool("rustc")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            // rustup may download the toolchain a rust-toolchain.toml names; let that progress show.
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let version = rustc_output(&["-vV"]).unwrap_or_default();
+    let field = |name: &str| {
+        version.lines().find_map(|line| line.strip_prefix(name).and_then(|v| v.strip_prefix(": "))).map(str::to_owned)
+    };
+    let sysroot = rustc_output(&["--print", "sysroot"]).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let rustc_name = format!("rustc{}", std::env::consts::EXE_SUFFIX);
+    let rustc = Some(toolchain.bin_dir().join(&rustc_name))
+        .filter(|p| p.is_file())
+        .or_else(|| toolchain::find_on_path("rustc"));
+    let env: serde_json::Map<String, serde_json::Value> =
+        toolchain.env_vars().into_iter().map(|(name, value)| (name.to_owned(), lossy(&value).into())).collect();
+    json!({
+        "version": 1,
+        "installed": true,
+        "source": if toolchain.private_root().is_some() { "private" } else { "user" },
+        "root": toolchain.private_root().map(lossy),
+        "cargo": lossy(toolchain.cargo_path()),
+        "rustc": rustc.as_deref().map(lossy),
+        "binDir": lossy(&toolchain.bin_dir()),
+        "env": env,
+        "host": field("host"),
+        "release": field("release"),
+        "commitHash": field("commit-hash"),
+        "sysroot": sysroot,
+    })
 }
 
 #[cfg(test)]
@@ -275,6 +338,7 @@ mod tests {
             &["rustnet", "format", "--verify-no-changes"],
             &["rustnet", "pack", "-o", "nupkgs"],
             &["rustnet", "sdk", "check"],
+            &["rustnet", "sdk", "env"],
             &["rustnet", "--info"],
         ] {
             if let Err(e) = Cli::try_parse_from(argv) {

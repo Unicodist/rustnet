@@ -21,6 +21,7 @@ jobs:
       cli: >-
         [{ "os": "ubuntu-latest", "platform": "linux-x64" },
          { "os": "windows-latest", "platform": "win32-x64" }]
+      vscode: '["ubuntu-latest", "windows-latest"]'
 
   lint:
     runs-on: ubuntu-latest

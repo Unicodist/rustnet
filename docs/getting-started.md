@@ -242,15 +242,13 @@ There are more samples in `crates/rustnet/examples/`. Run them from the repo wit
 
 ## 6. Optional: the VS Code extension (F5 debugging)
 
-The extension lives in `editors/vscode`. Until it lands on `main` (PR 24), build it from that PR's branch, together
-with the CLI from the same branch, because the extension calls the `rustnet sdk env` command.
+The extension lives in `editors/vscode`. Build it, together with a CLI from the same checkout (the extension calls
+`rustnet sdk env`):
 
 ```sh
 cd /workspaces/rustnet
-git fetch origin claude/project-thread-fg2i6s
-git worktree add ../rustnet-vscode FETCH_HEAD
-cargo install --path ../rustnet-vscode/crates/cli --locked     # CLI with `rustnet sdk env`
-cd ../rustnet-vscode/editors/vscode
+cargo install --path crates/cli --locked                      # CLI with `rustnet sdk env`
+cd editors/vscode
 npm ci && npm run package                                     # -> rustnet-vscode.vsix
 code --install-extension rustnet-vscode.vsix                  # installs into the devcontainer's VS Code server
 ```

@@ -107,6 +107,34 @@ fn missing_toolchain_is_reported_when_auto_install_is_off() {
     assert!(!dir.path().join("toolchain").exists(), "nothing is installed");
 }
 
+#[test]
+fn sdk_env_reports_the_toolchain_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(rustnet(dir.path())
+        .args(["sdk", "env"])
+        .env_clear()
+        .env("PATH", dir.path())
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("RUSTNET_TOOLCHAIN_DIR", dir.path().join("toolchain")));
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let missing: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(missing, serde_json::json!({ "version": 1, "installed": false }));
+    assert!(!dir.path().join("toolchain").exists(), "sdk env installs nothing");
+
+    // The toolchain running these tests is the user's own.
+    let out = run(rustnet(dir.path()).args(["sdk", "env"]));
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let found: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(found["installed"], true);
+    assert_eq!(found["source"], "user");
+    assert_eq!(found["env"], serde_json::json!({}));
+    assert!(Path::new(found["cargo"].as_str().unwrap()).is_file(), "{found}");
+    assert!(Path::new(found["sysroot"].as_str().unwrap()).join("lib").is_dir(), "{found}");
+    assert!(found["release"].as_str().unwrap().starts_with("1."), "{found}");
+    assert!(!found["host"].as_str().unwrap().is_empty(), "{found}");
+}
+
 /// Creates console and classlib projects against this checkout, then
 /// builds, runs, tests and publishes them through the CLI.
 #[test]
