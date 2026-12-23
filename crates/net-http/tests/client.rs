@@ -809,7 +809,17 @@ async fn https_with_validation_callback() {
     let (host, cert, errors) = seen.lock().clone().unwrap();
     assert_eq!(host, "localhost");
     assert_eq!(cert, der);
-    assert!(errors.has_flag(SslPolicyErrors::REMOTE_CERTIFICATE_CHAIN_ERRORS));
+    assert_eq!(errors, SslPolicyErrors::REMOTE_CERTIFICATE_CHAIN_ERRORS);
+
+    // Every problem is reported, so a callback that tolerates an untrusted
+    // issuer can still refuse a certificate for another host.
+    client.get_async(format!("https://127.0.0.1:{}/echo", addr.port())).await.unwrap();
+    let (host, _, errors) = seen.lock().clone().unwrap();
+    assert_eq!(host, "127.0.0.1");
+    assert_eq!(
+        errors,
+        SslPolicyErrors::REMOTE_CERTIFICATE_CHAIN_ERRORS | SslPolicyErrors::REMOTE_CERTIFICATE_NAME_MISMATCH
+    );
 
     // HTTP/2 over TLS via ALPN.
     let mut handler = HttpClientHandler::new();

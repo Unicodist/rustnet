@@ -13,7 +13,11 @@ impl SslPolicyErrors {
     pub const NONE: Self = Self(0);
     /// `RemoteCertificateNotAvailable`
     pub const REMOTE_CERTIFICATE_NOT_AVAILABLE: Self = Self(1);
-    /// `RemoteCertificateNameMismatch`: the certificate is not for this host.
+    /// `RemoteCertificateNameMismatch`: the certificate is not for this
+    /// host, or doesn't say so in its subject alternative names. (.NET also
+    /// takes the older common name; compare
+    /// [`certificate`](RemoteCertificate::certificate) to accept one of
+    /// those.)
     pub const REMOTE_CERTIFICATE_NAME_MISMATCH: Self = Self(2);
     /// `RemoteCertificateChainErrors`: untrusted issuer, expired, revoked, ...
     pub const REMOTE_CERTIFICATE_CHAIN_ERRORS: Self = Self(4);

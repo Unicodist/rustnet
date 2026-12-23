@@ -505,10 +505,20 @@ parse_impls!(StringWithQualityHeaderValue);
 /// assert_eq!(auth.to_string(), "Bearer token123");
 /// # Ok::<(), rustnet_system::Exception>(())
 /// ```
-#[derive(Debug, Clone, Eq)]
+#[derive(Clone, Eq)]
 pub struct AuthenticationHeaderValue {
     scheme: String,
     parameter: Option<String>,
+}
+
+impl fmt::Debug for AuthenticationHeaderValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print the token or password.
+        f.debug_struct("AuthenticationHeaderValue")
+            .field("scheme", &self.scheme)
+            .field("parameter", &self.parameter.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 impl AuthenticationHeaderValue {
@@ -898,17 +908,19 @@ impl CacheControlHeaderValue {
         Self::default()
     }
 
-    /// Parses every directive of a header that may span several lines.
+    /// Parses every directive of a header that may span several lines,
+    /// skipping lines that are invalid. `None` if no line is valid.
     pub(crate) fn parse_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<Self> {
-        let mut cc = Self::default();
-        let mut any = false;
+        let mut merged: Option<Self> = None;
         for line in lines {
-            for element in split_list(line) {
-                cc.apply(element)?;
-                any = true;
+            // Applied to a copy, so a line that fails half way adds nothing.
+            let mut cc = merged.clone().unwrap_or_default();
+            let elements = split_list(line);
+            if !elements.is_empty() && elements.into_iter().all(|e| cc.apply(e).is_some()) {
+                merged = Some(cc);
             }
         }
-        any.then_some(cc)
+        merged
     }
 
     fn apply(&mut self, element: &str) -> Option<()> {

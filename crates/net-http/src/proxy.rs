@@ -9,6 +9,8 @@ use parking_lot::RwLock;
 use rustnet_system::{Convert, Exception, Result};
 use rustnet_uri::{Uri, UriHostNameType};
 
+use crate::util::{split_zone, without_user_info};
+
 /// `NetworkCredential`: a user name and password (and optional domain).
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct NetworkCredential {
@@ -107,7 +109,7 @@ pub trait IWebProxy: Send + Sync + 'static {
 /// assert_eq!(proxy.get_proxy(&Uri::new("https://example.com/")?).unwrap().to_string(), "http://proxy.local:3128/");
 /// # Ok::<(), rustnet_system::Exception>(())
 /// ```
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct WebProxy {
     /// `Address`
     pub address: Option<Uri>,
@@ -117,6 +119,18 @@ pub struct WebProxy {
     pub bypass_list: Vec<String>,
     /// `Credentials`
     pub credentials: Option<NetworkCredential>,
+}
+
+impl fmt::Debug for WebProxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The address may hold a password.
+        f.debug_struct("WebProxy")
+            .field("address", &self.address.as_ref().map(without_user_info))
+            .field("bypass_proxy_on_local", &self.bypass_proxy_on_local)
+            .field("bypass_list", &self.bypass_list)
+            .field("credentials", &self.credentials)
+            .finish()
+    }
 }
 
 impl WebProxy {
@@ -201,21 +215,26 @@ impl IWebProxy for WebProxy {
 /// `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` (upper or lower case), read
 /// once, with credentials taken from the proxy URL.
 pub struct HttpEnvironmentProxy {
-    matcher: Matcher,
+    /// `None` when no variable names a proxy, so requests needn't be matched.
+    matcher: Option<Matcher>,
 }
 
 impl HttpEnvironmentProxy {
     /// Reads the proxy variables now.
     pub fn from_environment() -> Self {
-        HttpEnvironmentProxy { matcher: Matcher::from_env() }
+        let set = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some());
+        HttpEnvironmentProxy { matcher: set.then(Matcher::from_env) }
     }
 
     /// The proxy for `destination`. Only `http://` proxies are used: a
     /// variable naming another kind (such as `socks5://`) is ignored, so
     /// requests connect directly rather than fail.
     fn intercept(&self, destination: &Uri) -> Option<hyper_util::client::proxy::matcher::Intercept> {
+        let matcher = self.matcher.as_ref()?;
         let dst: http::Uri = destination.get_left_part(rustnet_uri::UriPartial::Authority).ok()?.parse().ok()?;
-        self.matcher.intercept(&dst).filter(|i| i.uri().scheme_str().is_some_and(|s| s.eq_ignore_ascii_case("http")))
+        matcher.intercept(&dst).filter(|i| i.uri().scheme_str().is_some_and(|s| s.eq_ignore_ascii_case("http")))
     }
 }
 
@@ -257,7 +276,7 @@ pub fn set_default_proxy(proxy: Arc<dyn IWebProxy>) {
 }
 
 /// The proxy for one request: where to connect and how to authenticate.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ProxyRoute {
     pub(crate) host: String,
     pub(crate) port: u16,
@@ -277,7 +296,10 @@ pub(crate) fn route(proxy: &dyn IWebProxy, destination: &Uri) -> Result<Option<P
         )));
     }
     let port = u16::try_from(address.port()?).unwrap_or(80);
-    let host = address.dns_safe_host()?.to_owned();
+    let host = match split_zone(address.dns_safe_host()?) {
+        (host, Some(zone)) => format!("{host}%{zone}"),
+        (host, None) => host.to_owned(),
+    };
     let credentials = proxy.credentials_for(destination).or_else(|| {
         let info = address.user_info().ok()?;
         if info.is_empty() {

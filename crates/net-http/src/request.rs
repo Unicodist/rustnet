@@ -258,7 +258,7 @@ impl fmt::Debug for HttpRequestMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpRequestMessage")
             .field("method", &self.method)
-            .field("request_uri", &self.request_uri.as_ref().map(ToString::to_string))
+            .field("request_uri", &self.request_uri.as_ref().map(crate::util::without_user_info))
             .field("version", &self.version)
             .field("version_policy", &self.version_policy)
             .field("headers", &self.headers)

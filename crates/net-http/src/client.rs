@@ -12,6 +12,7 @@ use rustnet_uri::Uri;
 use crate::content::{HttpContent, HttpContentStream};
 use crate::error::{HttpRequestError, http_request_exception};
 use crate::headers::HttpRequestHeaders;
+use crate::util::without_user_info;
 use crate::{
     HttpCompletionOption, HttpMessageHandler, HttpMethod, HttpRequestMessage, HttpResponseMessage, HttpVersion,
     HttpVersionPolicy, IntoRequestUri, SocketsHttpHandler,
@@ -257,7 +258,10 @@ impl HttpClient {
         let pending = self.pending.lock().token();
         let linked = CancellationTokenSource::create_linked_token_source([cancellation_token, &pending]);
         let token = linked.token();
-        let buffer = completion_option == HttpCompletionOption::ResponseContentRead;
+        // A HEAD response has no body to buffer, but its Content-Length (the
+        // size a GET would have) could fail the size check.
+        let buffer =
+            completion_option == HttpCompletionOption::ResponseContentRead && request.method != HttpMethod::HEAD;
         let max = self.max_response_content_buffer_size;
         let work = async {
             let mut response = self.handler.send_async(request, token.clone()).await?;
@@ -557,9 +561,10 @@ impl Default for HttpClient {
 impl fmt::Debug for HttpClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpClient")
-            .field("base_address", &self.base_address.as_ref().map(ToString::to_string))
+            .field("base_address", &self.base_address.as_ref().map(without_user_info))
             .field("timeout", &self.timeout_span)
-            .field("default_request_headers", &self.default_request_headers)
+            // Only the names: API keys go in headers of any name.
+            .field("default_request_headers", &self.default_request_headers.names().collect::<Vec<_>>())
             .field("default_request_version", &self.default_request_version)
             .field("default_version_policy", &self.default_version_policy)
             .field("max_response_content_buffer_size", &self.max_response_content_buffer_size)

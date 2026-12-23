@@ -4,6 +4,7 @@ mod connector;
 mod decompress;
 mod ssl;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::pin::Pin;
@@ -31,15 +32,22 @@ pub use ssl::{
 };
 
 use crate::CookieContainer;
-use crate::content::{BoxBody, HttpContent, RequestBody};
+use crate::content::{BoxBody, HttpContent, RequestBody, wrap_stream_copy};
 use crate::error::{HttpRequestError, http_io_exception, http_request_exception};
 use crate::handler::{HttpFuture, HttpMessageHandler};
 use crate::headers::{HttpContentHeaders, HttpResponseHeaders, decode, is_content_header, lookup_known};
-use crate::proxy::{self, IWebProxy};
-use crate::util::cancellable;
+use crate::proxy::{self, IWebProxy, ProxyRoute};
+use crate::util::{cancellable, split_zone};
 use crate::{HttpMethod, HttpRequestMessage, HttpResponseMessage, HttpStatusCode, HttpVersion, HttpVersionPolicy};
 
 type HyperClient = Client<Connector, RequestBody>;
+
+/// The most headers a response may have. .NET only limits their size; hyper
+/// needs a number, and sets aside room for that many for each response.
+const MAX_RESPONSE_HEADERS: usize = 1024;
+
+/// The most pools a handler keeps besides the direct ones.
+const MAX_ROUTED_POOLS: usize = 256;
 
 #[derive(Clone)]
 struct Settings {
@@ -215,7 +223,8 @@ impl SocketsHttpHandler {
         Ok(())
     }
 
-    /// `MaxResponseHeadersLength`, in kilobytes (default 64).
+    /// `MaxResponseHeadersLength`, in kilobytes (default 64). A response
+    /// may also have at most 1024 headers, whatever their size.
     pub fn max_response_headers_length(&self) -> usize {
         self.settings.max_response_headers_length
     }
@@ -323,7 +332,7 @@ impl HttpMessageHandler for SocketsHttpHandler {
 }
 
 /// Which pool (ALPN offer and protocol) a request uses.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Protocol {
     /// HTTP/1.x only.
     Http1,
@@ -333,11 +342,58 @@ enum Protocol {
     Http2,
 }
 
+/// How the connections of a pool reach their servers, when not simply by
+/// connecting to the URI's host. hyper pools by scheme and authority only, so
+/// each route needs a pool of its own: a request (and the proxy credentials
+/// on it) must never use a connection that was opened another way.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Route {
+    protocol: Protocol,
+    proxy: Option<Arc<ProxyRoute>>,
+    zone: Option<Arc<str>>,
+}
+
+/// The pools that aren't direct, with when each was last used. A proxy may
+/// come with new credentials for every request, so pools are dropped once
+/// unused for as long as connections are kept idle, and the least recently
+/// used one when there are too many. Requests under way on a dropped pool
+/// finish on the connections they hold.
+#[derive(Default)]
+struct Routed(HashMap<Route, (HyperClient, Instant)>);
+
+impl Routed {
+    fn get_or_insert_with(
+        &mut self,
+        route: Route,
+        now: Instant,
+        idle_timeout: Option<Duration>,
+        build: impl FnOnce(&Route) -> HyperClient,
+    ) -> HyperClient {
+        if let Some((client, last_used)) = self.0.get_mut(&route) {
+            *last_used = now;
+            return client.clone();
+        }
+        if let Some(idle) = idle_timeout {
+            self.0.retain(|_, (_, last_used)| now - *last_used < idle);
+        }
+        if self.0.len() >= MAX_ROUTED_POOLS {
+            let oldest = self.0.iter().min_by_key(|(_, (_, last_used))| *last_used).map(|(route, _)| route.clone());
+            if let Some(oldest) = oldest {
+                self.0.remove(&oldest);
+            }
+        }
+        let client = build(&route);
+        self.0.insert(route, (client.clone(), now));
+        client
+    }
+}
+
 struct Generation {
     created: Instant,
     http1: OnceLock<HyperClient>,
     negotiated: OnceLock<HyperClient>,
     http2: OnceLock<HyperClient>,
+    routed: Mutex<Routed>,
 }
 
 impl Generation {
@@ -347,6 +403,7 @@ impl Generation {
             http1: OnceLock::new(),
             negotiated: OnceLock::new(),
             http2: OnceLock::new(),
+            routed: Mutex::default(),
         }
     }
 }
@@ -370,7 +427,7 @@ impl State {
         }
     }
 
-    fn client(&self, protocol: Protocol) -> HyperClient {
+    fn client(&self, route: Route) -> HyperClient {
         let mut generation = self.generation.read().clone();
         if let Some(lifetime) = self.settings.pooled_connection_lifetime {
             if generation.created.elapsed() >= lifetime {
@@ -383,22 +440,31 @@ impl State {
                 generation = current.clone();
             }
         }
-        let cell = match protocol {
+        if route.proxy.is_some() || route.zone.is_some() {
+            let idle = self.settings.pooled_connection_idle_timeout;
+            return generation
+                .routed
+                .lock()
+                .get_or_insert_with(route, Instant::now(), idle, |route| self.build_client(route));
+        }
+        let cell = match route.protocol {
             Protocol::Http1 => &generation.http1,
             Protocol::Negotiated => &generation.negotiated,
             Protocol::Http2 => &generation.http2,
         };
-        cell.get_or_init(|| self.build_client(protocol)).clone()
+        cell.get_or_init(|| self.build_client(&route)).clone()
     }
 
-    fn build_client(&self, protocol: Protocol) -> HyperClient {
+    fn build_client(&self, route: &Route) -> HyperClient {
+        let protocol = route.protocol;
         let alpn: &[&[u8]] = match protocol {
             Protocol::Http1 => &[b"http/1.1"],
             Protocol::Negotiated => &[b"h2", b"http/1.1"],
             Protocol::Http2 => &[b"h2"],
         };
         let s = &self.settings;
-        let connector = Connector::new(alpn, &s.ssl_options, self.proxy.clone(), s.connect_timeout);
+        let connector =
+            Connector::new(alpn, &s.ssl_options, route.proxy.clone(), route.zone.clone(), s.connect_timeout);
         let mut builder = Client::builder(TokioExecutor::new());
         builder.pool_timer(TokioTimer::new()).timer(TokioTimer::new());
         match s.pooled_connection_idle_timeout {
@@ -409,10 +475,9 @@ impl State {
                 builder.pool_idle_timeout(idle);
             }
         }
-        builder.http1_max_buf_size(s.max_response_headers_length.saturating_mul(1024).max(8192));
-        builder.http2_max_header_list_size(
-            u32::try_from(s.max_response_headers_length.saturating_mul(1024)).unwrap_or(u32::MAX),
-        );
+        builder.http1_max_buf_size(self.max_header_bytes().max(8192));
+        builder.http1_max_headers(MAX_RESPONSE_HEADERS);
+        builder.http2_max_header_list_size(u32::try_from(self.max_header_bytes()).unwrap_or(u32::MAX));
         builder.http2_adaptive_window(true);
         if protocol == Protocol::Http2 {
             builder.http2_only(true);
@@ -420,7 +485,11 @@ impl State {
         builder.build(connector)
     }
 
-    async fn acquire(&self, authority: &str) -> Option<OwnedSemaphorePermit> {
+    fn max_header_bytes(&self) -> usize {
+        self.settings.max_response_headers_length.saturating_mul(1024)
+    }
+
+    async fn acquire(&self, authority: &str) -> Option<Arc<OwnedSemaphorePermit>> {
         if self.settings.max_connections_per_server == usize::MAX {
             return None;
         }
@@ -432,7 +501,7 @@ impl State {
                 Arc::new(Semaphore::new(self.settings.max_connections_per_server.min(Semaphore::MAX_PERMITS)))
             })
             .clone();
-        semaphore.acquire_owned().await.ok()
+        semaphore.acquire_owned().await.ok().map(Arc::new)
     }
 
     async fn send(self: Arc<Self>, mut request: HttpRequestMessage) -> Result<HttpResponseMessage> {
@@ -493,6 +562,12 @@ impl State {
             UriHostNameType::IPv6 => uri.host()?.to_owned(),
             _ => uri.idn_host()?.to_owned(),
         };
+        // An IPv6 zone only means something on this machine: it is used to
+        // connect, but not sent.
+        let zone = match host.starts_with('[') {
+            true => split_zone(uri.idn_host()?).1.map(Arc::from),
+            false => None,
+        };
         let port = uri.port()?;
         let mut authority = String::with_capacity(host.len() + 6);
         authority.push_str(&host);
@@ -524,13 +599,24 @@ impl State {
         if let Some(accept) = self.settings.automatic_decompression.accept_encoding() {
             headers.entry(header::ACCEPT_ENCODING).or_insert(HeaderValue::from_static(accept));
         }
-        if !https && !headers.contains_key(header::PROXY_AUTHORIZATION) {
-            if let Some(p) = &self.proxy {
-                if let Some(auth) = proxy::route(&**p, &uri)?.and_then(|r| r.authorization) {
-                    headers.insert(header::PROXY_AUTHORIZATION, auth);
-                }
+        // The proxy is chosen here, once: the same answer decides where the
+        // credentials go and which connections the request may use.
+        let mut proxy = match &self.proxy {
+            Some(p) => proxy::route(&**p, &uri)?,
+            None => None,
+        };
+        if !https {
+            // A forwarding proxy is sent the credentials with each request;
+            // for a tunnel they belong to the connection.
+            if let Some(auth) = proxy.as_mut().and_then(|p| p.authorization.take()) {
+                headers.entry(header::PROXY_AUTHORIZATION).or_insert(auth);
             }
         }
+        let limit_key = match &zone {
+            Some(zone) => Cow::Owned(format!("{authority}%{zone}")),
+            None => Cow::Borrowed(authority.as_str()),
+        };
+        let route = Route { protocol, zone: zone.filter(|_| proxy.is_none()), proxy: proxy.map(Arc::new) };
 
         let cookies = self.settings.use_cookies.then_some(&*self.settings.cookie_container);
         if let Some(cookies) = cookies {
@@ -540,23 +626,56 @@ impl State {
         let mut builder =
             http::Request::builder().method(request.method.as_http().clone()).uri(target).version(version);
         *builder.headers_mut().expect("valid request parts") = headers;
-        let hyper_request = builder
-            .body(RequestBody::from_payload(payload)?)
-            .map_err(|e| Exception::argument("request", e.to_string()))?;
+        let mut body = RequestBody::from_payload(payload)?;
+        let body_failure = body.failure();
+        let permit = self.acquire(&limit_key).await;
+        body.hold(permit.clone());
+        let hyper_request = builder.body(body).map_err(|e| Exception::argument("request", e.to_string()))?;
 
-        let permit = self.acquire(&authority).await;
-        let client = self.client(protocol);
-        let response = client.request(hyper_request).await.map_err(|e| map_send_error(&e, &authority))?;
+        let client = self.client(route);
+        let response = client.request(hyper_request).await.map_err(|e| {
+            // A body that couldn't be read is the reason, whatever it broke.
+            match body_failure.as_ref().and_then(|f| f.get()) {
+                Some(failure) => wrap_stream_copy(failure.clone()),
+                None => map_send_error(&e, &authority, self.max_header_bytes()),
+            }
+        })?;
+        self.check_header_size(response.headers())?;
         if let Some(cookies) = cookies {
             for value in response.headers().get_all(header::SET_COOKIE) {
                 // An invalid cookie is ignored, as browsers and .NET do.
                 let _ = cookies.set_received_cookie(&uri, &decode(value));
             }
         }
-        Ok(self.convert(response, permit))
+        // A response without a body is done with its connection already.
+        let status = response.status().as_u16();
+        let no_body =
+            request.method == HttpMethod::HEAD || matches!(status, 204 | 304) || response.body().is_end_stream();
+        Ok(self.convert(response, permit.filter(|_| !no_body)))
     }
 
-    fn convert(&self, response: http::Response<Incoming>, permit: Option<OwnedSemaphorePermit>) -> HttpResponseMessage {
+    /// hyper looks at the limit between reads only, so a head can arrive
+    /// whole although it is larger.
+    fn check_header_size(&self, headers: &HeaderMap) -> Result<()> {
+        let max = self.max_header_bytes();
+        // "name: value\r\n"
+        let size: usize = headers.iter().map(|(name, value)| name.as_str().len() + value.len() + 4).sum();
+        if size <= max {
+            return Ok(());
+        }
+        Err(http_request_exception(
+            HttpRequestError::ConfigurationLimitExceeded,
+            format!("The HTTP response headers length exceeded the set limit of {max} bytes."),
+            None,
+            None,
+        ))
+    }
+
+    fn convert(
+        &self,
+        response: http::Response<Incoming>,
+        permit: Option<Arc<OwnedSemaphorePermit>>,
+    ) -> HttpResponseMessage {
         let (parts, body) = response.into_parts();
         let mut message = HttpResponseMessage::with_status(HttpStatusCode::from(parts.status));
         message.version = match parts.version {
@@ -735,14 +854,14 @@ fn push_decimal(out: &mut String, n: impl Into<u64>) {
     out.push(char::from(b'0' + (n % 10) as u8));
 }
 
-fn map_send_error(error: &hyper_util::client::legacy::Error, authority: &str) -> Exception {
+fn map_send_error(error: &hyper_util::client::legacy::Error, authority: &str, max_header_bytes: usize) -> Exception {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(e) = source {
         if let Some(ex) = e.downcast_ref::<Exception>() {
             return ex.clone();
         }
         if let Some(h) = e.downcast_ref::<hyper::Error>() {
-            return map_hyper_error(h);
+            return map_hyper_error(h, max_header_bytes);
         }
         source = e.source();
     }
@@ -760,9 +879,28 @@ fn map_send_error(error: &hyper_util::client::legacy::Error, authority: &str) ->
     http_request_exception(kind, "An error occurred while sending the request.", Some(Exception::io(text)), None)
 }
 
-fn map_hyper_error(e: &hyper::Error) -> Exception {
+/// Whether the connection closed before a message was complete.
+fn ended_early(e: &hyper::Error) -> bool {
+    e.is_incomplete_message()
+        || std::error::Error::source(e)
+            .and_then(|s| s.downcast_ref::<std::io::Error>())
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
+}
+
+fn map_hyper_error(e: &hyper::Error, max_header_bytes: usize) -> Exception {
     let inner = Exception::io(e.to_string());
-    if e.is_incomplete_message() {
+    // `is_parse_too_large` needs hyper's `server` feature.
+    if e.is_parse() && e.to_string().contains("too large") {
+        return http_request_exception(
+            HttpRequestError::ConfigurationLimitExceeded,
+            format!(
+                "The HTTP response headers exceeded the limit of {max_header_bytes} bytes or {MAX_RESPONSE_HEADERS} headers."
+            ),
+            Some(inner),
+            None,
+        );
+    }
+    if ended_early(e) {
         return http_request_exception(
             HttpRequestError::ResponseEnded,
             "An error occurred while sending the request.",
@@ -772,8 +910,6 @@ fn map_hyper_error(e: &hyper::Error) -> Exception {
     }
     let kind = if e.is_parse() || e.is_parse_status() {
         HttpRequestError::InvalidResponse
-    } else if e.to_string().contains("too large") {
-        HttpRequestError::ConfigurationLimitExceeded
     } else if e.is_closed() || e.is_canceled() {
         HttpRequestError::ConnectionError
     } else {
@@ -785,7 +921,7 @@ fn map_hyper_error(e: &hyper::Error) -> Exception {
 /// A response body that holds its connection-limit permit until it ends.
 struct ResponseBody {
     inner: Incoming,
-    _permit: Option<OwnedSemaphorePermit>,
+    _permit: Option<Arc<OwnedSemaphorePermit>>,
 }
 
 impl Body for ResponseBody {
@@ -796,11 +932,8 @@ impl Body for ResponseBody {
         let this = self.get_mut();
         match Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Ready(Some(Err(e))) => {
-                let kind = if e.is_incomplete_message() {
-                    HttpRequestError::ResponseEnded
-                } else {
-                    HttpRequestError::HttpProtocolError
-                };
+                let kind =
+                    if ended_early(&e) { HttpRequestError::ResponseEnded } else { HttpRequestError::HttpProtocolError };
                 let message = if kind == HttpRequestError::ResponseEnded {
                     "The response ended prematurely.".to_owned()
                 } else {
@@ -823,5 +956,52 @@ impl Body for ResponseBody {
 
     fn size_hint(&self) -> SizeHint {
         self.inner.size_hint()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route(password: &str) -> Route {
+        let authorization = Some(HeaderValue::from_str(password).unwrap());
+        let proxy = ProxyRoute { host: "proxy".into(), port: 80, authorization };
+        Route { protocol: Protocol::Http1, proxy: Some(Arc::new(proxy)), zone: None }
+    }
+
+    #[test]
+    fn unused_pools_are_dropped() {
+        let state = State::new(Settings { use_proxy: false, ..Settings::default() });
+        let mut routed = Routed::default();
+        let start = Instant::now();
+        let idle = Some(Duration::from_secs(60));
+        let mut built = 0;
+        let mut get = |routed: &mut Routed, password: &str, seconds, idle| {
+            routed.get_or_insert_with(route(password), start + Duration::from_secs(seconds), idle, |r| {
+                built += 1;
+                state.build_client(r)
+            });
+        };
+        // Equal routes share a pool; other credentials get their own.
+        get(&mut routed, "a", 0, idle);
+        get(&mut routed, "a", 1, idle);
+        get(&mut routed, "b", 2, idle);
+        assert_eq!(routed.0.len(), 2);
+        get(&mut routed, "b", 100, idle);
+        get(&mut routed, "c", 101, idle);
+        assert!(!routed.0.contains_key(&route("a")));
+        assert_eq!(routed.0.len(), 2);
+        // Connections that never go idle keep their pools.
+        get(&mut routed, "d", 1000, None);
+        assert_eq!(routed.0.len(), 3);
+        // But never too many of them: the least recently used one goes.
+        get(&mut routed, "b", 1001, None);
+        for i in 0..MAX_ROUTED_POOLS - 2 {
+            get(&mut routed, &i.to_string(), 1002, None);
+        }
+        assert_eq!(routed.0.len(), MAX_ROUTED_POOLS);
+        assert!(!routed.0.contains_key(&route("c")));
+        assert!(routed.0.contains_key(&route("b")));
+        assert_eq!(built, 4 + MAX_ROUTED_POOLS - 2);
     }
 }
