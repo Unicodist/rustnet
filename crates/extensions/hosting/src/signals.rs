@@ -18,44 +18,66 @@ pub(crate) use windows::{Receiver, Registration};
 #[cfg(windows)]
 mod windows {
     use std::io;
+    use std::sync::{Arc, Mutex, MutexGuard};
     use std::task::{Context, Poll};
     use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlShutdown, ctrl_break, ctrl_c, ctrl_shutdown};
 
-    /// Nothing to undo on Windows: Tokio's console handler passes an event on
-    /// to the default handler when no receiver is left.
-    pub(crate) struct Registration;
-
-    impl Registration {
-        pub(crate) fn new() -> io::Result<Self> {
-            Ok(Self)
-        }
-
-        pub(crate) fn source(&self) -> io::Result<Source> {
-            Ok(Source)
-        }
-    }
-
-    pub(crate) struct Source;
-
-    impl Source {
-        pub(crate) fn listen(self) -> io::Result<Receiver> {
-            Ok(Receiver { c: ctrl_c()?, brk: ctrl_break()?, shutdown: ctrl_shutdown()? })
-        }
-    }
-
     /// Ctrl+C, Ctrl+Break and system shutdown.
-    pub(crate) struct Receiver {
+    struct Events {
         c: CtrlC,
         brk: CtrlBreak,
         shutdown: CtrlShutdown,
     }
 
+    /// Tokio's console handler passes an event on to the default handler when
+    /// nothing receives it. So the receivers are shared, for the registration
+    /// to drop them at once: the task that polls them may end much later.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Option<Events>>>);
+
+    impl Shared {
+        fn lock(&self) -> MutexGuard<'_, Option<Events>> {
+            self.0.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    }
+
+    pub(crate) struct Registration(Shared);
+
+    impl Registration {
+        pub(crate) fn new() -> io::Result<Self> {
+            Ok(Self(Shared::default()))
+        }
+
+        pub(crate) fn source(&self) -> io::Result<Source> {
+            Ok(Source(self.0.clone()))
+        }
+    }
+
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            *self.0.lock() = None;
+        }
+    }
+
+    pub(crate) struct Source(Shared);
+
+    impl Source {
+        pub(crate) fn listen(self) -> io::Result<Receiver> {
+            *self.0.lock() = Some(Events { c: ctrl_c()?, brk: ctrl_break()?, shutdown: ctrl_shutdown()? });
+            Ok(Receiver(self.0))
+        }
+    }
+
+    pub(crate) struct Receiver(Shared);
+
     impl Receiver {
         /// Whether a signal arrived; if not, wakes the task when one does.
         pub(crate) fn poll_signal(&mut self, cx: &mut Context<'_>) -> bool {
-            matches!(self.c.poll_recv(cx), Poll::Ready(Some(())))
-                || matches!(self.brk.poll_recv(cx), Poll::Ready(Some(())))
-                || matches!(self.shutdown.poll_recv(cx), Poll::Ready(Some(())))
+            let mut events = self.0.lock();
+            let Some(events) = events.as_mut() else { return false };
+            matches!(events.c.poll_recv(cx), Poll::Ready(Some(())))
+                || matches!(events.brk.poll_recv(cx), Poll::Ready(Some(())))
+                || matches!(events.shutdown.poll_recv(cx), Poll::Ready(Some(())))
         }
     }
 }

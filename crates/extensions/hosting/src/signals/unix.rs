@@ -14,7 +14,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::pin::Pin;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, ReadBuf};
@@ -23,14 +23,17 @@ const SIGNALS: [c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGQUIT];
 
 /// The notification channel of one registration.
 struct Slot {
-    /// Whether the handler writes to it.
-    active: AtomicBool,
+    /// The number of the registration that the handler writes to it for, or 0.
+    active: AtomicUsize,
     /// Whether a [`Lease`] exists.
     claimed: AtomicBool,
     writer: UnixStream,
     reader: UnixStream,
     next: Option<&'static Slot>,
 }
+
+/// How many registrations there have been.
+static REGISTERED: AtomicUsize = AtomicUsize::new(0);
 
 /// The first of the linked slots. Only grows, under the [`STATE`] lock.
 static SLOTS: AtomicPtr<Slot> = AtomicPtr::new(ptr::null_mut());
@@ -47,7 +50,13 @@ struct Chained {
 /// may call it. Nor can it be told whether theirs does, so the next host
 /// cannot count on it, and installing the same function again could make the
 /// two call each other forever. Instead it installs the next layer, a function
-/// of its own that only calls what was there before it.
+/// of its own.
+///
+/// Once used, a layer can be called by others at any time, so what it calls
+/// never changes, except to the default action or none (which end the chain).
+/// Every other layer goes over a handler that cannot know it yet, so the
+/// chain has no loops. The number of layers limits how many different
+/// handlers hosts can be started over.
 const LAYERS: usize = 8;
 
 type Handler = extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void);
@@ -75,8 +84,9 @@ static CHAINED: [[AtomicPtr<Chained>; SIGNALS.len()]; LAYERS] =
 
 struct State {
     registrations: usize,
-    /// For each layer and each of [`SIGNALS`] that the layer's handler is
-    /// installed for, the action it replaced.
+    /// For each layer and each of [`SIGNALS`], the action that the layer's
+    /// handler replaced, last time if it is not installed now. `None` if the
+    /// layer was never used for the signal.
     replaced: [[Option<libc::sigaction>; SIGNALS.len()]; LAYERS],
 }
 
@@ -91,19 +101,29 @@ fn slots() -> impl Iterator<Item = &'static Slot> {
     std::iter::successors(unsafe { SLOTS.load(Ordering::Acquire).as_ref() }, |slot| slot.next)
 }
 
-/// The signal handler. Only does what is async-signal-safe: atomics, `send`,
-/// `sigaction`, `raise`, and calling the previous handler.
-extern "C" fn on_signal<const LAYER: usize>(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
-    let errno = errno::errno();
-    let mut handled = false;
-    for slot in slots().filter(|slot| slot.active.load(Ordering::Acquire)) {
-        handled = true;
+/// Writes to the active slots of the registrations up to `last`. Returns
+/// whether there are any.
+fn notify(last: usize) -> bool {
+    let mut notified = false;
+    for slot in slots().filter(|slot| (1..=last).contains(&slot.active.load(Ordering::Acquire))) {
         // A full buffer means that a signal is already pending, so the
         // result does not matter.
         // SAFETY: the slot keeps its socket open forever, and the buffer is
         // one readable byte.
         unsafe { libc::send(slot.writer.as_raw_fd(), [1u8].as_ptr().cast(), 1, libc::MSG_DONTWAIT) };
+        notified = true;
     }
+    notified
+}
+
+/// The signal handler. Only does what is async-signal-safe: atomics, `send`,
+/// `sigaction`, `raise`, and calling the previous handler.
+extern "C" fn on_signal<const LAYER: usize>(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+    let errno = errno::errno();
+    // A host that starts while this handler runs, after another host has seen
+    // the signal and stopped, must not see the same signal.
+    let registered = REGISTERED.load(Ordering::Acquire);
+    let handled = notify(registered) || notify(usize::MAX);
     if let Some(index) = SIGNALS.iter().position(|s| *s == signal) {
         // SAFETY: null or a leaked, never mutated Chained.
         match unsafe { CHAINED[LAYER][index].load(Ordering::Acquire).as_ref() } {
@@ -129,7 +149,9 @@ extern "C" fn on_signal<const LAYER: usize>(signal: c_int, info: *mut libc::sigi
 /// over it and has handled the signal. This happens when that handler is
 /// removed after the last host, which puts ours back.
 fn default_action(signal: c_int, ours: libc::sighandler_t) {
-    if sigaction(signal, None).is_ok_and(|current| current.sa_sigaction == ours)
+    // The default action is there already when the last host was dropped
+    // while this handler ran.
+    if sigaction(signal, None).is_ok_and(|current| [ours, libc::SIG_DFL].contains(&current.sa_sigaction))
         && sigaction(signal, Some(&action(libc::SIG_DFL, 0))).is_ok()
     {
         // SAFETY: plain call. The signal is blocked until the handler
@@ -186,6 +208,18 @@ fn layer_of(action: &libc::sigaction) -> Option<usize> {
 }
 
 impl State {
+    /// The layer to install over `current`.
+    fn layer_over(&self, index: usize, current: &libc::sigaction) -> Option<usize> {
+        if matches!(current.sa_sigaction, libc::SIG_DFL | libc::SIG_IGN) {
+            return Some(0);
+        }
+        let same = |replaced: &libc::sigaction| {
+            replaced.sa_sigaction == current.sa_sigaction && replaced.sa_flags == current.sa_flags
+        };
+        let mut layers = self.replaced.iter().map(|replaced| replaced[index].as_ref());
+        layers.clone().position(|replaced| replaced.is_some_and(same)).or_else(|| layers.position(|r| r.is_none()))
+    }
+
     /// Installs a handler for the signals whose current one is not ours.
     fn install(&mut self) -> io::Result<()> {
         for (index, signal) in SIGNALS.into_iter().enumerate() {
@@ -193,14 +227,13 @@ impl State {
             if layer_of(&current).is_some() {
                 continue;
             }
-            let layer = self.replaced.iter().position(|replaced| replaced[index].is_none()).ok_or_else(|| {
-                io::Error::other("other code has installed signal handlers over those of too many hosts.")
-            })?;
+            let layer = self
+                .layer_over(index, &current)
+                .ok_or_else(|| io::Error::other("too many different handlers were installed over those of hosts."))?;
             chain_to(layer, index, &current);
             let ours = action(address(layer), libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_ONSTACK);
-            let replaced = sigaction(signal, Some(&ours))?;
-            chain_to(layer, index, &replaced); // in case it changed in between
-            self.replaced[layer][index] = Some(replaced);
+            sigaction(signal, Some(&ours))?;
+            self.replaced[layer][index] = Some(current);
         }
         Ok(())
     }
@@ -209,11 +242,10 @@ impl State {
     /// one installed over it stays, and then only passes the signal on.
     fn uninstall(&mut self) {
         for (index, signal) in SIGNALS.into_iter().enumerate() {
-            let Some(layer) = sigaction(signal, None).ok().and_then(|current| layer_of(&current)) else { continue };
-            if let Some(replaced) = &self.replaced[layer][index] {
-                if sigaction(signal, Some(replaced)).is_ok() {
-                    self.replaced[layer][index] = None;
-                }
+            let layer = sigaction(signal, None).ok().and_then(|current| layer_of(&current));
+            if let Some(replaced) = layer.and_then(|layer| self.replaced[layer][index].as_ref()) {
+                // Cannot fail: the same call has succeeded before.
+                let _ = sigaction(signal, Some(replaced));
             }
         }
     }
@@ -241,7 +273,7 @@ fn claim_slot() -> io::Result<Lease> {
     let (reader, writer) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;
     writer.set_nonblocking(true)?;
-    let (active, claimed) = (AtomicBool::new(false), AtomicBool::new(true));
+    let (active, claimed) = (AtomicUsize::new(0), AtomicBool::new(true));
     let slot = Box::leak(Box::new(Slot { active, claimed, writer, reader, next: slots().next() }));
     SLOTS.store(slot, Ordering::Release);
     Ok(Lease(slot))
@@ -256,9 +288,9 @@ impl Registration {
         let mut state = state();
         let lease = Arc::new(claim_slot()?);
         // Active before the handler is in place, so no signal is swallowed.
-        lease.0.active.store(true, Ordering::Release);
+        lease.0.active.store(REGISTERED.fetch_add(1, Ordering::AcqRel) + 1, Ordering::Release);
         if let Err(e) = state.install() {
-            lease.0.active.store(false, Ordering::Release);
+            lease.0.active.store(0, Ordering::Release);
             if state.registrations == 0 {
                 state.uninstall();
             }
@@ -280,7 +312,7 @@ impl Drop for Registration {
         if state.registrations == 0 {
             state.uninstall();
         }
-        self.lease.0.active.store(false, Ordering::Release);
+        self.lease.0.active.store(0, Ordering::Release);
     }
 }
 

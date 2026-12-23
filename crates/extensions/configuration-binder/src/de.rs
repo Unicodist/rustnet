@@ -17,9 +17,9 @@ use std::cell::RefCell;
 /// value, its type is recorded here, and [`deserialize_root`] starts over
 /// with every such `Option` being `None`.
 ///
-/// An `Option` that already holds a struct or a collection is recorded apart:
-/// an empty value leaves that content as it is, so only an enum (which the
-/// value replaces) becomes `None`, and any other failure is a real one.
+/// An `Option` that already has structured content is recorded apart. To keep
+/// a collection's items they are deserialized again, which can fail for other
+/// reasons, so there only an error marked `rejects_empty` counts.
 ///
 /// Types are identified by the name of serde's visitor (visitors are not
 /// `'static`, so they have no `TypeId`).
@@ -42,7 +42,7 @@ impl NullWhenEmpty {
         }
         let result = visitor.visit_some(content);
         if let Err(e) = &result {
-            if (!has_content || e.empty_enum) && !self.0.borrow().contains(&option) {
+            if (!has_content || e.rejects_empty) && !self.0.borrow().contains(&option) {
                 self.0.borrow_mut().push(option);
             }
         }
@@ -216,6 +216,17 @@ impl<'a> NodeDe<'a> {
     /// Configured, but as an empty string.
     fn is_empty(&self) -> bool {
         self.src.config.is_some_and(|c| c.value.as_deref() == Some("") && c.children.is_empty())
+    }
+
+    /// Fails for an `Option` of a struct or tuple that is set to an empty
+    /// value, which makes the `Option` `None`: even if all the fields have
+    /// defaults, and even if it has a value now.
+    fn reject_empty(&self, type_name: &str) -> Result<(), BindError> {
+        if self.optional && self.is_empty() {
+            let error = BindError::conversion(&self.path, type_name, "The configuration section has an empty value.");
+            return Err(error.rejects_empty(true));
+        }
+        Ok(())
     }
 
     fn scalar(&self) -> Option<&'a str> {
@@ -439,6 +450,7 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, BindError> {
+        self.reject_empty("tuple")?;
         visitor.visit_seq(SeqAccess { items: self.tuple_items(len)?.into_iter() })
     }
 
@@ -461,11 +473,7 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, BindError> {
-        // An empty string does not create the object, even if all of its
-        // fields have defaults.
-        if self.optional && self.is_empty() && self.src.base.is_none_or(|b| matches!(b, BaseNode::Null)) {
-            return Err(BindError::conversion(&self.path, name, "The configuration section has an empty value."));
-        }
+        self.reject_empty(name)?;
         let entries = self.struct_entries(fields, name)?;
         let merged = self.src.base.is_some();
         visitor.visit_map(MapAccess { entries: entries.into_iter(), value: None, typed_keys: false }).map_err(|e| {
@@ -509,10 +517,7 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
             }
         }
         let empty = self.is_empty();
-        self.require_scalar(name)?.deserialize_enum(name, variants, visitor).map_err(|mut e| {
-            e.empty_enum = empty;
-            e
-        })
+        self.require_scalar(name)?.deserialize_enum(name, variants, visitor).map_err(|e| e.rejects_empty(empty))
     }
 
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {

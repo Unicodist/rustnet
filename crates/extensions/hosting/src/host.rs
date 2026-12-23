@@ -86,8 +86,18 @@ struct HostInner {
     // Singletons are released after everything above lets go of them.
     services: ServiceProvider,
     // Last: a second Ctrl+C must not kill the process while the singletons
-    // clean up, and `ConsoleLifetime` handles it until it is dropped.
-    host_lifetime: Arc<dyn IHostLifetime>,
+    // clean up, and `ConsoleLifetime` handles it until it is disposed.
+    host_lifetime: DisposeOnDrop,
+}
+
+/// Disposes the lifetime with the host, even if something still holds a
+/// reference to it or to the service provider.
+struct DisposeOnDrop(Arc<dyn IHostLifetime>);
+
+impl Drop for DisposeOnDrop {
+    fn drop(&mut self) {
+        self.0.dispose();
+    }
 }
 
 #[derive(Default)]
@@ -152,7 +162,7 @@ impl Host {
             inner: Arc::new(HostInner {
                 state: Mutex::new(HostState::default()),
                 logger,
-                host_lifetime,
+                host_lifetime: DisposeOnDrop(host_lifetime),
                 application_lifetime,
                 options,
                 startup_timeout,
@@ -213,7 +223,7 @@ impl HostInner {
     }
 
     async fn start_services(&self, token: CancellationToken) -> Result<()> {
-        self.host_lifetime.clone().wait_for_start_async(token.clone()).await?;
+        self.host_lifetime.0.clone().wait_for_start_async(token.clone()).await?;
         token.throw_if_cancellation_requested()?;
 
         // Options registered with `validate_on_start` fail startup before
@@ -360,7 +370,7 @@ impl HostInner {
             let _ = monitor.wait_async_with_token(&token).await;
         }
 
-        if let Err(exception) = self.host_lifetime.clone().stop_async(token).await {
+        if let Err(exception) = self.host_lifetime.0.clone().stop_async(token).await {
             exceptions.push(exception);
         }
         source.dispose();

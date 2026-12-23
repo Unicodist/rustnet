@@ -72,8 +72,9 @@
 //! - **Empty values** make an `Option` `None` when its content cannot be
 //!   empty, like `Nullable<T>` in .NET: `"Timeout": ""` (or an environment
 //!   variable `Timeout=`) sets an `Option<u64>` to `None`, also when the
-//!   instance had a value. An `Option<String>` becomes `Some("")` and an
-//!   `Option<Vec<T>>` keeps its items. Without the `Option`, an empty number
+//!   instance had a value. That includes structs, which .NET leaves as they
+//!   are. An `Option<String>` becomes `Some("")`, and an `Option` of a `Vec`
+//!   or a map keeps its items. Without the `Option`, an empty number
 //!   is an error.
 
 mod de;

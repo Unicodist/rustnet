@@ -327,13 +327,11 @@ fn empty_values_clear_existing_options() -> Result<()> {
         address: Some([127, 0, 0, 1].into()),
         text: Some("x".into()),
         list: Some(vec![1]),
-        endpoint: Some(Endpoint { host: "kept".into(), ..Default::default() }),
+        endpoint: Some(Endpoint { host: "old".into(), port: 1 }),
         last: 1,
     };
     config(&EMPTY_NULLABLES).bind(&mut o)?;
-    let endpoint = Some(Endpoint { host: "kept".into(), ..Default::default() });
-    let expected =
-        Nullables { text: Some(String::new()), list: Some(vec![1]), endpoint, last: 9, ..Default::default() };
+    let expected = Nullables { text: Some(String::new()), list: Some(vec![1]), last: 9, ..Default::default() };
     assert_eq!(o, expected);
     Ok(())
 }
@@ -371,25 +369,38 @@ struct Secret {
 
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 struct Existing {
-    a: Option<Endpoint>,
-    b: Option<Endpoint>,
-    c: Option<Transport>,
+    timeout: Option<std::time::Duration>,
+    pair: Option<(u8, u8)>,
+    transport: Option<Transport>,
     secret: Option<Secret>,
+    secrets: Option<Vec<Secret>>,
+    limits: Option<BTreeMap<String, u8>>,
 }
 
 #[test]
-fn an_empty_value_does_not_erase_existing_content() -> Result<()> {
-    let endpoint = || Some(Endpoint { host: "kept".into(), port: 1 });
-    // `b` becoming `None` must not take `a`, of the same type, with it.
-    let mut o = Existing { a: endpoint(), c: Some(Transport::Pipe("p".into())), ..Default::default() };
-    config(&[("A", ""), ("B", ""), ("C", "")]).bind(&mut o)?;
-    assert_eq!(o, Existing { a: endpoint(), ..Default::default() });
-
-    // A failure that is not about the empty value stays an error.
-    let secret = || Some(Secret { host: "h".into(), password: "p".into() });
-    let mut o = Existing { secret: secret(), ..Default::default() };
-    let err = config(&[("Secret", "")]).bind(&mut o).unwrap_err();
-    assert!(err.message().contains("missing field `password`"), "{}", err.message());
-    assert_eq!(o.secret, secret());
+fn empty_values_and_structured_content() -> Result<()> {
+    let limits = || Some(BTreeMap::from([("a".to_owned(), 1)]));
+    let mut o = Existing {
+        timeout: Some(std::time::Duration::from_secs(30)),
+        pair: Some((1, 2)),
+        transport: Some(Transport::Pipe("p".into())),
+        secret: Some(Secret { host: "h".into(), password: "p".into() }),
+        secrets: None,
+        limits: limits(),
+    };
+    let empty = [("Timeout", ""), ("Pair", ""), ("Transport", ""), ("Secret", ""), ("Limits", "")];
+    config(&empty).bind(&mut o)?;
+    assert_eq!(o, Existing { limits: limits(), ..Default::default() });
     Ok(())
+}
+
+/// Existing items that cannot be read back are an error, not a reason to
+/// replace them with `None`.
+#[test]
+fn other_failures_under_an_empty_value_stay_errors() {
+    let secrets = || Some(vec![Secret { host: "h".into(), password: "p".into() }]);
+    let mut o = Existing { secrets: secrets(), ..Default::default() };
+    let err = config(&[("Secrets", "")]).bind(&mut o).unwrap_err();
+    assert!(err.message().contains("missing field `password`"), "{}", err.message());
+    assert_eq!(o.secrets, secrets());
 }

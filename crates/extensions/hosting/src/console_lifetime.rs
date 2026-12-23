@@ -156,18 +156,23 @@ impl IHostLifetime for ConsoleLifetime {
         })
     }
 
-    /// Nothing to do: the signal handlers stay until the lifetime is dropped,
+    /// Nothing to do: the signal handlers stay until the host is dropped,
     /// so another signal does not interrupt the clean-up that follows.
     fn stop_async(self: Arc<Self>, _cancellation_token: CancellationToken) -> HostingFuture<'static> {
         Box::pin(std::future::ready(Ok(())))
     }
+
+    /// Removes the signal handlers and the status messages.
+    fn dispose(&self) {
+        let listener = self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let messages = std::mem::take(&mut *self.status_registrations.lock().unwrap_or_else(|e| e.into_inner()));
+        drop((listener, messages)); // after releasing the locks
+    }
 }
 
 impl Drop for ConsoleLifetime {
-    /// `Dispose()`: unregisters the signal handlers and status messages.
     fn drop(&mut self) {
-        self.listener.get_mut().unwrap_or_else(|e| e.into_inner()).take();
-        self.status_registrations.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
+        self.dispose();
     }
 }
 

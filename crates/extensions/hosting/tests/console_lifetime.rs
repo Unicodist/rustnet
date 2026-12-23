@@ -115,6 +115,17 @@ mod after_the_host {
         RECEIVED.fetch_add(1, Ordering::Relaxed);
     }
 
+    static CHAINED: AtomicUsize = AtomicUsize::new(0);
+
+    /// Calls the handler it was installed over.
+    extern "C" fn chaining(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+        RECEIVED.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: a handler that was installed with SA_SIGINFO.
+        let previous: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) =
+            unsafe { std::mem::transmute(CHAINED.load(Ordering::Relaxed)) };
+        previous(signal, info, context);
+    }
+
     /// The handler can run on any thread, a moment after `kill` has returned.
     async fn wait_for_received(count: usize) {
         for _ in 0..1000 {
@@ -216,6 +227,42 @@ mod after_the_host {
                 assert!(CLEANED_UP.load(Ordering::Relaxed));
                 die_by(SIGTERM).await
             }
+            // References that outlive the host do not keep its handlers.
+            "leaked-services" => {
+                let host = started_host().await?;
+                let (_scope, _lifetime) =
+                    (host.services().create_scope(), host.services().get_required_service::<dyn IHostLifetime>()?);
+                stop(host).await?;
+                die_by(SIGTERM).await
+            }
+            // The application resets the signal while the host runs.
+            "reset" => {
+                for _ in 0..20 {
+                    let host = started_host().await?;
+                    raise(SIGTERM);
+                    wait_for_shutdown_request(&host).await?;
+                    set_handler(libc::SIG_DFL);
+                    stop(host).await?;
+                }
+                die_by(SIGTERM).await
+            }
+            // A handler that calls the host's was suspended when that host
+            // stopped, and is back when the next one starts.
+            "suspended" => {
+                let first = started_host().await?;
+                CHAINED.store(set_handler(chaining as extern "C" fn(_, _, _) as libc::sighandler_t), Ordering::Relaxed);
+                set_handler(CHAINED.load(Ordering::Relaxed));
+                stop(first).await?;
+                set_handler(chaining as extern "C" fn(_, _, _) as libc::sighandler_t);
+                for received in 1..=20 {
+                    let host = started_host().await?;
+                    raise(SIGTERM);
+                    wait_for_shutdown_request(&host).await?;
+                    wait_for_received(received).await;
+                    stop(host).await?;
+                }
+                Ok(())
+            }
             // Something else handles the signal while the host stops, and
             // then puts the handler of the stopped host back.
             "restored-late" => {
@@ -286,5 +333,20 @@ mod after_the_host {
     #[test]
     fn a_later_host_does_not_rely_on_other_handlers() {
         assert!(run_child("not-chaining").success());
+    }
+
+    #[test]
+    fn references_to_the_services_do_not_keep_the_handlers() {
+        assert_eq!(run_child("leaked-services").signal(), Some(SIGTERM));
+    }
+
+    #[test]
+    fn the_application_can_reset_the_signals_for_every_host() {
+        assert_eq!(run_child("reset").signal(), Some(SIGTERM));
+    }
+
+    #[test]
+    fn handlers_that_call_each_other_do_not_loop() {
+        assert!(run_child("suspended").success());
     }
 }
