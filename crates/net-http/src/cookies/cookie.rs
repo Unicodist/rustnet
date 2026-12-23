@@ -42,7 +42,7 @@ pub struct Cookie {
     discard: bool,
     domain: String,
     domain_implicit: bool,
-    /// The domain without its leading dot, in lower case.
+    /// The domain without its leading dot, in lower case and punycode.
     domain_key: String,
     expires: Option<DateTime>,
     http_only: bool,
@@ -67,6 +67,21 @@ fn is_valid_name(name: &str) -> bool {
         || name.contains(|c: char| matches!(c, '=' | ';' | ',') || c.is_ascii_control()))
 }
 
+/// Whether `value` is one quoted string, with any quotes inside escaped.
+fn is_quoted_string(value: &str) -> bool {
+    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else { return false };
+    let mut escaped = false;
+    for b in inner.bytes() {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => return false,
+            _ => {}
+        }
+    }
+    !escaped
+}
+
 /// The host cookies are matched against: in punycode, which is what servers
 /// write in `Domain` (.NET compares the Unicode form, and rejects them).
 pub(super) fn cookie_host(uri: &Uri) -> Result<&str> {
@@ -77,8 +92,7 @@ pub(super) fn cookie_host(uri: &Uri) -> Result<&str> {
 /// .NET refuses an unquoted `,` too, which servers do use and no recipient
 /// gives a meaning to.
 fn is_sendable(value: &str) -> bool {
-    let quoted = value.len() > 2 && value.starts_with('"') && value.ends_with('"');
-    (quoted || !value.contains(';')) && !value.contains(|c: char| c.is_ascii_control() && c != '\t')
+    (!value.contains(';') || is_quoted_string(value)) && !value.contains(|c: char| c.is_ascii_control() && c != '\t')
 }
 
 /// Domain matching from RFC 6265 section 5.1.3, plus .NET's rule that a
@@ -249,6 +263,12 @@ impl Cookie {
 
     fn set_domain_and_key(&mut self, domain: String) {
         self.domain_key = strip_leading_dot(&domain).to_ascii_lowercase();
+        if !domain.is_ascii() {
+            let as_uri = Uri::try_create(&format!("http://{}/", self.domain_key), UriKind::Absolute);
+            if let Some(punycode) = as_uri.as_ref().and_then(|u| u.idn_host().ok()) {
+                self.domain_key = punycode.to_ascii_lowercase();
+            }
+        }
         self.domain = domain;
     }
 
@@ -386,11 +406,7 @@ impl Cookie {
     /// Whether both are the same cookie to a container: name (ignoring
     /// case), domain and path, as .NET's `CookieComparer` does.
     pub(super) fn is_same(&self, other: &Cookie) -> bool {
-        self.name.eq_ignore_ascii_case(&other.name) && self.same_domain(other) && self.path == other.path
-    }
-
-    fn same_domain(&self, other: &Cookie) -> bool {
-        strip_leading_dot(&self.domain).eq_ignore_ascii_case(strip_leading_dot(&other.domain))
+        self.name.eq_ignore_ascii_case(&other.name) && self.domain_key == other.domain_key && self.path == other.path
     }
 
     /// Checks every attribute against the URI the cookie comes from, and
@@ -415,12 +431,6 @@ impl Cookie {
             return Err(invalid_attribute("Path", &self.path));
         }
 
-        if !self.domain_implicit && !self.domain_key.is_ascii() {
-            let as_uri = Uri::try_create(&format!("http://{}/", self.domain_key), UriKind::Absolute);
-            if let Some(punycode) = as_uri.as_ref().and_then(|u| u.idn_host().ok()) {
-                self.set_domain_and_key(punycode.to_owned());
-            }
-        }
         if self.domain_implicit {
             self.set_domain_and_key(host.to_owned());
         } else if !is_valid_domain_name(&self.domain_key)

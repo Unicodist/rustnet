@@ -36,7 +36,7 @@ fn names_are_checked() {
 fn values_are_checked_when_added() {
     let site = uri("http://example.com/");
     let container = CookieContainer::new();
-    for value in ["a;b", "a\r\nSet-Cookie: x=y", "\0", "\u{1}", "a\u{7f}"] {
+    for value in ["a;b", "\"a\"; b=\"c\"", "\"a;b\\\"", "a\r\nSet-Cookie: x=y", "\0", "\u{1}", "a\u{7f}"] {
         let ex = container.add_with_uri(&site, Cookie::new("n", value).unwrap()).unwrap_err();
         assert!(!ex.message().contains(value), "{ex:?}");
         assert_eq!(ex.kind(), &ExceptionKind::CookieException);
@@ -384,8 +384,12 @@ fn international_hosts() {
     assert_eq!(exchange("http://bücher.de/", "a=1", "http://xn--bcher-kva.de/"), "a=1");
     assert_eq!(exchange("http://bücher.de/", "a=1", "http://www.bücher.de/"), "");
     let container = CookieContainer::new();
-    container.add(Cookie::with_domain("a", "1", "/", "bücher.de").unwrap()).unwrap();
-    assert_eq!(container.get_cookie_header(&uri("http://bücher.de/")).unwrap(), "a=1");
+    for domain in ["bücher.de", "xn--bcher-kva.de"] {
+        container.add(Cookie::with_domain("a", "1", "/", "bücher.de").unwrap()).unwrap();
+        assert_eq!(container.get_cookie_header(&uri("http://bücher.de/")).unwrap(), "a=1");
+        assert!(container.remove(&Cookie::with_domain("a", "", "/", domain).unwrap()));
+        assert_eq!(container.count(), 0);
+    }
 }
 
 #[test]

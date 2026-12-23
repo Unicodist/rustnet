@@ -14,6 +14,11 @@ const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "au
 /// applied, as in .NET; without one the time is UTC, as the RFC says.
 pub(super) fn parse_cookie_date(s: &str) -> Option<DateTime> {
     let s = s.trim();
+    // The weekday is not looked at, so it may be wrong.
+    let s = match s.split_once(',') {
+        Some((day, rest)) if day.bytes().all(|b| b.is_ascii_alphabetic()) => rest.trim_start(),
+        _ => s,
+    };
     let (rest, offset_minutes) = split_offset(s);
     if let Some(date) = parse_rfc6265(rest) {
         return match offset_minutes {
@@ -47,11 +52,12 @@ fn split_offset(s: &str) -> (&str, i32) {
 }
 
 fn parse_rfc6265(s: &str) -> Option<DateTime> {
-    let (mut time, mut day, mut month, mut year) = (None, None, None, None);
+    let (mut time, mut afternoon, mut day, mut month, mut year) = (None, None, None, None, None);
     for token in s.split(is_delimiter).filter(|t| !t.is_empty()) {
         if token.eq_ignore_ascii_case("am") || token.eq_ignore_ascii_case("pm") {
-            // A 12-hour clock is not a cookie-date; DateTime can read it.
-            return None;
+            // Not in the RFC, but .NET reads a 12-hour clock.
+            afternoon = Some(token.eq_ignore_ascii_case("pm"));
+            continue;
         }
         if time.is_none() {
             time = parse_time(token);
@@ -76,6 +82,11 @@ fn parse_rfc6265(s: &str) -> Option<DateTime> {
         }
     }
     let (hour, minute, second) = time?;
+    let hour = match afternoon {
+        None => hour,
+        Some(pm) if (1..=12).contains(&hour) => hour % 12 + if pm { 12 } else { 0 },
+        Some(_) => return None,
+    };
     let year = match year? {
         // .NET's invariant TwoDigitYearMax is 2049.
         y @ 0..=49 => y + 2000,
@@ -133,6 +144,9 @@ mod tests {
             "Sun, 09 Nov 2031 18:12:40 -05:00",
             "2031-11-09T23:12:40Z",
             "11/09/2031 23:12:40",
+            // The wrong weekday.
+            "Mon, 11/09/2031 23:12:40",
+            "Mon, 09 Nov 2031 11:12:40 PM",
         ] {
             assert_eq!(iso(s), expected, "{s}");
         }
