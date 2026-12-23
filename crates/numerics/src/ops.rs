@@ -466,7 +466,11 @@ impl<'a> Product<&'a BigInteger> for BigInteger {
     }
 }
 
-/// Comparisons with primitive integers.
+/// Comparisons with primitive integers, the `BigInteger` on the left.
+///
+/// The other way around, `i32: PartialEq<BigInteger>` would make
+/// `n == text.parse().unwrap()` ambiguous for every `i32` in a program that
+/// merely links this crate.
 macro_rules! compare_with {
     ($($t:ty)*) => {$(
         impl PartialEq<$t> for BigInteger {
@@ -476,24 +480,10 @@ macro_rules! compare_with {
             }
         }
 
-        impl PartialEq<BigInteger> for $t {
-            #[inline]
-            fn eq(&self, other: &BigInteger) -> bool {
-                other == self
-            }
-        }
-
         impl PartialOrd<$t> for BigInteger {
             #[inline]
             fn partial_cmp(&self, other: &$t) -> Option<Ordering> {
                 Some(self.cmp(&BigInteger::from(*other)))
-            }
-        }
-
-        impl PartialOrd<BigInteger> for $t {
-            #[inline]
-            fn partial_cmp(&self, other: &BigInteger) -> Option<Ordering> {
-                Some(BigInteger::from(*self).cmp(other))
             }
         }
     )*};

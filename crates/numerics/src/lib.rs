@@ -40,6 +40,11 @@
 //! * Conversions .NET writes as casts are `From`, `TryFrom` and `Into`:
 //!   `(long)big` is `i64::try_from(&big)?`, `(double)big` is
 //!   `f64::from(&big)` and `(BigInteger)1e30` is `BigInteger::try_from(1e30)?`.
+//! * In a comparison with a primitive integer the `BigInteger` goes on the
+//!   left: `big > 5`.
+//! * An exponent in parsed text adds at most a million zeros, so that a few
+//!   bytes of untrusted input can't take minutes. Beyond that, parsing fails
+//!   with `OverflowException`; multiply by a [`BigInteger::pow`] instead.
 //! * `BigInteger.Max`, `Min` and `Clamp` come from [`Ord`]:
 //!   `BigInteger::max(a, b)`.
 

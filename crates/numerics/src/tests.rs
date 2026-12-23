@@ -212,7 +212,7 @@ fn primitives_on_either_side() {
     total -= i64::MIN;
     total %= 1_000_000_007;
     assert_eq!(total, (100_000_000_000_000_000_000i128 + i128::from(u64::MAX) - i128::from(i64::MIN)) % 1_000_000_007);
-    assert!(5 < total && total != 5u8 && total < u128::MAX);
+    assert!(total > 5 && total != 5u8 && total < u128::MAX);
     assert!(BigInteger::new(-1) < 0u64);
 }
 
@@ -498,9 +498,14 @@ fn parse_failures() {
     let invalid = NumberStyles::HEX_NUMBER | NumberStyles::ALLOW_THOUSANDS;
     assert_eq!(kind_name(BigInteger::try_parse_styles("1", invalid)), "ArgumentException");
     // A short text can't ask for gigabytes of zeros.
-    for exponent in ["700000000", "99999999999999999999"] {
+    for exponent in ["1000001", "700000000", "99999999999999999999"] {
         let text = format!("1e{exponent}");
         assert_eq!(kind_name(BigInteger::parse_styles(&text, NumberStyles::FLOAT)), "OverflowException");
+    }
+    let zeros = format!(" 12{}.0", "0".repeat(1_500));
+    for text in ["1.2e1501", &zeros] {
+        let value = BigInteger::parse_styles(text, NumberStyles::FLOAT).unwrap();
+        assert_eq!(value, BigInteger::new(10).pow(1500).unwrap() * 12);
     }
     assert_eq!(BigInteger::parse_styles("0e99999999999", NumberStyles::FLOAT).unwrap(), 0);
 }

@@ -114,6 +114,9 @@ pub trait IParsable: Sized {
 /// assert_eq!(i32::parse_styles("1.5", NumberStyles::NUMBER).unwrap_err().kind().name(), "OverflowException");
 /// # Ok::<(), rustnet_system::Exception>(())
 /// ```
+///
+/// `BigInteger` implements it too, and isn't `Copy`; ask for
+/// `T: INumberBase + Copy` where that matters.
 pub trait INumberBase: IParsable + IFormattable + Clone {
     /// `Parse(s, style, provider)`. Fails with `ArgumentException` for an
     /// invalid style combination, `FormatException` for malformed input and

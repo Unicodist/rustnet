@@ -40,21 +40,10 @@ impl Power {
     }
 }
 
-/// The value of a run of ASCII digits followed by `zeros` more zeros, without
-/// high zero limbs.
-pub(crate) fn from_decimal(digits: &[u8], zeros: usize) -> Vec<u64> {
-    let total = digits.len() + zeros;
+/// The value of a run of ASCII digits, without high zero limbs.
+pub(crate) fn from_decimal(digits: &[u8]) -> Vec<u64> {
     // From the right, so that all chunks but the first are full.
-    let mut chunks = Vec::with_capacity(total.div_ceil(CHUNK_DIGITS));
-    chunks.resize(zeros / CHUNK_DIGITS, 0u64);
-    let mut rest = digits;
-    if zeros % CHUNK_DIGITS != 0 {
-        // The chunk where the digits end and the zeros begin.
-        let split = rest.len().saturating_sub(CHUNK_DIGITS - zeros % CHUNK_DIGITS);
-        chunks.push(chunk_value(&rest[split..]) * 10u64.pow((zeros % CHUNK_DIGITS) as u32));
-        rest = &rest[..split];
-    }
-    chunks.extend(rest.rchunks(CHUNK_DIGITS).map(chunk_value));
+    let mut chunks: Vec<u64> = digits.rchunks(CHUNK_DIGITS).map(chunk_value).collect();
     trim(&mut chunks);
 
     let mut powers = vec![Power::first()];
@@ -179,7 +168,7 @@ mod tests {
                 let mut digits = Vec::new();
                 to_decimal(&mut digits, &value);
                 assert_ne!(digits.first(), Some(&b'0'));
-                assert_eq!(from_decimal(&digits, 0), trimmed(&value), "{n} limbs");
+                assert_eq!(from_decimal(&digits), trimmed(&value), "{n} limbs");
             }
         }
     }
@@ -187,13 +176,15 @@ mod tests {
     #[test]
     fn powers_of_ten_and_their_neighbours() {
         for zeros in (0..60).chain([607, 608, 609, 1215, 1216, 1217, 2432, 4864, 20_000]) {
-            let value = from_decimal(b"1", zeros);
             let mut text = vec![b'1'];
             text.resize(zeros + 1, b'0');
+            let value = from_decimal(&text);
             let mut digits = Vec::new();
             to_decimal(&mut digits, &value);
             assert_eq!(digits, text);
-            assert_eq!(from_decimal(&text, 0), value);
+            if zeros > 0 {
+                assert_eq!(crate::limbs::pow(&[10], zeros as u32), value);
+            }
 
             let mut below = value;
             crate::limbs::sub_one(&mut below);
@@ -201,6 +192,5 @@ mod tests {
             to_decimal(&mut digits, &below);
             assert_eq!(digits, vec![b'9'; zeros]);
         }
-        assert_eq!(from_decimal(b"12345678901234567890", 3), from_decimal(b"12345678901234567890000", 0));
     }
 }

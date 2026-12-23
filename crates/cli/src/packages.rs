@@ -313,7 +313,8 @@ pub fn remove_package(args: &PackageArgs) -> CliResult {
     if let Some(feature) = dotnet_package_feature(&args.name) {
         let path = manifest.display().to_string();
         let text = std::fs::read_to_string(&manifest).map_err(|e| CliError::io(format_args!("read {path}"), &e))?;
-        let (updated, warning) = remove_rustnet_feature(&text, feature, args.dev)
+        let defaults = project_default_features(&toolchain, &manifest);
+        let (updated, warning) = remove_rustnet_feature(&text, feature, args.dev, &defaults)
             .map_err(|message| CliError::new(format!("{} is not referenced by {path}: {message}", args.name)))?;
         std::fs::write(&manifest, updated).map_err(|e| CliError::io(format_args!("write {path}"), &e))?;
         println!("Turned off rustnet's `{feature}` feature ({}).", args.name);
@@ -330,10 +331,31 @@ pub fn remove_package(args: &PackageArgs) -> CliResult {
     status_code(command, "cargo remove")
 }
 
+/// The default features of the rustnet version the project uses, which may
+/// be older or newer than this CLI. Falls back to the ones the CLI knows
+/// when cargo can't tell.
+fn project_default_features(toolchain: &Toolchain, manifest: &Path) -> Vec<String> {
+    metadata(toolchain, Some(manifest), false, false)
+        .ok()
+        .and_then(|metadata| rustnet_default_features(&metadata))
+        .unwrap_or_else(|| DEFAULT_FEATURES.iter().map(|f| (*f).to_owned()).collect())
+}
+
+/// The `default` feature list of the rustnet package in `cargo metadata`.
+fn rustnet_default_features(metadata: &Value) -> Option<Vec<String>> {
+    let rustnet = metadata["packages"].as_array()?.iter().find(|p| p["name"] == "rustnet")?;
+    Some(rustnet["features"]["default"].as_array()?.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
+}
+
 /// Turns `feature` off in the `rustnet` dependency of a `Cargo.toml`,
 /// spelling out the remaining default features when it was a default one.
 /// Returns the new text and a warning when another feature still needs it.
-pub fn remove_rustnet_feature(text: &str, feature: &str, dev: bool) -> Result<(String, Option<String>), String> {
+pub fn remove_rustnet_feature(
+    text: &str,
+    feature: &str,
+    dev: bool,
+    defaults: &[String],
+) -> Result<(String, Option<String>), String> {
     let mut doc: DocumentMut = text.parse().map_err(|e| format!("Cargo.toml does not parse: {e}"))?;
     let section = if dev { "dev-dependencies" } else { "dependencies" };
     let dependency = doc
@@ -351,15 +373,15 @@ pub fn remove_rustnet_feature(text: &str, feature: &str, dev: bool) -> Result<(S
     let defaults_on = default_features_on(dependency);
 
     let explicit = features.iter().any(|f| f == feature);
-    let from_defaults = defaults_on && DEFAULT_FEATURES.contains(&feature);
+    let from_defaults = defaults_on && defaults.iter().any(|f| f == feature);
     if !explicit && !from_defaults {
         return Err(format!("rustnet's `{feature}` feature is not on"));
     }
     features.retain(|f| f != feature);
     if from_defaults {
-        for default in DEFAULT_FEATURES.iter().filter(|f| **f != feature) {
-            if !features.iter().any(|f| f == default) {
-                features.push((*default).to_owned());
+        for default in defaults.iter().filter(|f| *f != feature) {
+            if !features.contains(default) {
+                features.push(default.clone());
             }
         }
         dependency.remove("default_features");
@@ -509,6 +531,27 @@ pub fn list_references(args: &ListReferenceArgs) -> CliResult {
 mod tests {
     use super::*;
 
+    fn defaults() -> Vec<String> {
+        DEFAULT_FEATURES.iter().map(|f| (*f).to_owned()).collect()
+    }
+
+    /// An older rustnet must not get features it doesn't have.
+    #[test]
+    fn default_features_come_from_the_projects_rustnet() {
+        let metadata = serde_json::json!({"packages": [
+            {"name": "app", "features": {"default": ["other"]}},
+            {"name": "rustnet", "features": {"default": ["io", "uri"], "io": [], "uri": []}},
+        ]});
+        let defaults = rustnet_default_features(&metadata).unwrap();
+        let text = "[dependencies]\nrustnet = { git = \"x\" }\n";
+        let (updated, _) = remove_rustnet_feature(text, "uri", false, &defaults).unwrap();
+        assert_eq!(
+            updated,
+            "[dependencies]\nrustnet = { git = \"x\", default-features = false, features = [\"io\"] }\n"
+        );
+        assert_eq!(rustnet_default_features(&serde_json::json!({"packages": []})), None);
+    }
+
     #[test]
     fn default_features_match_the_umbrella_crate() {
         let manifest: DocumentMut = include_str!("../../rustnet/Cargo.toml").parse().unwrap();
@@ -539,20 +582,20 @@ mod tests {
     fn removing_an_explicit_feature() {
         let text =
             "[dependencies]\nrustnet = { git = \"x\", default-features = false, features = [\"io\", \"threading\"] }\n";
-        let (updated, warning) = remove_rustnet_feature(text, "threading", false).unwrap();
+        let (updated, warning) = remove_rustnet_feature(text, "threading", false, &defaults()).unwrap();
         assert_eq!(
             updated,
             "[dependencies]\nrustnet = { git = \"x\", default-features = false, features = [\"io\"] }\n"
         );
         assert_eq!(warning, None);
-        let (updated, _) = remove_rustnet_feature(&updated, "io", false).unwrap();
+        let (updated, _) = remove_rustnet_feature(&updated, "io", false, &defaults()).unwrap();
         assert_eq!(updated, "[dependencies]\nrustnet = { git = \"x\", default-features = false }\n");
     }
 
     #[test]
     fn removing_a_default_feature_spells_out_the_rest() {
         let text = "[dependencies]\nrustnet = { git = \"x\" }\n";
-        let (updated, warning) = remove_rustnet_feature(text, "collections", false).unwrap();
+        let (updated, warning) = remove_rustnet_feature(text, "collections", false, &defaults()).unwrap();
         let doc: DocumentMut = updated.parse().unwrap();
         let dep = &doc["dependencies"]["rustnet"];
         assert_eq!(dep["default-features"].as_bool(), Some(false));
@@ -564,10 +607,12 @@ mod tests {
     #[test]
     fn removing_from_a_dependency_table_and_dev_dependencies() {
         let text = "[dev-dependencies.rustnet]\ngit = \"x\"\nfeatures = [\"threading\"]\n";
-        let (updated, _) = remove_rustnet_feature(text, "threading", true).unwrap();
+        let (updated, _) = remove_rustnet_feature(text, "threading", true, &defaults()).unwrap();
         assert_eq!(updated, "[dev-dependencies.rustnet]\ngit = \"x\"\n");
-        assert!(remove_rustnet_feature(text, "threading", false).unwrap_err().contains("no rustnet entry"));
-        assert!(remove_rustnet_feature(text, "primitives", true).unwrap_err().contains("not on"));
+        assert!(
+            remove_rustnet_feature(text, "threading", false, &defaults()).unwrap_err().contains("no rustnet entry")
+        );
+        assert!(remove_rustnet_feature(text, "primitives", true, &defaults()).unwrap_err().contains("not on"));
     }
 
     #[test]

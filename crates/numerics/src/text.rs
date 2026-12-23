@@ -139,9 +139,9 @@ impl From<Failure> for Exception {
     }
 }
 
-/// The most trailing zeros an exponent may add, the size of .NET's largest
-/// value: a few bytes of text must not take gigabytes of memory.
-const MAX_EXPONENT_ZEROS: usize = 646_456_974;
+/// The most trailing zeros an exponent may add: a few bytes of text must not
+/// take minutes and gigabytes. Zeros that are written out always count.
+const MAX_EXPONENT_ZEROS: usize = 1_000_000;
 
 fn parse(s: &str, styles: NumberStyles, info: &NumberFormatInfo) -> Result<BigInteger, Failure> {
     if styles.has_flag(NumberStyles::ALLOW_HEX_SPECIFIER) {
@@ -185,7 +185,12 @@ fn from_digits(negative: bool, digits: &[u8], zeros: usize) -> BigInteger {
         return BigInteger::from_u64(negative, value * 10u64.pow(zeros as u32));
     }
     let start = digits.iter().take_while(|&&d| d == b'0').count();
-    BigInteger::from_limbs(negative, limbs::from_decimal(&digits[start..], zeros))
+    let value = BigInteger::from_limbs(negative, limbs::from_decimal(&digits[start..]));
+    if zeros == 0 {
+        return value;
+    }
+    // The zeros come from an `i32` scale.
+    value * BigInteger::from_limbs(false, limbs::pow(&[10], zeros as u32))
 }
 
 /// `s` without the whitespace that `styles` allow around it.
