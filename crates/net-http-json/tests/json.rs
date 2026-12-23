@@ -80,6 +80,13 @@ async fn connection(mut stream: TcpStream) {
                 // connection would have timed out.
                 tokio::time::sleep(Duration::from_secs(30)).await;
             }
+            "/long-element" => {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
+                chunk(&mut stream, "[\"short\",\"").await;
+                // Endless, unless the client hangs up.
+                while stream.write_all(b"4\r\nabcd\r\n").await.is_ok() {}
+                return;
+            }
             "/numbers" => {
                 stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
                 chunk(&mut stream, "[").await;
@@ -231,6 +238,13 @@ async fn encodings() {
     assert_eq!(body.read_as_byte_array_async().await.unwrap(), Encoding::UNICODE.get_bytes("[\"é\"]"));
     assert_eq!(body.read_from_json_async::<Vec<String>>().await.unwrap(), ["é"]);
 
+    // What the charset can't represent is escaped.
+    for charset in ["us-ascii", "iso-8859-1"] {
+        let media_type = MediaTypeHeaderValue::with_char_set("application/json", Some(charset)).unwrap();
+        let mut body: HttpContent = JsonContent::create_with_media_type("é€😀\n", media_type).unwrap().into();
+        assert_eq!(body.read_from_json_async::<String>().await.unwrap(), "é€😀\n", "{charset}");
+    }
+
     let media_type = MediaTypeHeaderValue::with_char_set("application/json", Some("nope")).unwrap();
     assert_kind(
         &JsonContent::create_with_media_type(&1, media_type).unwrap_err(),
@@ -318,4 +332,15 @@ async fn the_buffer_limit_applies() {
     let ex = client.get_from_json_as_async_enumerable::<User>("user").move_next_async().await.unwrap_err();
     assert_kind(&ex, ExceptionKind::HttpRequestException);
     assert_eq!(ex.http_request_error(), HttpRequestError::ConfigurationLimitExceeded);
+    // Without a Content-Length it applies to each element.
+    let mut items = client.get_from_json_as_async_enumerable::<String>("long-element");
+    assert_eq!(items.move_next_async().await.unwrap().as_deref(), Some("short"));
+    let ex = items.move_next_async().await.unwrap_err();
+    assert_eq!(ex.http_request_error(), HttpRequestError::ConfigurationLimitExceeded);
+    let mut numbers = client.get_from_json_as_async_enumerable::<u32>("numbers");
+    let mut count = 0;
+    while numbers.move_next_async().await.unwrap().is_some() {
+        count += 1;
+    }
+    assert_eq!(count, 1000);
 }

@@ -35,7 +35,8 @@ pub struct JsonContent {
 impl JsonContent {
     /// `JsonContent.Create(inputValue)`. Fails with `NotSupportedException`
     /// if the value has no JSON form (a map whose keys aren't strings or
-    /// numbers) or its `Serialize` fails.
+    /// numbers) or its `Serialize` fails. NaN and infinite floats are written
+    /// as `null`.
     pub fn create<T: Serialize + ?Sized>(input_value: &T) -> Result<Self> {
         let media_type = MediaTypeHeaderValue::with_char_set("application/json", Some("utf-8"))?;
         Self::create_with_media_type(input_value, media_type)
@@ -56,13 +57,34 @@ impl JsonContent {
             )
         })?;
         let bytes = match encoding {
-            Some(encoding) => Encoding::convert(Encoding::UTF8, encoding, &json),
+            Some(encoding) => encode(json, encoding),
             None => json,
         };
         let mut headers = HttpContentHeaders::new();
         headers.set_content_type(Some(media_type));
         Ok(JsonContent { headers, bytes: bytes.into() })
     }
+}
+
+/// JSON text in `encoding`, with what it can't represent escaped.
+fn encode(json: Vec<u8>, encoding: Encoding) -> Vec<u8> {
+    let json = String::from_utf8(json).expect("serde_json writes UTF-8");
+    let bytes = encoding.get_bytes(&json);
+    if json.is_ascii() || encoding.get_string(&bytes) == json {
+        return bytes;
+    }
+    // Only strings have characters past ASCII, so an escape is always valid.
+    let mut escaped = String::with_capacity(json.len() * 2);
+    for c in json.chars() {
+        if c.is_ascii() {
+            escaped.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                escaped.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    encoding.get_bytes(&escaped)
 }
 
 impl From<JsonContent> for HttpContent {
@@ -179,6 +201,7 @@ impl HttpContentJsonExtensions for HttpContent {
                 let encoding = content_encoding(self)?;
                 Ok((self.read_as_stream_async().await?, encoding))
             },
+            usize::MAX,
             cancellation_token,
         )
     }

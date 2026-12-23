@@ -19,7 +19,7 @@ use hyper::body::Incoming;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use parking_lot::{Mutex, RwLock};
-use rustnet_system::{Exception, ExceptionKind, Result, TimeSpan, Version};
+use rustnet_system::{Exception, Result, TimeSpan, Version};
 use rustnet_threading::{CancellationToken, Task, Timeout};
 use rustnet_uri::{Uri, UriHostNameType};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -464,6 +464,12 @@ impl State {
                 response.request_message = Some(request);
                 return Ok(response);
             }
+            // Nor are cookies set on the request itself, except to the same
+            // site; the container's are chosen anew for each URI. (.NET only
+            // removes Authorization.)
+            if !request.request_uri.as_ref().is_some_and(|from| keeps_cookies(from, &next)) {
+                request.headers.remove("Cookie");
+            }
             request.request_uri = Some(next);
             // Credentials are never forwarded to the redirect target.
             request.headers.set_authorization(None);
@@ -544,7 +550,7 @@ impl State {
         if let Some(cookies) = cookies {
             for value in response.headers().get_all(header::SET_COOKIE) {
                 // An invalid cookie is ignored, as browsers and .NET do.
-                let _ = cookies.set_cookies(&uri, &decode(value));
+                let _ = cookies.set_received_cookie(&uri, &decode(value));
             }
         }
         Ok(self.convert(response, permit))
@@ -598,17 +604,17 @@ impl State {
 
 /// Adds the container's cookies for `uri` after those the request set itself.
 fn add_cookies(headers: &mut HeaderMap, cookies: &CookieContainer, uri: &Uri) -> Result<()> {
-    let own = headers.get(header::COOKIE).map(decode).unwrap_or_default();
-    let own_length = own.len();
-    let mut value = own;
-    cookies.append_cookie_header(uri, &mut value)?;
-    if value.len() > own_length {
-        let value = HeaderValue::try_from(value).map_err(|_| {
-            Exception::of_kind(
-                ExceptionKind::CookieException,
-                "A cookie has characters that can't be sent in a header.",
-            )
-        })?;
+    let ours = cookies.get_cookie_header(uri)?;
+    if ours.is_empty() {
+        return Ok(());
+    }
+    // As bytes: a value may be UTF-8, or whatever the request put there.
+    let value = match headers.get(header::COOKIE).filter(|own| !own.is_empty()) {
+        Some(own) => Bytes::from([own.as_bytes(), b"; ", ours.as_bytes()].concat()),
+        None => Bytes::from(ours),
+    };
+    // The container only takes cookies that fit in a header.
+    if let Ok(value) = HeaderValue::from_maybe_shared(value) {
         headers.insert(header::COOKIE, value);
     }
     Ok(())
@@ -679,6 +685,19 @@ fn select_protocol(version: Version, policy: HttpVersionPolicy, https: bool) -> 
         (1, 0, _) => (Protocol::Http1, http::Version::HTTP_10),
         _ => return Err(unsupported()),
     })
+}
+
+/// Whether a redirect stays on the same origin, or only moves from HTTP to
+/// HTTPS on the default ports.
+fn keeps_cookies(from: &Uri, to: &Uri) -> bool {
+    let same = || -> Result<bool> {
+        let same_host = from.idn_host()?.eq_ignore_ascii_case(to.idn_host()?);
+        let same_origin = from.port()? == to.port()? && from.scheme()? == to.scheme()?;
+        let upgrade =
+            from.scheme()? == "http" && to.scheme()? == "https" && from.is_default_port()? && to.is_default_port()?;
+        Ok(same_host && (same_origin || upgrade))
+    };
+    same().unwrap_or(false)
 }
 
 /// The URI to follow for a redirect response, if it should be followed

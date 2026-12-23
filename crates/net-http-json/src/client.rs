@@ -109,7 +109,8 @@ pub trait HttpClientJsonExtensions: sealed::Sealed {
     /// `GetFromJsonAsAsyncEnumerable<T>(requestUri)`: the elements of a JSON
     /// array, each as soon as it has arrived. The request is sent when the
     /// first one is asked for; the client's timeout only covers waiting for
-    /// the response headers.
+    /// the response headers, and `max_response_content_buffer_size` applies
+    /// to each element, so the array itself can be endless.
     ///
     /// ```no_run
     /// # use rustnet_net_http::HttpClient;
@@ -264,6 +265,7 @@ impl HttpClientJsonExtensions for HttpClient {
                 let encoding = content_encoding(&response.content)?;
                 Ok((response.content.read_as_stream_async().await?, encoding))
             },
+            self.max_response_content_buffer_size(),
             cancellation_token,
         )
     }

@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use futures_core::Stream;
-use rustnet_net_http::HttpContentStream;
+use rustnet_net_http::{HttpContentStream, HttpRequestError, http_request_exception};
 use rustnet_system::{Decoder, Encoding, Exception, Result};
 use rustnet_threading::{CancellationToken, WhenCanceled};
 use serde::de::DeserializeOwned;
@@ -37,18 +37,22 @@ pub struct JsonAsyncEnumerable<'a, T> {
     source: Source<'a>,
     canceled: Option<WhenCanceled>,
     splitter: ArraySplitter,
+    /// The most bytes one element may have.
+    max_element_size: usize,
     _element: PhantomData<fn() -> T>,
 }
 
 impl<'a, T: DeserializeOwned> JsonAsyncEnumerable<'a, T> {
     pub(crate) fn new(
         open: impl Future<Output = Result<(HttpContentStream, Option<Encoding>)>> + Send + 'a,
+        max_element_size: usize,
         cancellation_token: &CancellationToken,
     ) -> Self {
         JsonAsyncEnumerable {
             source: Source::Opening(Box::pin(open)),
             canceled: cancellation_token.can_be_canceled().then(|| cancellation_token.when_canceled()),
             splitter: ArraySplitter::new(),
+            max_element_size,
             _element: PhantomData,
         }
     }
@@ -92,9 +96,15 @@ impl<'a, T: DeserializeOwned> JsonAsyncEnumerable<'a, T> {
             }
             match self.splitter.step(matches!(self.source, Source::Ended))? {
                 Step::End => return Poll::Ready(Ok(None)),
+                Step::Element(e) if e.range.len() > self.max_element_size => {
+                    return Poll::Ready(Err(too_large(self.max_element_size)));
+                }
                 Step::Element(e) => {
                     let json = &self.splitter.text()[e.range];
                     return Poll::Ready(from_slice(json, || format!("$[{}]", e.index), e.start).map(Some));
+                }
+                Step::More if self.splitter.pending() > self.max_element_size => {
+                    return Poll::Ready(Err(too_large(self.max_element_size)));
                 }
                 Step::More => {}
             }
@@ -115,6 +125,15 @@ impl<'a, T: DeserializeOwned> JsonAsyncEnumerable<'a, T> {
             }
         }
     }
+}
+
+fn too_large(max: usize) -> Exception {
+    http_request_exception(
+        HttpRequestError::ConfigurationLimitExceeded,
+        format!("Cannot write more bytes to the buffer than the configured maximum buffer size: {max}."),
+        None,
+        None,
+    )
 }
 
 impl<T: DeserializeOwned> Stream for JsonAsyncEnumerable<'_, T> {

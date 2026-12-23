@@ -36,8 +36,9 @@ fn names_are_checked() {
 fn values_are_checked_when_added() {
     let site = uri("http://example.com/");
     let container = CookieContainer::new();
-    for value in ["a;b", "a,b", "a\r\nSet-Cookie: x=y", "\0"] {
+    for value in ["a;b", "a\r\nSet-Cookie: x=y", "\0", "\u{1}", "a\u{7f}"] {
         let ex = container.add_with_uri(&site, Cookie::new("n", value).unwrap()).unwrap_err();
+        assert!(!ex.message().contains(value), "{ex:?}");
         assert_eq!(ex.kind(), &ExceptionKind::CookieException);
     }
     container.add_with_uri(&site, Cookie::new("n", "\"a;b,c\"").unwrap()).unwrap();
@@ -294,9 +295,14 @@ fn a_full_container_makes_room() {
     let left: Vec<_> = container.get_all_cookies().iter().map(|c| c.value().to_owned()).collect();
     assert_eq!(left, ["15", "16", "17", "18", "19"]);
     assert!(container.set_capacity(4).is_err());
-    container.set_per_domain_capacity(2).unwrap();
-    container.set_capacity(2).unwrap();
-    assert!(container.count() <= 2, "{container:?}");
+    container.set_per_domain_capacity(1).unwrap();
+    assert_eq!(container.count(), 5);
+    container.set_capacity(4).unwrap();
+    assert_eq!(container.count(), 4);
+    // Full in both ways: only one cookie makes room.
+    container.set_cookies(&uri("http://new.com/"), "c=new").unwrap();
+    let left: Vec<_> = container.get_all_cookies().iter().map(|c| c.value().to_owned()).collect();
+    assert_eq!(left, ["17", "18", "19", "new"]);
 }
 
 #[test]
@@ -324,4 +330,86 @@ fn equality_and_debug() {
     };
     assert_eq!(hash(&a), hash(&Cookie::with_domain("N", "secret", "/", "example.com").unwrap()));
     assert!(!format!("{a:?}").contains("secret"));
+}
+
+#[test]
+fn lowering_the_domain_capacity_trims_each_domain() {
+    let container = CookieContainer::new();
+    for host in ["a.com", "b.com"] {
+        for i in 0..5 {
+            container.set_cookies(&uri(&format!("http://{host}/")), &format!("c{i}={i}")).unwrap();
+        }
+    }
+    container.set_per_domain_capacity(3).unwrap();
+    let left: Vec<_> = container.get_all_cookies().iter().map(|c| c.value().to_owned()).collect();
+    assert_eq!(left, ["2", "3", "4", "2", "3", "4"]);
+}
+
+#[test]
+fn a_received_line_is_one_cookie() {
+    let container = CookieContainer::new();
+    let site = uri("https://example.com/");
+    container
+        .set_received_cookie(&site, "prefs=a,b; Path=/; Expires=Sun, 09 Nov 2098 23:12:40 GMT; Secure; HttpOnly")
+        .unwrap();
+    assert_eq!(container.get_cookie_header(&site).unwrap(), "prefs=a,b");
+    assert_eq!(container.get_cookie_header(&uri("http://example.com/")).unwrap(), "");
+    let cookie = container.get_all_cookies()[0].clone();
+    assert_eq!(cookie.expires().unwrap().year(), 2098);
+    assert!(cookie.http_only());
+    // It can go to another container too.
+    let other = CookieContainer::new();
+    other.add(cookie).unwrap();
+    assert_eq!(other.get_cookie_header(&site).unwrap(), "prefs=a,b");
+}
+
+#[test]
+fn fully_qualified_hosts_are_not_wider() {
+    rejected("http://evil.com./", "a=1; Domain=com.");
+    let site = "http://www.example.com./";
+    assert_eq!(exchange(site, "a=1; Domain=example.com.", "http://example.com./"), "a=1");
+    assert_eq!(exchange(site, "a=1", site), "a=1");
+    let container = CookieContainer::new();
+    container.set_cookies(&uri("http://com./"), "a=1; Domain=com.").unwrap();
+    assert_eq!(container.get_cookie_header(&uri("http://bank.com./")).unwrap(), "");
+}
+
+#[test]
+fn international_hosts() {
+    for domain in ["xn--bcher-kva.de", "bücher.de", ".BÜCHER.de"] {
+        let header = format!("a=1; Domain={domain}");
+        assert_eq!(exchange("http://www.bücher.de/", &header, "http://bücher.de/"), "a=1", "{domain}");
+        assert_eq!(exchange("http://www.bücher.de/", &header, "http://xn--bcher-kva.de/"), "a=1", "{domain}");
+    }
+    assert_eq!(exchange("http://bücher.de/", "a=1", "http://xn--bcher-kva.de/"), "a=1");
+    assert_eq!(exchange("http://bücher.de/", "a=1", "http://www.bücher.de/"), "");
+    let container = CookieContainer::new();
+    container.add(Cookie::with_domain("a", "1", "/", "bücher.de").unwrap()).unwrap();
+    assert_eq!(container.get_cookie_header(&uri("http://bücher.de/")).unwrap(), "a=1");
+}
+
+#[test]
+fn long_max_ages_are_capped() {
+    let site = "http://example.com/";
+    for seconds in ["9999999999", "31536000000", "99999999999999999999999999"] {
+        assert_eq!(exchange(site, &format!("a=1; Max-Age={seconds}"), site), "a=1", "{seconds}");
+    }
+    assert_eq!(exchange(site, "a=1; Max-Age=-99999999999999999999", site), "");
+}
+
+#[test]
+fn a_cookie_over_the_size_limit_adds_nothing() {
+    let container = CookieContainer::with_limits(10, 5, 5).unwrap();
+    assert!(container.set_cookies(&uri("http://example.com/"), "a=1, b=1234567").is_err());
+    assert_eq!(container.count(), 0);
+}
+
+#[test]
+fn quoted_paths_can_be_copied() {
+    let site = uri("http://example.com/foo/bar");
+    let first = CookieContainer::new();
+    first.set_cookies(&site, "a=1; Path=\"/foo\"").unwrap();
+    let second = CookieContainer::new();
+    second.add_collection(first.get_all_cookies()).unwrap();
+    assert_eq!(second.get_cookie_header(&site).unwrap(), "a=1");
 }

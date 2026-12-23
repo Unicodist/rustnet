@@ -55,6 +55,8 @@
 //! - Values are serialized when the content is created, so requests have a
 //!   `Content-Length` (.NET sends them chunked) and can be sent again after
 //!   a `307` or `308` redirect.
+//! - NaN and infinite floats are written as `null`, which is what serde_json
+//!   does; .NET fails with `ArgumentException`.
 //! - Overloads with a `CancellationToken` end in `_with_token`, before
 //!   `_async`.
 

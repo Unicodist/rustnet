@@ -80,12 +80,19 @@ impl ArraySplitter {
     }
 
     pub(crate) fn push(&mut self, text: &[u8]) {
-        let in_element = matches!(self.state, State::Scalar | State::Nested { .. } | State::Text { .. });
-        let done = if in_element { self.start } else { self.scan };
+        let done = self.scan - self.pending();
         self.buffer.advance(done);
         self.scan -= done;
         self.start = 0;
         self.buffer.extend_from_slice(text);
+    }
+
+    /// How many bytes of an unfinished element there are.
+    pub(crate) fn pending(&self) -> usize {
+        match self.state {
+            State::Scalar | State::Nested { .. } | State::Text { .. } => self.scan - self.start,
+            _ => 0,
+        }
     }
 
     pub(crate) fn text(&self) -> &[u8] {

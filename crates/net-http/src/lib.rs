@@ -65,6 +65,10 @@
 //!   NTLM/Negotiate); server authentication goes through headers.
 //! - [`CookieContainer`] returns copies of its cookies, so setting
 //!   `Expired` on one doesn't delete it; [`CookieContainer::remove`] does.
+//! - A `Set-Cookie` line holds one cookie, whose value may have commas, as
+//!   in browsers. .NET splits it there and loses the attributes that follow.
+//! - After a redirect to another host, a `Cookie` header set on the request
+//!   is not sent again.
 //! - Requests run on the caller's Tokio runtime, or on rustnet's thread
 //!   pool when there is none.
 

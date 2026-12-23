@@ -1,6 +1,6 @@
 //! `CookieParser`: reads the cookies of a `Set-Cookie` header.
 
-use rustnet_system::DateTime;
+use rustnet_system::{DateTime, DateTimeKind};
 use rustnet_uri::{Uri, UriKind};
 
 use super::check_quoted;
@@ -60,11 +60,21 @@ struct Token<'a> {
 pub(super) struct CookieParser<'a> {
     text: &'a str,
     index: usize,
+    /// Whether an unquoted `,` starts another cookie.
+    list: bool,
 }
 
 impl<'a> CookieParser<'a> {
-    pub(super) fn new(text: &'a str) -> Self {
-        CookieParser { text, index: 0 }
+    /// For several cookies separated by commas, as `SetCookies` takes.
+    pub(super) fn list(text: &'a str) -> Self {
+        CookieParser { text, index: 0, list: true }
+    }
+
+    /// For the one cookie of a `Set-Cookie` line. .NET splits these at
+    /// commas as well, which cuts a value that has one short and drops the
+    /// attributes after it, `Secure` included.
+    pub(super) fn single(text: &'a str) -> Self {
+        CookieParser { text, index: 0, list: false }
     }
 
     pub(super) fn at_end(&self) -> bool {
@@ -106,7 +116,7 @@ impl<'a> CookieParser<'a> {
                     ignore_comma = false;
                     End::Header
                 }
-                b',' => End::Cookie,
+                b',' if self.list => End::Cookie,
                 _ => End::Header,
             };
             if end != End::Header {
@@ -134,7 +144,7 @@ impl<'a> CookieParser<'a> {
             }
             return Some(Token { name, value: None, quoted, ends_cookie });
         }
-        let is_expires = !first && name.eq_ignore_ascii_case("Expires");
+        let is_expires = self.list && !first && name.eq_ignore_ascii_case("Expires");
         let (value, end) = self.find_next(is_expires, true, &mut quoted);
         Some(Token { name, value: Some(value), quoted, ends_cookie: end == End::Cookie })
     }
@@ -184,6 +194,7 @@ fn apply(cookie: &mut Cookie, attribute: Attribute, token: &Token<'_>) -> bool {
             Attribute::Discard => cookie.set_discard(true),
             Attribute::Secure => cookie.set_secure(true),
             Attribute::HttpOnly => cookie.set_http_only(true),
+            // As in .NET, `Port` alone doesn't restrict the cookie.
             Attribute::Port => {}
             _ => return false,
         }
@@ -213,8 +224,7 @@ fn apply(cookie: &mut Cookie, attribute: Attribute, token: &Token<'_>) -> bool {
             expires.is_some()
         }
         Attribute::MaxAge => {
-            let seconds = check_quoted(value).trim().parse::<i32>().ok();
-            let expires = seconds.and_then(|s| DateTime::utc_now().add_seconds(f64::from(s)).ok());
+            let expires = parse_max_age(check_quoted(value).trim());
             cookie.set_expires(expires);
             expires.is_some()
         }
@@ -236,4 +246,18 @@ fn apply(cookie: &mut Cookie, attribute: Attribute, token: &Token<'_>) -> bool {
         cookie.try_set_name("");
     }
     true
+}
+
+/// When a `Max-Age` ends. One past the last date a [`DateTime`] can hold is
+/// that date; .NET rejects a cookie for more seconds than an `int` holds.
+fn parse_max_age(value: &str) -> Option<DateTime> {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if digits.len() < value.len() {
+        return Some(DateTime::UNIX_EPOCH);
+    }
+    let far = DateTime::MAX_VALUE.specify_kind(DateTimeKind::Utc);
+    Some(value.parse::<u32>().ok().and_then(|s| DateTime::utc_now().add_seconds(f64::from(s)).ok()).unwrap_or(far))
 }

@@ -4,7 +4,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 
 use rustnet_system::{DateTime, Result};
-use rustnet_uri::Uri;
+use rustnet_uri::{Uri, UriHostNameType, UriKind};
 
 use super::{cookie_exception, invalid_attribute};
 
@@ -64,23 +64,42 @@ fn is_valid_name(name: &str) -> bool {
         || name.starts_with(['$', ' '])
         || name.ends_with(' ')
         // A space inside is tolerated, as browsers do.
-        || name.contains(['\t', '\0', '\r', '\n', '=', ';', ',']))
+        || name.contains(|c: char| matches!(c, '=' | ';' | ',') || c.is_ascii_control()))
 }
 
-/// Whether `value` is safe unquoted, or is quoted.
-fn is_quoted_or_plain(value: &str) -> bool {
-    (value.len() > 2 && value.starts_with('"') && value.ends_with('"')) || !value.contains([';', ','])
+/// The host cookies are matched against: in punycode, which is what servers
+/// write in `Domain` (.NET compares the Unicode form, and rejects them).
+pub(super) fn cookie_host(uri: &Uri) -> Result<&str> {
+    if uri.host_name_type()? == UriHostNameType::IPv6 { uri.host() } else { uri.idn_host() }
+}
+
+/// Whether `value` can be sent in a `Cookie` header without ending early.
+/// .NET refuses an unquoted `,` too, which servers do use and no recipient
+/// gives a meaning to.
+fn is_sendable(value: &str) -> bool {
+    let quoted = value.len() > 2 && value.starts_with('"') && value.ends_with('"');
+    (quoted || !value.contains(';')) && !value.contains(|c: char| c.is_ascii_control() && c != '\t')
 }
 
 /// Domain matching from RFC 6265 section 5.1.3, plus .NET's rule that a
 /// single-label domain (`com`, `localhost`) has to match exactly. Public
-/// suffixes with a dot (`co.uk`) are not recognized, as in .NET.
+/// suffixes with a dot (`co.uk`) are not recognized, as in .NET. The dot
+/// that ends a fully qualified name (`com.`) doesn't separate labels.
 fn host_matches_domain(host: &str, domain: &str) -> bool {
     match host.strip_suffix(domain) {
         None => false,
         Some("") => true,
-        Some(rest) => rest.ends_with('.') && domain.contains('.') && host.parse::<std::net::IpAddr>().is_err(),
+        Some(rest) => {
+            rest.ends_with('.')
+                && without_root(domain).contains('.')
+                && without_root(host).parse::<std::net::IpAddr>().is_err()
+        }
     }
+}
+
+/// A host name without the final dot of a fully qualified one.
+pub(super) fn without_root(host: &str) -> &str {
+    host.strip_suffix('.').unwrap_or(host)
 }
 
 fn is_valid_domain_name(name: &str) -> bool {
@@ -179,8 +198,8 @@ impl Cookie {
     }
 
     /// `Value = value`. Not checked until the cookie is added to a
-    /// [`CookieContainer`](super::CookieContainer): `;` and `,` are only
-    /// allowed inside a quoted value.
+    /// [`CookieContainer`](super::CookieContainer): `;` is only allowed inside
+    /// a quoted value, and control characters never are.
     pub fn set_value(&mut self, value: impl Into<String>) {
         self.value = value.into();
     }
@@ -377,7 +396,7 @@ impl Cookie {
     /// Checks every attribute against the URI the cookie comes from, and
     /// fills in the domain and path it didn't set.
     pub(super) fn verify_and_set_defaults(&mut self, uri: &Uri) -> Result<()> {
-        let host = uri.host()?;
+        let host = cookie_host(uri)?;
         if self.version == 0 {
             self.variant = Variant::Plain;
         }
@@ -385,16 +404,23 @@ impl Cookie {
         if !is_valid_name(&self.name) {
             return Err(invalid_attribute("Name", &self.name));
         }
-        if self.value.contains(['\r', '\n', '\0']) || !is_quoted_or_plain(&self.value) {
-            return Err(invalid_attribute("Value", &self.value));
+        if !is_sendable(&self.value) {
+            // Named, not quoted: the value may be a credential.
+            return Err(cookie_exception(format!("The 'Value' part of the cookie '{}' is invalid.", self.name)));
         }
-        if !is_quoted_or_plain(&self.comment) {
+        if !is_sendable(&self.comment) {
             return Err(invalid_attribute("Comment", &self.comment));
         }
-        if !is_quoted_or_plain(&self.path) {
+        if !is_sendable(&self.path) {
             return Err(invalid_attribute("Path", &self.path));
         }
 
+        if !self.domain_implicit && !self.domain_key.is_ascii() {
+            let as_uri = Uri::try_create(&format!("http://{}/", self.domain_key), UriKind::Absolute);
+            if let Some(punycode) = as_uri.as_ref().and_then(|u| u.idn_host().ok()) {
+                self.set_domain_and_key(punycode.to_owned());
+            }
+        }
         if self.domain_implicit {
             self.set_domain_and_key(host.to_owned());
         } else if !is_valid_domain_name(&self.domain_key)

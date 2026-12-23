@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use rustnet_system::{DateTime, Exception, Result};
 use rustnet_uri::{Uri, UriKind};
 
-use super::cookie::format_error;
+use super::cookie::{cookie_host, format_error, without_root};
 use super::parser::CookieParser;
 use super::{Cookie, CookieCollection, check_quoted, cookie_exception, invalid_attribute};
 
@@ -93,6 +93,27 @@ struct Inner {
     max_cookie_size: usize,
 }
 
+/// Removes `excess` cookies, those of the least recently used paths first,
+/// and returns how many it removed. .NET's `AgeCookies` picks them the same
+/// way but removes more than it has to.
+fn evict<'a>(buckets: impl Iterator<Item = &'a mut Bucket>, excess: usize) -> usize {
+    if excess == 0 {
+        return 0;
+    }
+    let mut buckets: Vec<_> = buckets.collect();
+    buckets.sort_by_key(|b| b.used);
+    let mut left = excess;
+    for bucket in buckets {
+        let n = left.min(bucket.cookies.len());
+        bucket.cookies.drain(..n);
+        left -= n;
+        if left == 0 {
+            break;
+        }
+    }
+    excess - left
+}
+
 /// Path matching from RFC 6265 section 5.1.4.
 fn path_matches(request: &str, cookie: &str) -> bool {
     let cookie = check_quoted(cookie);
@@ -102,8 +123,12 @@ fn path_matches(request: &str, cookie: &str) -> bool {
 /// The domains whose cookies `host` can get: itself, then each parent with
 /// at least two labels, shortest first.
 fn matching_domains(host: &str) -> impl Iterator<Item = &str> {
-    let parents =
-        host.rmatch_indices('.').map(|(dot, _)| dot).skip(1).filter(|&dot| dot > 0).map(move |dot| &host[dot + 1..]);
+    let parents = without_root(host)
+        .rmatch_indices('.')
+        .map(|(dot, _)| dot)
+        .skip(1)
+        .filter(|&dot| dot > 0)
+        .map(move |dot| &host[dot + 1..]);
     std::iter::once(host).chain(parents)
 }
 
@@ -113,17 +138,22 @@ impl Inner {
         self.clock
     }
 
-    /// Adds a verified cookie, replacing the same one. An expired cookie
-    /// only removes it.
-    fn add(&mut self, cookie: Cookie) -> Result<()> {
-        if cookie.value().len() > self.max_cookie_size {
-            // Named, not quoted: the value may be a credential.
+    fn check_size(&self, cookie: &Cookie) -> Result<()> {
+        let size = cookie.value().len();
+        if size > self.max_cookie_size {
+            // .NET's message has the cookie itself, which may be a credential.
             return Err(cookie_exception(format!(
-                "The value size of the cookie is '{}'. This exceeds the configured maximum size, which is '{}'.",
-                cookie.value().len(),
+                "The value size of the cookie is '{size}'. This exceeds the configured maximum size, which is '{}'.",
                 self.max_cookie_size
             )));
         }
+        Ok(())
+    }
+
+    /// Adds a verified cookie, replacing the same one. An expired cookie
+    /// only removes it.
+    fn add(&mut self, cookie: Cookie) -> Result<()> {
+        self.check_size(&cookie)?;
         if cookie.expired() {
             self.remove(&cookie);
             return Ok(());
@@ -143,9 +173,9 @@ impl Inner {
             domain_count = paths.values().map(|b| b.cookies.len()).sum();
         }
         if domain_count >= self.per_domain_capacity {
-            self.age(Some(cookie.domain_key()));
+            self.shrink_domain(cookie.domain_key(), self.per_domain_capacity - 1);
         } else if self.count >= self.capacity {
-            self.age(None);
+            self.shrink(self.capacity - 1);
         }
         let now = self.tick();
         self.domains
@@ -175,61 +205,47 @@ impl Inner {
         true
     }
 
-    /// .NET's `AgeCookies`: makes room for at least one cookie, in `domain`
-    /// or in the whole container. Drops expired cookies, then trims each
-    /// domain that is over its share, least recently used paths first, and
-    /// if that freed nothing, the least recently used path of all.
-    fn age(&mut self, domain: Option<&str>) {
+    /// Drops the expired cookies of `domain`, or of every domain.
+    fn drop_expired(&mut self, domain: Option<&str>) {
         let now = DateTime::utc_now();
-        let (count, capacity) = (self.count, self.capacity);
-        let limit = self.per_domain_capacity.min(capacity) - 1;
-        // After the capacity was lowered every domain shrinks in proportion.
-        let share = |n: usize| {
-            let n = if count > capacity { (n as u128 * capacity as u128 / count as u128) as usize } else { n };
-            n.min(limit)
-        };
-        let mut removed = 0;
-        for (key, paths) in &mut self.domains {
-            if domain.is_some_and(|d| d != key) {
-                continue;
-            }
-            let mut left = 0;
+        for (_, paths) in self.domains.iter_mut().filter(|(key, _)| domain.is_none_or(|d| d == *key)) {
             for bucket in paths.values_mut() {
                 let before = bucket.cookies.len();
                 bucket.cookies.retain(|c| !c.expired_at(now));
-                removed += before - bucket.cookies.len();
-                left += bucket.cookies.len();
+                self.count -= before - bucket.cookies.len();
             }
-            let mut excess = left - share(left);
-            if excess > 0 {
-                let mut buckets: Vec<&mut Bucket> = paths.values_mut().collect();
-                buckets.sort_by_key(|b| b.used);
-                for bucket in buckets {
-                    let n = excess.min(bucket.cookies.len());
-                    bucket.cookies.drain(..n);
-                    removed += n;
-                    excess -= n;
-                }
-            }
+        }
+    }
+
+    /// Makes `domain` hold at most `limit` cookies.
+    fn shrink_domain(&mut self, domain: &str, limit: usize) {
+        self.drop_expired(Some(domain));
+        if let Some(paths) = self.domains.get_mut(domain) {
+            let count = paths.values().map(|b| b.cookies.len()).sum::<usize>();
+            self.count -= evict(paths.values_mut(), count.saturating_sub(limit));
+        }
+        self.drop_empty();
+    }
+
+    /// Makes the container hold at most `limit` cookies.
+    fn shrink(&mut self, limit: usize) {
+        self.drop_expired(None);
+        let excess = self.count.saturating_sub(limit);
+        self.count -= evict(self.domains.values_mut().flat_map(BTreeMap::values_mut), excess);
+        self.drop_empty();
+    }
+
+    fn drop_empty(&mut self) {
+        self.domains.retain(|_, paths| {
             paths.retain(|_, b| !b.cookies.is_empty());
-        }
-        self.count -= removed;
-        if domain.is_none() && removed == 0 && self.count >= self.capacity {
-            let excess = self.count - self.capacity + 1;
-            if let Some(bucket) = self.domains.values_mut().flat_map(|p| p.values_mut()).min_by_key(|b| b.used) {
-                let n = excess.min(bucket.cookies.len());
-                bucket.cookies.drain(..n);
-                self.count -= n;
-            }
-            self.domains.values_mut().for_each(|paths| paths.retain(|_, b| !b.cookies.is_empty()));
-        }
-        self.domains.retain(|_, paths| !paths.is_empty());
+            !paths.is_empty()
+        });
     }
 
     /// Calls `visit` with every cookie to send to `uri`, in order, and drops
     /// the expired ones it meets.
     fn visit(&mut self, uri: &Uri, mut visit: impl FnMut(&Cookie)) -> Result<()> {
-        let (host, path, port) = (uri.host()?, uri.absolute_path()?, uri.port()?);
+        let (host, path, port) = (cookie_host(uri)?, uri.absolute_path()?, uri.port()?);
         let secure = matches!(uri.scheme()?, "https" | "wss");
         if self.count == 0 {
             return Ok(());
@@ -340,10 +356,9 @@ impl CookieContainer {
         if capacity == 0 || (capacity < per_domain && per_domain != usize::MAX) {
             return Err(out_of_range("value", "Capacity", per_domain));
         }
-        let shrinks = capacity < inner.capacity;
         inner.capacity = capacity;
-        if shrinks {
-            inner.age(None);
+        if inner.count > capacity {
+            inner.shrink(capacity);
         }
         Ok(())
     }
@@ -368,7 +383,8 @@ impl CookieContainer {
         let shrinks = per_domain_capacity < inner.per_domain_capacity;
         inner.per_domain_capacity = per_domain_capacity;
         if shrinks {
-            inner.age(None);
+            let domains: Vec<String> = inner.domains.keys().cloned().collect();
+            domains.iter().for_each(|d| inner.shrink_domain(d, per_domain_capacity));
         }
         Ok(())
     }
@@ -409,7 +425,7 @@ impl CookieContainer {
         if let Some(port) = cookie.port_list().and_then(|l| l.first()) {
             uri.push_str(&format!(":{port}"));
         }
-        uri.push_str(cookie.path());
+        uri.push_str(check_quoted(cookie.path()));
         let uri =
             Uri::try_create(&uri, UriKind::Absolute).ok_or_else(|| invalid_attribute("Domain", cookie.domain()))?;
         // A cookie that came out of a container goes back under its path,
@@ -444,10 +460,20 @@ impl CookieContainer {
     /// header, separated by commas. If one is invalid none is added, and it
     /// fails with `CookieException`.
     pub fn set_cookies(&self, uri: &Uri, cookie_header: &str) -> Result<()> {
-        let parsed = parse_header(uri, cookie_header).map_err(|e| {
+        self.set_parsed(uri, CookieParser::list(cookie_header))
+    }
+
+    /// Adds the cookie of one `Set-Cookie` line of a response.
+    pub(crate) fn set_received_cookie(&self, uri: &Uri, line: &str) -> Result<()> {
+        self.set_parsed(uri, CookieParser::single(line))
+    }
+
+    fn set_parsed(&self, uri: &Uri, parser: CookieParser<'_>) -> Result<()> {
+        let parsed = parse_header(uri, parser).map_err(|e| {
             cookie_exception(format!("An error occurred when parsing the Cookie header for Uri '{uri}'.")).with_inner(e)
         })?;
         let mut inner = self.inner.lock();
+        parsed.iter().try_for_each(|c| inner.check_size(c))?;
         parsed.into_iter().try_for_each(|c| inner.add(c))
     }
 
@@ -473,19 +499,13 @@ impl CookieContainer {
     /// an empty string if no cookie matches.
     pub fn get_cookie_header(&self, uri: &Uri) -> Result<String> {
         let mut header = String::new();
-        self.append_cookie_header(uri, &mut header)?;
-        Ok(header)
-    }
-
-    /// Appends the cookies for `uri` to a `Cookie` header that may already
-    /// have some.
-    pub(crate) fn append_cookie_header(&self, uri: &Uri, header: &mut String) -> Result<()> {
         self.inner.lock().visit(uri, |cookie| {
             if !header.is_empty() {
                 header.push_str("; ");
             }
-            cookie.write_to(header).expect("writing to a String");
-        })
+            cookie.write_to(&mut header).expect("writing to a String");
+        })?;
+        Ok(header)
     }
 
     /// Removes a cookie returned by [`get_cookies`](Self::get_cookies) or
@@ -511,8 +531,7 @@ impl CookieContainer {
 
 /// .NET's `CookieCutter`: the cookies of a header, checked against `uri`,
 /// the last one winning when one appears twice.
-fn parse_header(uri: &Uri, header: &str) -> Result<Vec<Cookie>> {
-    let mut parser = CookieParser::new(header);
+fn parse_header(uri: &Uri, mut parser: CookieParser<'_>) -> Result<Vec<Cookie>> {
     let mut cookies: Vec<Cookie> = Vec::new();
     while let Some(mut cookie) = parser.next_cookie() {
         if cookie.name().is_empty() {
