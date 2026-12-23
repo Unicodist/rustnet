@@ -1320,6 +1320,7 @@ dependencies = [
  "rustnet-extensions-dependency-injection",
  "rustnet-extensions-hosting",
  "rustnet-extensions-hosting-abstractions",
+ "rustnet-extensions-http",
  "rustnet-extensions-logging",
  "rustnet-extensions-logging-configuration",
  "rustnet-extensions-logging-console",
@@ -1505,6 +1506,25 @@ dependencies = [
  "rustnet-extensions-dependency-injection-abstractions",
  "rustnet-system",
  "rustnet-threading",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-extensions-http"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "parking_lot",
+ "rustnet-extensions-configuration",
+ "rustnet-extensions-configuration-abstractions",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging",
+ "rustnet-extensions-options",
+ "rustnet-net-http",
+ "rustnet-system",
+ "rustnet-threading",
+ "rustnet-uri",
  "tokio",
 ]
 

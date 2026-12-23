@@ -1,0 +1,29 @@
+[package]
+name = "rustnet-extensions-http"
+description = "Microsoft.Extensions.Http for Rust: IHttpClientFactory, named and typed HttpClients through dependency injection, handler lifetimes and request logging."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-uri.workspace = true
+rustnet-threading.workspace = true
+rustnet-net-http.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-configuration-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
+rustnet-extensions-logging.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+rustnet-extensions-configuration.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "net", "time"] }
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
+
+[[bench]]
+name = "factory"
+harness = false

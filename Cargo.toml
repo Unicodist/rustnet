@@ -34,6 +34,7 @@ members = [
     "crates/extensions/options-configuration-extensions",
     "crates/extensions/hosting-abstractions",
     "crates/extensions/hosting",
+    "crates/extensions/http",
     "crates/rustnet",
     "crates/cli",
 ]
@@ -89,3 +90,4 @@ rustnet-extensions-logging-log = { path = "crates/extensions/logging-log", versi
 rustnet-extensions-logging-configuration = { path = "crates/extensions/logging-configuration", version = "0.1.0" }
 rustnet-extensions-hosting-abstractions = { path = "crates/extensions/hosting-abstractions", version = "0.1.0" }
 rustnet-extensions-hosting = { path = "crates/extensions/hosting", version = "0.1.0" }
+rustnet-extensions-http = { path = "crates/extensions/http", version = "0.1.0" }

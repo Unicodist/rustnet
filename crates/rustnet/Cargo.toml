@@ -108,6 +108,9 @@ http = ["threading", "uri", "dep:rustnet-net-http"]
 ## `System.Net.Http.Json`: `get_from_json_async`, `post_as_json_async`, `JsonContent`, over
 ## serde types (add `serde` with its `derive` feature to your crate); implies `http`.
 http-json = ["http", "dep:rustnet-net-http-json"]
+## `Microsoft.Extensions.Http`: `IHttpClientFactory`, `services.add_http_client_named(...)`,
+## typed clients, handler lifetimes and request logging; implies `http` and `logging`.
+http-client-factory = ["http", "logging", "dep:rustnet-extensions-http"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -122,6 +125,7 @@ rustnet-uri = { workspace = true, optional = true }
 rustnet-net-http = { workspace = true, optional = true }
 rustnet-net-http-json = { workspace = true, optional = true }
 rustnet-linq-async = { workspace = true, optional = true }
+rustnet-extensions-http = { workspace = true, optional = true }
 rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
 rustnet-extensions-primitives = { workspace = true, optional = true }
@@ -267,3 +271,7 @@ required-features = ["logging"]
 [[example]]
 name = "worker_service"
 required-features = ["hosting"]
+
+[[example]]
+name = "http_client_factory"
+required-features = ["http-client-factory", "logging-console"]

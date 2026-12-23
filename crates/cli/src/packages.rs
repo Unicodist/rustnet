@@ -47,6 +47,7 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.Extensions.Logging.Configuration", "logging-configuration"),
     ("Microsoft.Extensions.Logging.Console", "logging-console"),
     ("Microsoft.Extensions.Logging.Debug", "logging-debug"),
+    ("Microsoft.Extensions.Http", "http-client-factory"),
     ("Microsoft.Extensions.Hosting", "hosting"),
     ("Microsoft.Extensions.Hosting.Abstractions", "hosting"),
 ];
@@ -84,6 +85,7 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("options-configuration", &["options", "configuration"]),
     ("http", &["threading", "uri"]),
     ("http-json", &["http"]),
+    ("http-client-factory", &["http", "logging"]),
     ("logging", &["options"]),
     ("logging-console", &["logging"]),
     ("logging-debug", &["logging"]),

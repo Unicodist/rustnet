@@ -100,6 +100,7 @@ generic host, and installing the VS Code extension.
 | [`rustnet-extensions-hosting`](crates/extensions/hosting) | `Microsoft.Extensions.Hosting` | `Host.CreateApplicationBuilder`, `HostBuilder`, `HostOptions`, graceful shutdown on Ctrl+C/SIGTERM (feature `hosting`) |
 | [`rustnet-net-http`](crates/net-http) | `System.Net.Http` | `HttpClient`, `SocketsHttpHandler`, `DelegatingHandler`, `HttpContent` types, typed headers, `CookieContainer` (feature `http`) |
 | [`rustnet-net-http-json`](crates/net-http-json) | `System.Net.Http.Json` | `get_from_json_async`, `post_as_json_async`, `read_from_json_async`, `JsonContent` over serde types (feature `http-json`) |
+| [`rustnet-extensions-http`](crates/extensions/http) | `Microsoft.Extensions.Http` | `IHttpClientFactory`, `add_http_client_named`, typed clients, handler lifetimes, request logging (feature `http-client-factory`) |
 
 ## Coming from C#
 
@@ -134,6 +135,8 @@ generic host, and installing the VS Code extension.
 | `new Uri(new Uri("https://example.com/docs/"), "../api?v=2").AbsoluteUri` | `Uri::with_base(&Uri::new("https://example.com/docs/")?, "../api?v=2")?.absolute_uri()?` |
 | `await client.GetFromJsonAsync<Order>("orders/7")` | `client.get_from_json_async::<Order>("orders/7").await?` |
 | `await client.PostAsJsonAsync("orders", order)` | `client.post_as_json_async("orders", &order).await?` |
+| `services.AddHttpClient("api", c => c.Timeout = t)` | `services.add_http_client_named_with("api", move \|c\| c.set_timeout(t))` |
+| `services.AddHttpClient<GitHubClient>().AddHttpMessageHandler<Retry>()` | `services.add_http_client_typed::<GitHubClient>().add_http_message_handler::<Retry>()` |
 | `new SocketsHttpHandler { CookieContainer = cookies }` | `handler.set_cookie_container(cookies)` |
 | `Uri.EscapeDataString(text)` | `Uri::escape_data_string(text)` |
 | `string.Format("{0,-10}|{1,8:N2}", name, total)` | `string_format!("{0,-10}|{1,8:N2}", name, total)?` |

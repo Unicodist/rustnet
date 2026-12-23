@@ -201,3 +201,26 @@ fn system_net_http_json() -> rustnet::system::Result<()> {
     assert_eq!(content.headers.content_length(), Some(5));
     Ok(())
 }
+
+#[cfg(feature = "http-client-factory")]
+#[test]
+fn microsoft_extensions_http() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::extensions::dependency_injection::Injectable;
+    use rustnet::prelude::*;
+    use rustnet::system::net::http::HttpClient;
+    use std::sync::Arc;
+
+    #[derive(Injectable)]
+    struct Api {
+        http: Arc<HttpClient>,
+    }
+
+    let mut services = ServiceCollection::new();
+    services.add_http_client_typed_with::<Api>(|client| client.set_base_address(Some("https://example.com/".parse()?)));
+    let provider = services.build_service_provider()?;
+    let api = provider.get_required_service::<Api>()?;
+    assert_eq!(api.http.base_address().unwrap().to_string(), "https://example.com/");
+    let factory = provider.get_required_service::<dyn rustnet::system::net::http::IHttpClientFactory>()?;
+    assert!(Arc::ptr_eq(factory.create_client("Api")?.handler(), api.http.handler()));
+    Ok(())
+}
