@@ -174,11 +174,16 @@ impl HttpContent {
                 Ok(b.clone())
             }
             Payload::Consumed => Err(consumed()),
-            Payload::Streaming(body) => {
+            Payload::Streaming(_) => {
                 let hint = self.headers.content_length().and_then(|l| usize::try_from(l).ok());
                 if hint.is_some_and(|l| l > max) {
                     return Err(too_large(max));
                 }
+                // Consumed while reading: a read that fails or is canceled
+                // part way leaves nothing that could pass for the body.
+                let Payload::Streaming(mut body) = std::mem::replace(&mut self.payload, Payload::Consumed) else {
+                    unreachable!("matched above")
+                };
                 let bytes = read_all(body.get_mut(), hint.unwrap_or(0), max).await.map_err(wrap_stream_copy)?;
                 self.payload = Payload::Buffered(bytes.clone());
                 Ok(bytes)

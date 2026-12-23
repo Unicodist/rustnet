@@ -127,6 +127,7 @@ impl WebProxy {
 
     /// `new WebProxy(host, port)`
     pub fn with_host_port(host: &str, port: u16) -> Result<Self> {
+        let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_owned() };
         Ok(Self::new(Uri::new(&format!("http://{host}:{port}"))?))
     }
 
@@ -145,10 +146,7 @@ impl WebProxy {
         self.bypass_list.iter().any(|entry| {
             let entry = entry.trim();
             let entry = entry.split_once("://").map_or(entry, |(_, rest)| rest);
-            let (pattern, entry_port) = match entry.rsplit_once(':') {
-                Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) && !h.contains(':') => (h, p.parse::<i32>().ok()),
-                _ => (entry, None),
-            };
+            let (pattern, entry_port) = split_host_port(entry);
             if entry_port.is_some_and(|p| p != port) {
                 return false;
             }
@@ -163,6 +161,26 @@ impl WebProxy {
                 None => host.eq_ignore_ascii_case(pattern),
             }
         })
+    }
+}
+
+/// Splits a bypass entry into host and optional port: `host`, `host:80`,
+/// `[::1]`, `[::1]:80`, or a bare IPv6 address.
+fn split_host_port(entry: &str) -> (&str, Option<i32>) {
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    if let Some(rest) = entry.strip_prefix('[') {
+        return match rest.split_once(']') {
+            Some((host, "")) => (host, None),
+            Some((host, port)) => match port.strip_prefix(':') {
+                Some(p) if digits(p) => (host, p.parse().ok()),
+                _ => (entry, None),
+            },
+            None => (entry, None),
+        };
+    }
+    match entry.rsplit_once(':') {
+        Some((h, p)) if digits(p) && !h.contains(':') => (h, p.parse().ok()),
+        _ => (entry, None),
     }
 }
 

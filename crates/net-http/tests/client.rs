@@ -79,6 +79,18 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
             encoder.write_all(b"hello deflate").unwrap();
             response.header("Content-Encoding", "deflate").body(full(encoder.finish().unwrap())).unwrap()
         }
+        "/deflate-raw" => {
+            let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(b"hello raw deflate").unwrap();
+            response.header("Content-Encoding", "deflate").body(full(encoder.finish().unwrap())).unwrap()
+        }
+        "/gzip-padded" => {
+            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(b"padded").unwrap();
+            let mut out = encoder.finish().unwrap();
+            out.extend([0u8; 4]);
+            response.header("Content-Encoding", "gzip").body(full(out)).unwrap()
+        }
         "/gzip-empty" => response.status(204).header("Content-Encoding", "gzip").body(full("")).unwrap(),
         "/gzip-multi" => {
             let mut out = Vec::new();
@@ -318,6 +330,20 @@ async fn response_headers_read_streams() {
     assert!(!response.content.is_buffered());
     assert_eq!(response.content.read_as_string_async().await.unwrap(), "first,second");
 
+    // A read canceled part way leaves the content consumed, never a
+    // truncated body that looks complete.
+    let mut response =
+        client.get_with_option_async(url(addr, "/stream"), HttpCompletionOption::ResponseHeadersRead).await.unwrap();
+    let cts = CancellationTokenSource::new();
+    let token = cts.token();
+    let cancel = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cts.cancel();
+    });
+    assert!(response.content.read_as_string_with_token_async(&token).await.is_err());
+    cancel.await.unwrap();
+    assert_kind(&response.content.read_as_string_async().await.unwrap_err(), ExceptionKind::InvalidOperationException);
+
     // ResponseContentRead waits for the whole body.
     let mut response = client.get_async(url(addr, "/stream")).await.unwrap();
     assert!(response.content.is_buffered());
@@ -424,6 +450,10 @@ async fn automatic_decompression() {
     let head = HttpRequestMessage::with_uri(HttpMethod::HEAD, url(addr, "/gzip")).unwrap();
     let mut response = client.send_async(head).await.unwrap();
     assert_eq!(response.content.read_as_string_async().await.unwrap(), "");
+    // Raw DEFLATE (no zlib header) is accepted, as in .NET.
+    assert_eq!(client.get_string_async(url(addr, "/deflate-raw")).await.unwrap(), "hello raw deflate");
+    // Bytes after the last gzip member that aren't another member are ignored.
+    assert_eq!(client.get_string_async(url(addr, "/gzip-padded")).await.unwrap(), "padded");
     // Concatenated gzip members decode as one stream.
     assert_eq!(client.get_string_async(url(addr, "/gzip-multi")).await.unwrap(), "first second");
 
@@ -895,6 +925,12 @@ fn proxies_resolve_and_bypass() {
     assert!(proxy.is_bypassed(&Uri::new("http://[::1]/").unwrap()));
     // Suffixes are compared by bytes, so non-ASCII hosts can't split a
     // character.
+    proxy.bypass_list.push("[2001:db8::20]".into());
+    proxy.bypass_list.push("[2001:db8::30]:8080".into());
+    assert!(proxy.is_bypassed(&Uri::new("http://[2001:db8::20]/").unwrap()));
+    assert!(proxy.is_bypassed(&Uri::new("http://[2001:db8::30]:8080/").unwrap()));
+    assert!(!proxy.is_bypassed(&Uri::new("http://[2001:db8::30]:9090/").unwrap()));
+    assert_eq!(WebProxy::with_host_port("::1", 3128).unwrap().address.unwrap().to_string(), "http://[::1]:3128/");
     proxy.bypass_list.push("*.xcher.de".into());
     assert!(!proxy.is_bypassed(&Uri::new("http://b\u{fc}cher.de/").unwrap()));
 }

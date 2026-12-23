@@ -5,12 +5,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZlibDecoder};
+use async_compression::tokio::bufread::{BrotliDecoder, DeflateDecoder, GzipDecoder, ZlibDecoder};
 use bytes::Bytes;
 use futures_core::Stream;
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
 use rustnet_system::Exception;
+use std::task::{Context, Poll, ready};
+use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
 use tokio_util::io::{ReaderStream, StreamReader};
 
 use crate::content::BoxBody;
@@ -89,14 +91,90 @@ pub(crate) fn decode(body: BoxBody, method: DecompressionMethods) -> BoxBody {
         StreamBody::new(MapFrames { inner: ReaderStream::new(reader), empty }).boxed_unsync()
     };
     if method == DecompressionMethods::GZIP {
-        let mut decoder = GzipDecoder::new(reader);
-        // Concatenated gzip members are one stream, as GZipStream reads them.
-        decoder.multiple_members(true);
-        finish(Box::pin(decoder))
+        finish(Box::pin(GzipMembers::Decoding(GzipDecoder::new(reader))))
     } else if method == DecompressionMethods::DEFLATE {
-        finish(Box::pin(ZlibDecoder::new(reader)))
+        finish(Box::pin(Deflate::Detecting(Some(reader))))
     } else {
         finish(Box::pin(BrotliDecoder::new(reader)))
+    }
+}
+
+/// gzip with .NET's member rules: concatenated members are one stream, and
+/// bytes after a member that don't start another (`1F 8B`) are ignored.
+enum GzipMembers<R> {
+    Decoding(GzipDecoder<R>),
+    Between(Option<R>),
+    Done,
+}
+
+impl<R: AsyncBufRead + Unpin> AsyncRead for GzipMembers<R> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        loop {
+            match this {
+                GzipMembers::Decoding(decoder) => {
+                    let before = buf.filled().len();
+                    ready!(Pin::new(&mut *decoder).poll_read(cx, buf))?;
+                    if buf.filled().len() > before || buf.remaining() == 0 {
+                        return Poll::Ready(Ok(()));
+                    }
+                    // End of a member: look at what follows.
+                    let GzipMembers::Decoding(decoder) = std::mem::replace(this, GzipMembers::Done) else {
+                        unreachable!()
+                    };
+                    *this = GzipMembers::Between(Some(decoder.into_inner()));
+                }
+                GzipMembers::Between(reader) => {
+                    let r = reader.as_mut().expect("present until replaced");
+                    let available = ready!(Pin::new(&mut *r).poll_fill_buf(cx))?;
+                    let next_member = available.len() >= 2 && available[..2] == [0x1F, 0x8B];
+                    if next_member {
+                        let mut decoder = GzipDecoder::new(reader.take().expect("present"));
+                        decoder.multiple_members(false);
+                        *this = GzipMembers::Decoding(decoder);
+                    } else {
+                        *this = GzipMembers::Done;
+                    }
+                }
+                GzipMembers::Done => return Poll::Ready(Ok(())),
+            }
+        }
+    }
+}
+
+/// `deflate` as .NET reads it: zlib-wrapped if the first two bytes are a
+/// zlib header, raw DEFLATE otherwise (some servers send that).
+enum Deflate<R> {
+    Detecting(Option<R>),
+    Zlib(ZlibDecoder<R>),
+    Raw(DeflateDecoder<R>),
+}
+
+impl<R: AsyncBufRead + Unpin> AsyncRead for Deflate<R> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        loop {
+            match this {
+                Deflate::Detecting(reader) => {
+                    let r = reader.as_mut().expect("present until replaced");
+                    let available = ready!(Pin::new(&mut *r).poll_fill_buf(cx))?;
+                    let zlib = match available {
+                        [cmf, flg, ..] => cmf & 0x0F == 8 && (u16::from(*cmf) << 8 | u16::from(*flg)) % 31 == 0,
+                        // One byte so far: decide on the compression method nibble.
+                        [cmf] => cmf & 0x0F == 8,
+                        [] => true,
+                    };
+                    let reader = reader.take().expect("present");
+                    *this = if zlib {
+                        Deflate::Zlib(ZlibDecoder::new(reader))
+                    } else {
+                        Deflate::Raw(DeflateDecoder::new(reader))
+                    };
+                }
+                Deflate::Zlib(d) => return Pin::new(d).poll_read(cx, buf),
+                Deflate::Raw(d) => return Pin::new(d).poll_read(cx, buf),
+            }
+        }
     }
 }
 
