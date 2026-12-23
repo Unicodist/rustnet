@@ -91,6 +91,7 @@ pub(crate) fn decode(body: BoxBody, method: DecompressionMethods) -> BoxBody {
         StreamBody::new(MapFrames { inner: ReaderStream::new(reader), empty }).boxed_unsync()
     };
     if method == DecompressionMethods::GZIP {
+        let reader: DynBufRead = Box::pin(reader);
         finish(Box::pin(GzipMembers::Decoding(GzipDecoder::new(reader))))
     } else if method == DecompressionMethods::DEFLATE {
         finish(Box::pin(Deflate::Detecting(Some(reader))))
@@ -99,15 +100,19 @@ pub(crate) fn decode(body: BoxBody, method: DecompressionMethods) -> BoxBody {
     }
 }
 
+type DynBufRead = Pin<Box<dyn AsyncBufRead + Send>>;
+
 /// gzip with .NET's member rules: concatenated members are one stream, and
 /// bytes after a member that don't start another (`1F 8B`) are ignored.
-enum GzipMembers<R> {
-    Decoding(GzipDecoder<R>),
-    Between(Option<R>),
+enum GzipMembers {
+    Decoding(GzipDecoder<DynBufRead>),
+    /// After a member; `true` once a `1F` was taken and the next byte
+    /// decides.
+    Between(Option<DynBufRead>, bool),
     Done,
 }
 
-impl<R: AsyncBufRead + Unpin> AsyncRead for GzipMembers<R> {
+impl AsyncRead for GzipMembers {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
         loop {
@@ -122,19 +127,34 @@ impl<R: AsyncBufRead + Unpin> AsyncRead for GzipMembers<R> {
                     let GzipMembers::Decoding(decoder) = std::mem::replace(this, GzipMembers::Done) else {
                         unreachable!()
                     };
-                    *this = GzipMembers::Between(Some(decoder.into_inner()));
+                    *this = GzipMembers::Between(Some(decoder.into_inner()), false);
                 }
-                GzipMembers::Between(reader) => {
+                GzipMembers::Between(reader, took_magic) => {
                     let r = reader.as_mut().expect("present until replaced");
-                    let available = ready!(Pin::new(&mut *r).poll_fill_buf(cx))?;
-                    let next_member = available.len() >= 2 && available[..2] == [0x1F, 0x8B];
-                    if next_member {
-                        let mut decoder = GzipDecoder::new(reader.take().expect("present"));
-                        decoder.multiple_members(false);
-                        *this = GzipMembers::Decoding(decoder);
+                    let available = ready!(r.as_mut().poll_fill_buf(cx))?;
+                    let next = if *took_magic {
+                        // The 1F ended the previous chunk: put it back in front.
+                        if available.first() == Some(&0x8B) {
+                            let rest = reader.take().expect("present");
+                            Some(Box::pin(tokio::io::AsyncReadExt::chain(&[0x1Fu8][..], rest)) as DynBufRead)
+                        } else {
+                            None
+                        }
                     } else {
-                        *this = GzipMembers::Done;
-                    }
+                        match available {
+                            [0x1F, 0x8B, ..] => reader.take(),
+                            [0x1F] => {
+                                r.as_mut().consume(1);
+                                *took_magic = true;
+                                continue;
+                            }
+                            _ => None,
+                        }
+                    };
+                    *this = match next {
+                        Some(rest) => GzipMembers::Decoding(GzipDecoder::new(rest)),
+                        None => GzipMembers::Done,
+                    };
                 }
                 GzipMembers::Done => return Poll::Ready(Ok(())),
             }
@@ -233,5 +253,59 @@ impl<S: Stream<Item = std::io::Result<Bytes>> + Unpin> Stream for MapFrames<S> {
                 })
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// Decodes `chunks` (one body frame each) as gzip.
+    fn decode_chunks(chunks: Vec<Vec<u8>>) -> Result<Vec<u8>, Exception> {
+        let frames = chunks.into_iter().map(|c| Ok::<_, Exception>(Frame::data(Bytes::from(c))));
+        let body = StreamBody::new(Iter(frames)).boxed_unsync();
+        let decoded = decode(body, DecompressionMethods::GZIP);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(async { decoded.collect().await.map(|c| c.to_bytes().to_vec()) })
+    }
+
+    struct Iter<I>(I);
+
+    impl<I: Iterator + Unpin> Stream for Iter<I> {
+        type Item = I::Item;
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<I::Item>> {
+            Poll::Ready(self.get_mut().0.next())
+        }
+    }
+
+    #[test]
+    fn gzip_members_split_anywhere() {
+        let mut whole = gzip(b"first ");
+        let boundary = whole.len();
+        whole.extend(gzip(b"second"));
+        // Split the body at every position around the member boundary,
+        // including between the two magic bytes.
+        for split in boundary - 2..=boundary + 3 {
+            let chunks = vec![whole[..split].to_vec(), whole[split..].to_vec()];
+            assert_eq!(decode_chunks(chunks).unwrap(), b"first second", "split at {split}");
+        }
+        // One byte per chunk.
+        let chunks = whole.iter().map(|b| vec![*b]).collect();
+        assert_eq!(decode_chunks(chunks).unwrap(), b"first second");
+    }
+
+    #[test]
+    fn gzip_trailing_bytes_are_ignored() {
+        let mut body = gzip(b"data");
+        body.extend([0x1F, 0x00, 0x00]);
+        assert_eq!(decode_chunks(vec![body]).unwrap(), b"data");
+        assert_eq!(decode_chunks(vec![]).unwrap(), b"");
     }
 }
