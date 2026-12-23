@@ -105,6 +105,9 @@ hosting = [
 ## `System.Net.Http`: `HttpRequestMessage`/`HttpResponseMessage`, `HttpContent` types
 ## and typed headers (`System.Net.Http.Headers`); implies `threading` and `uri`.
 http = ["threading", "uri", "dep:rustnet-net-http"]
+## `System.Net.Http.Json`: `get_from_json_async`, `post_as_json_async`, `JsonContent`, over
+## serde types (add `serde` with its `derive` feature to your crate); implies `http`.
+http-json = ["http", "dep:rustnet-net-http-json"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -117,6 +120,7 @@ rustnet-linq = { workspace = true, optional = true }
 rustnet-io = { workspace = true, optional = true }
 rustnet-uri = { workspace = true, optional = true }
 rustnet-net-http = { workspace = true, optional = true }
+rustnet-net-http-json = { workspace = true, optional = true }
 rustnet-linq-async = { workspace = true, optional = true }
 rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
@@ -253,7 +257,7 @@ required-features = ["logging-console"]
 [[bench]]
 name = "net_http"
 harness = false
-required-features = ["http"]
+required-features = ["http-json"]
 
 [[bench]]
 name = "logging"

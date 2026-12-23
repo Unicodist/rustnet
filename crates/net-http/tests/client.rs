@@ -47,7 +47,7 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
             names.dedup();
             for name in names {
                 for value in req.headers().get_all(&name) {
-                    text.push_str(&format!("{name}: {}\n", value.to_str().unwrap()));
+                    text.push_str(&format!("{name}: {}\n", String::from_utf8_lossy(value.as_bytes())));
                 }
             }
             text.push('\n');
@@ -119,6 +119,20 @@ async fn route(req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
             response.body(StreamBody::new(stream).boxed()).unwrap()
         }
         "/big" => response.body(full(vec![b'x'; 10_000])).unwrap(),
+        "/latin1-cookie" => response
+            .header("Set-Cookie", hyper::header::HeaderValue::from_bytes(b"n=\xE9").unwrap())
+            .header("Set-Cookie", hyper::header::HeaderValue::from_bytes("u=\u{e9}".as_bytes()).unwrap())
+            .body(full(""))
+            .unwrap(),
+        "/set-cookies" => response
+            .header("Set-Cookie", "id=42; Path=/; HttpOnly")
+            .header("Set-Cookie", "bad=1; Domain=elsewhere.com")
+            .header("Set-Cookie", "scoped=1; Path=/other")
+            .header("Set-Cookie", "theme=dark; Expires=Sun, 09 Nov 2098 23:12:40 GMT; Path=/")
+            .status(302)
+            .header("Location", "/echo")
+            .body(full(""))
+            .unwrap(),
         "/reason" => {
             let mut res = response.status(418).body(full("")).unwrap();
             res.extensions_mut().insert(hyper::ext::ReasonPhrase::from_static(b"Short And Stout"));
@@ -933,4 +947,72 @@ fn proxies_resolve_and_bypass() {
     assert_eq!(WebProxy::with_host_port("::1", 3128).unwrap().address.unwrap().to_string(), "http://[::1]:3128/");
     proxy.bypass_list.push("*.xcher.de".into());
     assert!(!proxy.is_bypassed(&Uri::new("http://b\u{fc}cher.de/").unwrap()));
+}
+
+#[tokio::test]
+async fn cookies_are_stored_and_sent_back() {
+    let (addr, _) = serve().await;
+    let handler = handler();
+    let cookies = handler.cookie_container().clone();
+    let client = HttpClient::with_handler(handler);
+    // Set by the redirect itself, so its target already gets them.
+    let text = client.get_string_async(url(addr, "/set-cookies")).await.unwrap();
+    assert!(text.starts_with("GET /echo "), "{text}");
+    assert!(text.contains("cookie: id=42; theme=dark\n"), "{text}");
+    assert_eq!(cookies.count(), 3);
+    let site = Uri::new(&url(addr, "/other")).unwrap();
+    assert_eq!(cookies.get_cookie_header(&site).unwrap(), "scoped=1; id=42; theme=dark");
+
+    // The request's own cookies come first, on one line.
+    let mut request = HttpRequestMessage::with_uri(HttpMethod::GET, url(addr, "/echo")).unwrap();
+    request.headers.add("Cookie", "mine=1").unwrap();
+    let text = client.send_async(request).await.unwrap().content.read_as_string_async().await.unwrap();
+    assert!(text.contains("cookie: mine=1; id=42; theme=dark\n"), "{text}");
+}
+
+#[tokio::test]
+async fn cookie_containers_are_shared_or_off() {
+    let (addr, _) = serve().await;
+    let cookies = Arc::new(CookieContainer::new());
+    cookies.add(Cookie::with_domain("preset", "1", "/", "127.0.0.1").unwrap()).unwrap();
+    for _ in 0..2 {
+        let mut handler = handler();
+        handler.set_cookie_container(cookies.clone());
+        let text = HttpClient::with_handler(handler).get_string_async(url(addr, "/echo")).await.unwrap();
+        assert!(text.contains("cookie: preset=1\n"), "{text}");
+    }
+
+    let mut handler = handler();
+    assert!(handler.use_cookies());
+    handler.set_use_cookies(false);
+    handler.set_cookie_container(cookies.clone());
+    let client = HttpClient::with_handler(handler);
+    let text = client.get_string_async(url(addr, "/set-cookies")).await.unwrap();
+    assert!(!text.contains("cookie:"), "{text}");
+    assert_eq!(cookies.count(), 1);
+}
+
+#[tokio::test]
+async fn cookies_may_have_any_character() {
+    let (addr, _) = serve().await;
+    let client = client();
+    client.get_async(url(addr, "/latin1-cookie")).await.unwrap();
+    let mut request = HttpRequestMessage::with_uri(HttpMethod::GET, url(addr, "/echo")).unwrap();
+    request.headers.add("Cookie", "mine=\u{fc}").unwrap();
+    let text = client.send_async(request).await.unwrap().content.read_as_string_async().await.unwrap();
+    assert!(text.contains("cookie: mine=\u{fc}; n=\u{e9}; u=\u{e9}\n"), "{text}");
+}
+
+#[tokio::test]
+async fn own_cookies_stay_on_their_host() {
+    let (addr, _) = serve().await;
+    let client = client();
+    for (to, kept) in [("/echo".to_owned(), true), (format!("http://localhost:{}/echo", addr.port()), false)] {
+        let from = url(addr, &format!("/redirect/302?to={to}"));
+        let mut request = HttpRequestMessage::with_uri(HttpMethod::GET, from).unwrap();
+        request.headers.add("Cookie", "secret=1").unwrap();
+        let text = client.send_async(request).await.unwrap().content.read_as_string_async().await.unwrap();
+        assert!(text.starts_with("GET /echo "), "{text}");
+        assert_eq!(text.contains("secret=1"), kept, "{text}");
+    }
 }

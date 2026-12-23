@@ -30,10 +30,11 @@ pub use ssl::{
     RemoteCertificate, RemoteCertificateValidationCallback, SslClientAuthenticationOptions, SslPolicyErrors,
 };
 
+use crate::CookieContainer;
 use crate::content::{BoxBody, HttpContent, RequestBody};
 use crate::error::{HttpRequestError, http_io_exception, http_request_exception};
 use crate::handler::{HttpFuture, HttpMessageHandler};
-use crate::headers::{HttpContentHeaders, HttpResponseHeaders, is_content_header, lookup_known};
+use crate::headers::{HttpContentHeaders, HttpResponseHeaders, decode, is_content_header, lookup_known};
 use crate::proxy::{self, IWebProxy};
 use crate::util::cancellable;
 use crate::{HttpMethod, HttpRequestMessage, HttpResponseMessage, HttpStatusCode, HttpVersion, HttpVersionPolicy};
@@ -52,6 +53,8 @@ struct Settings {
     max_response_headers_length: usize,
     use_proxy: bool,
     proxy: Option<Arc<dyn IWebProxy>>,
+    use_cookies: bool,
+    cookie_container: Arc<CookieContainer>,
     ssl_options: SslClientAuthenticationOptions,
 }
 
@@ -68,6 +71,8 @@ impl Default for Settings {
             max_response_headers_length: 64,
             use_proxy: true,
             proxy: None,
+            use_cookies: true,
+            cookie_container: Arc::default(),
             ssl_options: SslClientAuthenticationOptions::default(),
         }
     }
@@ -246,6 +251,29 @@ impl SocketsHttpHandler {
         self.settings.proxy = proxy;
     }
 
+    /// `UseCookies` (default `true`)
+    pub fn use_cookies(&self) -> bool {
+        self.settings.use_cookies
+    }
+
+    /// `UseCookies = value`: whether to store the cookies of responses in
+    /// [`cookie_container`](Self::cookie_container) and send them back.
+    /// When off, `Cookie` and `Set-Cookie` are ordinary headers.
+    pub fn set_use_cookies(&mut self, value: bool) {
+        self.settings.use_cookies = value;
+    }
+
+    /// `CookieContainer`: this handler's own unless one was set.
+    pub fn cookie_container(&self) -> &Arc<CookieContainer> {
+        &self.settings.cookie_container
+    }
+
+    /// `CookieContainer = value`: takes an `Arc` to share the container with
+    /// other handlers, or to read it while requests run.
+    pub fn set_cookie_container(&mut self, value: impl Into<Arc<CookieContainer>>) {
+        self.settings.cookie_container = value.into();
+    }
+
     /// `SslOptions`
     pub fn ssl_options(&mut self) -> &mut SslClientAuthenticationOptions {
         &mut self.settings.ssl_options
@@ -274,6 +302,7 @@ impl fmt::Debug for SocketsHttpHandler {
             .field("pooled_connection_lifetime", &s.pooled_connection_lifetime)
             .field("max_connections_per_server", &s.max_connections_per_server)
             .field("use_proxy", &s.use_proxy)
+            .field("use_cookies", &s.use_cookies)
             .field("ssl_options", &s.ssl_options)
             .finish()
     }
@@ -435,6 +464,12 @@ impl State {
                 response.request_message = Some(request);
                 return Ok(response);
             }
+            // Nor are cookies set on the request itself, except to the same
+            // site; the container's are chosen anew for each URI. (.NET only
+            // removes Authorization.)
+            if !request.request_uri.as_ref().is_some_and(|from| keeps_cookies(from, &next)) {
+                request.headers.remove("Cookie");
+            }
             request.request_uri = Some(next);
             // Credentials are never forwarded to the redirect target.
             request.headers.set_authorization(None);
@@ -497,6 +532,11 @@ impl State {
             }
         }
 
+        let cookies = self.settings.use_cookies.then_some(&*self.settings.cookie_container);
+        if let Some(cookies) = cookies {
+            add_cookies(&mut headers, cookies, &uri)?;
+        }
+
         let mut builder =
             http::Request::builder().method(request.method.as_http().clone()).uri(target).version(version);
         *builder.headers_mut().expect("valid request parts") = headers;
@@ -507,6 +547,12 @@ impl State {
         let permit = self.acquire(&authority).await;
         let client = self.client(protocol);
         let response = client.request(hyper_request).await.map_err(|e| map_send_error(&e, &authority))?;
+        if let Some(cookies) = cookies {
+            for value in response.headers().get_all(header::SET_COOKIE) {
+                // An invalid cookie is ignored, as browsers and .NET do.
+                let _ = cookies.set_received_cookie(&uri, &decode(value));
+            }
+        }
         Ok(self.convert(response, permit))
     }
 
@@ -554,6 +600,24 @@ impl State {
         message.content = HttpContent::streaming(body, HttpContentHeaders::from_map(content_headers));
         message
     }
+}
+
+/// Adds the container's cookies for `uri` after those the request set itself.
+fn add_cookies(headers: &mut HeaderMap, cookies: &CookieContainer, uri: &Uri) -> Result<()> {
+    let ours = cookies.get_cookie_header(uri)?;
+    if ours.is_empty() {
+        return Ok(());
+    }
+    // As bytes: a value may be UTF-8, or whatever the request put there.
+    let value = match headers.get(header::COOKIE).filter(|own| !own.is_empty()) {
+        Some(own) => Bytes::from([own.as_bytes(), b"; ", ours.as_bytes()].concat()),
+        None => Bytes::from(ours),
+    };
+    // The container only takes cookies that fit in a header.
+    if let Ok(value) = HeaderValue::from_maybe_shared(value) {
+        headers.insert(header::COOKIE, value);
+    }
+    Ok(())
 }
 
 /// Removes the last coding of `Content-Encoding` (the one decoded).
@@ -621,6 +685,19 @@ fn select_protocol(version: Version, policy: HttpVersionPolicy, https: bool) -> 
         (1, 0, _) => (Protocol::Http1, http::Version::HTTP_10),
         _ => return Err(unsupported()),
     })
+}
+
+/// Whether a redirect stays on the same origin, or only moves from HTTP to
+/// HTTPS on the default ports.
+fn keeps_cookies(from: &Uri, to: &Uri) -> bool {
+    let same = || -> Result<bool> {
+        let same_host = from.idn_host()?.eq_ignore_ascii_case(to.idn_host()?);
+        let same_origin = from.port()? == to.port()? && from.scheme()? == to.scheme()?;
+        let upgrade =
+            from.scheme()? == "http" && to.scheme()? == "https" && from.is_default_port()? && to.is_default_port()?;
+        Ok(same_host && (same_origin || upgrade))
+    };
+    same().unwrap_or(false)
 }
 
 /// The URI to follow for a redirect response, if it should be followed

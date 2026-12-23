@@ -1,0 +1,23 @@
+[package]
+name = "rustnet-net-http-json"
+description = "System.Net.Http.Json for rustnet: get_from_json_async, post_as_json_async, read_from_json_async, JsonContent and streamed JSON arrays, over serde."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-threading.workspace = true
+rustnet-net-http.workspace = true
+bytes = "1.7"
+futures-core.workspace = true
+serde.workspace = true
+# float_roundtrip: read every double exactly, as .NET does.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_path_to_error = "0.1.16"
+
+[dev-dependencies]
+rustnet-uri.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "net", "time"] }
