@@ -158,8 +158,21 @@ pub(crate) mod ipv4 {
     /// address (`127.x.x.x`).
     pub(crate) fn parse_canonical_name(name: &[char]) -> (String, bool) {
         let (value, _) = parse_non_canonical(name, true).expect("validated");
-        let [a, b, c, d] = value.to_be_bytes();
-        (format!("{a}.{b}.{c}.{d}"), a == 127)
+        let bytes = value.to_be_bytes();
+        let mut out = String::with_capacity(15);
+        for (i, &n) in bytes.iter().enumerate() {
+            if i > 0 {
+                out.push('.');
+            }
+            if n >= 100 {
+                out.push(char::from(b'0' + n / 100));
+            }
+            if n >= 10 {
+                out.push(char::from(b'0' + n / 10 % 10));
+            }
+            out.push(char::from(b'0' + n % 10));
+        }
+        (out, bytes[0] == 127)
     }
 
     /// `ParseHostNumber`: the decimal dotted quad embedded in an IPv6

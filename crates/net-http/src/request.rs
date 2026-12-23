@@ -185,6 +185,7 @@ pub struct HttpRequestMessage {
     pub version_policy: HttpVersionPolicy,
     /// `Options`
     pub options: HttpRequestOptions,
+    sent: bool,
 }
 
 impl HttpRequestMessage {
@@ -198,6 +199,7 @@ impl HttpRequestMessage {
             version: HttpVersion::VERSION11,
             version_policy: HttpVersionPolicy::RequestVersionOrLower,
             options: HttpRequestOptions::default(),
+            sent: false,
         }
     }
 
@@ -209,6 +211,14 @@ impl HttpRequestMessage {
         request.method = method;
         request.request_uri = request_uri.into_request_uri()?;
         Ok(request)
+    }
+}
+
+impl HttpRequestMessage {
+    /// Marks the request as sent; `false` if it already was (.NET refuses
+    /// to send a request twice).
+    pub(crate) fn mark_as_sent(&mut self) -> bool {
+        !std::mem::replace(&mut self.sent, true)
     }
 }
 

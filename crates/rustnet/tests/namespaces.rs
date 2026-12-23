@@ -163,5 +163,16 @@ fn system_net_http_namespace() -> rustnet::system::Result<()> {
     request.content = Some(StringContent::new("x").into());
     assert_eq!(MediaTypeHeaderValue::parse("text/plain")?.media_type(), "text/plain");
     assert!(HttpResponseMessage::with_status(HttpStatusCode::CREATED).is_success_status_code());
+
+    use rustnet::system::net::http::{HttpClient, SocketsHttpHandler};
+    use rustnet::system::net::security::SslPolicyErrors;
+    use rustnet::system::net::{DecompressionMethods, IWebProxy, WebProxy};
+    let mut handler = SocketsHttpHandler::new();
+    handler.set_automatic_decompression(DecompressionMethods::ALL);
+    handler.ssl_options().remote_certificate_validation_callback =
+        Some(std::sync::Arc::new(|c| c.ssl_policy_errors == SslPolicyErrors::NONE));
+    let proxy = WebProxy::new(rustnet::system::Uri::new("http://proxy.local:3128")?);
+    assert!(!proxy.is_bypassed(&rustnet::system::Uri::new("https://example.com/")?));
+    let _client = HttpClient::with_handler(handler);
     Ok(())
 }
