@@ -163,5 +163,64 @@ fn system_net_http_namespace() -> rustnet::system::Result<()> {
     request.content = Some(StringContent::new("x").into());
     assert_eq!(MediaTypeHeaderValue::parse("text/plain")?.media_type(), "text/plain");
     assert!(HttpResponseMessage::with_status(HttpStatusCode::CREATED).is_success_status_code());
+
+    use rustnet::system::net::http::{HttpClient, SocketsHttpHandler};
+    use rustnet::system::net::security::SslPolicyErrors;
+    use rustnet::system::net::{DecompressionMethods, IWebProxy, WebProxy};
+    let mut handler = SocketsHttpHandler::new();
+    handler.set_automatic_decompression(DecompressionMethods::ALL);
+    handler.ssl_options().remote_certificate_validation_callback =
+        Some(std::sync::Arc::new(|c| c.ssl_policy_errors == SslPolicyErrors::NONE));
+    let proxy = WebProxy::new(rustnet::system::Uri::new("http://proxy.local:3128")?);
+    assert!(!proxy.is_bypassed(&rustnet::system::Uri::new("https://example.com/")?));
+    let _client = HttpClient::with_handler(handler);
+    Ok(())
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn system_net_cookies() -> rustnet::system::Result<()> {
+    use rustnet::system::Uri;
+    use rustnet::system::net::{Cookie, CookieCollection, CookieContainer};
+
+    let site = Uri::new("https://example.com/")?;
+    let container = CookieContainer::new();
+    container.add_with_uri(&site, Cookie::new("a", "1")?)?;
+    let cookies: CookieCollection = container.get_cookies(&site)?;
+    assert_eq!(cookies[0].to_string(), "a=1");
+    Ok(())
+}
+
+#[cfg(feature = "http-json")]
+#[test]
+fn system_net_http_json() -> rustnet::system::Result<()> {
+    use rustnet::system::net::http::HttpContent;
+    use rustnet::system::net::http::json::JsonContent;
+
+    let content: HttpContent = JsonContent::create(&[1, 2])?.into();
+    assert_eq!(content.headers.content_length(), Some(5));
+    Ok(())
+}
+
+#[cfg(feature = "http-client-factory")]
+#[test]
+fn microsoft_extensions_http() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::extensions::dependency_injection::Injectable;
+    use rustnet::prelude::*;
+    use rustnet::system::net::http::HttpClient;
+    use std::sync::Arc;
+
+    #[derive(Injectable)]
+    struct Api {
+        http: Arc<HttpClient>,
+    }
+
+    let mut services = ServiceCollection::new();
+    services.add_http_client_typed_with::<Api>(|client| client.set_base_address(Some("https://example.com/".parse()?)));
+    let provider = services.build_service_provider()?;
+    let api = provider.get_required_service::<Api>()?;
+    assert_eq!(api.http.base_address().unwrap().to_string(), "https://example.com/");
+    let factory = provider.get_required_service::<dyn rustnet::system::net::http::IHttpClientFactory>()?;
+    assert!(Arc::ptr_eq(factory.create_client("Api")?.handler(), api.http.handler()));
     Ok(())
 }

@@ -9,6 +9,7 @@ members = [
     "crates/io",
     "crates/uri",
     "crates/net-http",
+    "crates/net-http-json",
     "crates/linq-async",
     "crates/extensions/dependency-injection-abstractions",
     "crates/extensions/dependency-injection",
@@ -33,6 +34,7 @@ members = [
     "crates/extensions/options-configuration-extensions",
     "crates/extensions/hosting-abstractions",
     "crates/extensions/hosting",
+    "crates/extensions/http",
     "crates/rustnet",
     "crates/cli",
 ]
@@ -62,6 +64,7 @@ rustnet-linq = { path = "crates/linq", version = "0.1.0" }
 rustnet-io = { path = "crates/io", version = "0.1.0" }
 rustnet-uri = { path = "crates/uri", version = "0.1.0" }
 rustnet-net-http = { path = "crates/net-http", version = "0.1.0" }
+rustnet-net-http-json = { path = "crates/net-http-json", version = "0.1.0" }
 rustnet-linq-async = { path = "crates/linq-async", version = "0.1.0", default-features = false }
 rustnet-extensions-dependency-injection-abstractions = { path = "crates/extensions/dependency-injection-abstractions", version = "0.1.0" }
 rustnet-extensions-dependency-injection = { path = "crates/extensions/dependency-injection", version = "0.1.0" }
@@ -87,3 +90,4 @@ rustnet-extensions-logging-log = { path = "crates/extensions/logging-log", versi
 rustnet-extensions-logging-configuration = { path = "crates/extensions/logging-configuration", version = "0.1.0" }
 rustnet-extensions-hosting-abstractions = { path = "crates/extensions/hosting-abstractions", version = "0.1.0" }
 rustnet-extensions-hosting = { path = "crates/extensions/hosting", version = "0.1.0" }
+rustnet-extensions-http = { path = "crates/extensions/http", version = "0.1.0" }

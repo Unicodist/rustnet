@@ -16,6 +16,13 @@ Ported in `crates/uri`: `System.Private.Uri` (`Uri`, `UriExt`, `UriHelper`,
 `UriSyntax`, `UriBuilder`, `IPv4AddressHelper`, `IPv6AddressHelper`,
 `DomainNameHelper`, `UncNameHelper`, `IriHelper`, `PercentEncodingHelper`).
 
+Ported in `crates/net-http`: `System.Net` cookies (`Cookie.cs`,
+`CookieCollection.cs`, `CookieContainer.cs`, `CookieParser.cs`,
+`CookieComparer.cs`).
+
+Modeled on in `crates/extensions/http`: `Microsoft.Extensions.Http`, for the
+behavior, log messages and event ids of its default factory and handlers.
+
 ```
 The MIT License (MIT)
 

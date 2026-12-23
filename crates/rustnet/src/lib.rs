@@ -8,7 +8,7 @@
 //! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
-//! friends, `http` adds `System.Net.Http`, `logging-console`, `logging-debug` and `logging-log` add log providers, and `hosting` adds
+//! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `logging-console`, `logging-debug` and `logging-log` add log providers, and `hosting` adds
 //! the generic host), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
@@ -113,12 +113,36 @@ pub mod system {
     /// `System.Net`
     #[cfg(feature = "http")]
     pub mod net {
-        pub use rustnet_net_http::{HttpStatusCode, HttpVersion};
+        pub use rustnet_net_http::{
+            Cookie, CookieCollection, CookieContainer, DecompressionMethods, HttpStatusCode, HttpVersion, IWebProxy,
+            NetworkCredential, WebProxy,
+        };
+
+        /// `System.Net.Security`
+        pub mod security {
+            pub use rustnet_net_http::{
+                RemoteCertificate, RemoteCertificateValidationCallback, SslClientAuthenticationOptions, SslPolicyErrors,
+            };
+        }
 
         /// `System.Net.Http`, with `System.Net.Http.Headers` as
         /// [`headers`](http::headers).
         pub mod http {
             pub use rustnet_net_http::*;
+
+            /// The factory interfaces, which .NET puts in this namespace
+            /// too. See [`microsoft::extensions::http`](crate::microsoft::extensions::http).
+            #[cfg(feature = "http-client-factory")]
+            pub use rustnet_extensions_http::{
+                HttpClientFactoryExtensions, HttpMessageHandlerFactoryExtensions, IHttpClientFactory,
+                IHttpMessageHandlerFactory,
+            };
+
+            /// `System.Net.Http.Json`
+            #[cfg(feature = "http-json")]
+            pub mod json {
+                pub use rustnet_net_http_json::*;
+            }
         }
     }
 
@@ -247,6 +271,14 @@ pub mod microsoft {
             }
         }
 
+        /// `Microsoft.Extensions.Http`: `IHttpClientFactory` and the
+        /// `services.add_http_client_named(...)` extensions, with typed
+        /// clients, handler lifetimes and request logging.
+        #[cfg(feature = "http-client-factory")]
+        pub mod http {
+            pub use rustnet_extensions_http::*;
+        }
+
         /// `Microsoft.Extensions.Hosting`: the generic host
         /// (`Host::create_application_builder`), plus
         /// [`abstractions`](hosting::abstractions) (`IHostedService`,
@@ -300,6 +332,10 @@ pub mod prelude {
         BackgroundService, BackgroundServiceBase, Host, HostEnvironmentEnvExtensions,
         HostingAbstractionsHostExtensions, IHost, IHostApplicationLifetime, IHostEnvironment, IHostedService,
         ServiceCollectionHostedServiceExtensions,
+    };
+    #[cfg(feature = "http-client-factory")]
+    pub use crate::microsoft::extensions::http::{
+        HttpClientFactoryExtensions, HttpClientFactoryServiceCollectionExtensions, IHttpClientFactory,
     };
     #[cfg(feature = "logging-console")]
     pub use crate::microsoft::extensions::logging::ConsoleLoggerExtensions;

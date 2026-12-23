@@ -27,6 +27,10 @@ pub struct Template {
 }
 
 /// The built-in templates.
+///
+/// Their manifests are stored as `Cargo.toml.template`: cargo parses every
+/// `Cargo.toml` in a git dependency, and would print errors about the
+/// placeholders whenever a new project first downloads rustnet.
 pub const TEMPLATES: &[Template] = &[
     Template {
         name: "Console App",
@@ -34,7 +38,7 @@ pub const TEMPLATES: &[Template] = &[
         tags: "Common/Console",
         features: &[],
         files: &[
-            ("Cargo.toml", include_str!("../templates/console/Cargo.toml")),
+            ("Cargo.toml", include_str!("../templates/console/Cargo.toml.template")),
             ("src/main.rs", include_str!("../templates/console/src/main.rs")),
             (".gitignore", include_str!("../templates/console/gitignore")),
         ],
@@ -45,7 +49,7 @@ pub const TEMPLATES: &[Template] = &[
         tags: "Common/Library",
         features: &[],
         files: &[
-            ("Cargo.toml", include_str!("../templates/classlib/Cargo.toml")),
+            ("Cargo.toml", include_str!("../templates/classlib/Cargo.toml.template")),
             ("src/lib.rs", include_str!("../templates/classlib/src/lib.rs")),
             (".gitignore", include_str!("../templates/classlib/gitignore")),
         ],
@@ -56,7 +60,7 @@ pub const TEMPLATES: &[Template] = &[
         tags: "Common/Worker/Service",
         features: &["hosting"],
         files: &[
-            ("Cargo.toml", include_str!("../templates/worker/Cargo.toml")),
+            ("Cargo.toml", include_str!("../templates/worker/Cargo.toml.template")),
             ("src/main.rs", include_str!("../templates/worker/src/main.rs")),
             ("src/worker.rs", include_str!("../templates/worker/src/worker.rs")),
             ("appsettings.json", include_str!("../templates/worker/appsettings.json")),

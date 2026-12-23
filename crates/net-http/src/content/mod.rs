@@ -10,7 +10,7 @@ use bytes::{Bytes, BytesMut};
 use http_body::Body;
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
-use rustnet_system::{Encoding, Exception, Result};
+use rustnet_system::{Encoding, Exception, ExceptionKind, Result};
 use rustnet_threading::CancellationToken;
 use sync_wrapper::SyncWrapper;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -174,12 +174,17 @@ impl HttpContent {
                 Ok(b.clone())
             }
             Payload::Consumed => Err(consumed()),
-            Payload::Streaming(body) => {
+            Payload::Streaming(_) => {
                 let hint = self.headers.content_length().and_then(|l| usize::try_from(l).ok());
                 if hint.is_some_and(|l| l > max) {
                     return Err(too_large(max));
                 }
-                let bytes = read_all(body.get_mut(), hint.unwrap_or(0), max).await?;
+                // Consumed while reading: a read that fails or is canceled
+                // part way leaves nothing that could pass for the body.
+                let Payload::Streaming(mut body) = std::mem::replace(&mut self.payload, Payload::Consumed) else {
+                    unreachable!("matched above")
+                };
+                let bytes = read_all(body.get_mut(), hint.unwrap_or(0), max).await.map_err(wrap_stream_copy)?;
                 self.payload = Payload::Buffered(bytes.clone());
                 Ok(bytes)
             }
@@ -217,6 +222,12 @@ impl HttpContent {
         self.buffer(usize::MAX).await
     }
 
+    /// [`read_as_bytes_async`](Self::read_as_bytes_async) with a
+    /// cancellation token.
+    pub async fn read_as_bytes_with_token_async(&mut self, cancellation_token: &CancellationToken) -> Result<Bytes> {
+        cancellable(self.read_as_bytes_async(), cancellation_token).await
+    }
+
     /// `ReadAsStreamAsync()`: the body as an async stream. Streaming content
     /// is handed over (a second call fails with `InvalidOperationException`);
     /// buffered content can be streamed any number of times.
@@ -242,6 +253,10 @@ impl HttpContent {
     /// `CopyToAsync(stream)`: writes the body to `writer` without buffering
     /// streaming content.
     pub async fn copy_to_async<W: AsyncWrite + Unpin + ?Sized>(&mut self, writer: &mut W) -> Result<()> {
+        self.copy_to_core(writer).await.map_err(wrap_stream_copy)
+    }
+
+    async fn copy_to_core<W: AsyncWrite + Unpin + ?Sized>(&mut self, writer: &mut W) -> Result<()> {
         match &mut self.payload {
             Payload::Buffered(b) => writer.write_all(b).await.map_err(Exception::from)?,
             Payload::Consumed => return Err(consumed()),
@@ -298,9 +313,27 @@ fn too_large(max: usize) -> Exception {
 fn copy_error(e: Box<dyn std::error::Error + Send + Sync>) -> Exception {
     match e.downcast::<Exception>() {
         Ok(ex) => *ex,
-        Err(e) => Exception::io(format!("Error while copying content to a stream. {e}")),
+        Err(e) => Exception::io(e.to_string()),
     }
 }
+
+/// .NET's `HttpContent.WrapStreamCopyException`: I/O failures while
+/// buffering or copying a body surface as `HttpRequestException` ("Error
+/// while copying content to a stream."), keeping an `HttpIOException`'s
+/// `HttpRequestError`.
+pub(crate) fn wrap_stream_copy(e: Exception) -> Exception {
+    if !e.is(&ExceptionKind::IOException) && e.kind() != &ExceptionKind::ObjectDisposedException {
+        return e;
+    }
+    let error = if e.kind() == &ExceptionKind::HttpIOException {
+        crate::HttpRequestExceptionExt::http_request_error(&e)
+    } else {
+        HttpRequestError::Unknown
+    };
+    http_request_exception(error, "Error while copying content to a stream.", Some(e), None)
+}
+
+const PREALLOCATION_LIMIT: usize = 1 << 20;
 
 /// Reads a whole body, failing once it passes `max` bytes.
 pub(crate) async fn read_all(body: &mut BoxBody, capacity_hint: usize, max: usize) -> Result<Bytes> {
@@ -317,7 +350,10 @@ pub(crate) async fn read_all(body: &mut BoxBody, capacity_hint: usize, max: usiz
         match (&mut first, &mut buf) {
             (None, None) => first = Some(data),
             (Some(f), None) => {
-                let mut b = BytesMut::with_capacity(capacity_hint.max(f.len() + data.len()).min(max));
+                // Content-Length comes from the server: trust it for at most
+                // PREALLOCATION_LIMIT bytes and grow past that as data arrives.
+                let mut b =
+                    BytesMut::with_capacity(capacity_hint.min(PREALLOCATION_LIMIT).max(f.len() + data.len()).min(max));
                 b.extend_from_slice(f);
                 b.extend_from_slice(&data);
                 buf = Some(b);
@@ -353,6 +389,60 @@ pub(crate) fn decode_string(bytes: &[u8], char_set: Option<&str>) -> Result<Stri
         None => Encoding::detect_byte_order_mark(bytes).unwrap_or((Encoding::UTF8, 0)),
     };
     Ok(encoding.get_string(&bytes[skip..]))
+}
+
+/// The body that is sent for a request: a buffered payload, a stream, or
+/// nothing.
+pub(crate) enum RequestBody {
+    Empty,
+    Full(Option<Bytes>),
+    Stream(SyncWrapper<BoxBody>),
+}
+
+impl RequestBody {
+    pub(crate) fn from_payload(payload: Option<Payload>) -> Result<Self> {
+        Ok(match payload {
+            None => RequestBody::Empty,
+            Some(Payload::Buffered(b)) => RequestBody::Full(Some(b)),
+            Some(Payload::Streaming(s)) => RequestBody::Stream(s),
+            Some(Payload::Consumed) => return Err(consumed()),
+        })
+    }
+}
+
+impl Body for RequestBody {
+    type Data = Bytes;
+    type Error = Exception;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>>>> {
+        use std::task::Poll;
+        match self.get_mut() {
+            RequestBody::Empty => Poll::Ready(None),
+            RequestBody::Full(b) => {
+                Poll::Ready(b.take().filter(|b| !b.is_empty()).map(|b| Ok(http_body::Frame::data(b))))
+            }
+            RequestBody::Stream(s) => std::pin::Pin::new(s.get_mut()).poll_frame(cx),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            RequestBody::Empty => true,
+            RequestBody::Full(b) => b.as_ref().is_none_or(Bytes::is_empty),
+            RequestBody::Stream(_) => false,
+        }
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        match self {
+            RequestBody::Empty => http_body::SizeHint::with_exact(0),
+            RequestBody::Full(b) => http_body::SizeHint::with_exact(b.as_ref().map_or(0, |b| b.len() as u64)),
+            RequestBody::Stream(_) => http_body::SizeHint::default(),
+        }
+    }
 }
 
 #[cfg(test)]

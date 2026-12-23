@@ -85,6 +85,13 @@ pub enum ExceptionKind {
     /// `System.Net.Http.HttpIOException`: reading or writing a message body
     /// failed. Derives from `System.IO.IOException`.
     HttpIOException,
+    /// `System.Net.CookieException`: a cookie is malformed or does not fit
+    /// where it is added. Derives from `System.FormatException`.
+    CookieException,
+    /// `System.Text.Json.JsonException`: JSON text is invalid or does not
+    /// match the type it is read into. Derives from `System.Exception`
+    /// directly.
+    JsonException,
     /// A user-defined exception type, identified by its full name
     /// (for example `"MyApp.OrderRejectedException"`).
     Custom(String),
@@ -128,6 +135,8 @@ impl ExceptionKind {
             Self::SecurityException => "System.Security.SecurityException",
             Self::HttpRequestException => "System.Net.Http.HttpRequestException",
             Self::HttpIOException => "System.Net.Http.HttpIOException",
+            Self::CookieException => "System.Net.CookieException",
+            Self::JsonException => "System.Text.Json.JsonException",
             Self::UnauthorizedAccessException => "System.UnauthorizedAccessException",
             Self::Custom(name) => name,
         }
@@ -179,6 +188,8 @@ impl ExceptionKind {
             Self::SecurityException => "Security error.",
             Self::HttpRequestException => "An error occurred while sending the request.",
             Self::HttpIOException => "An error occurred while reading or writing the message body.",
+            Self::CookieException => "One of the identified items was in an invalid format.",
+            Self::JsonException => "Exception of type 'System.Text.Json.JsonException' was thrown.",
             Self::SystemException => "System error.",
             Self::Exception | Self::Custom(_) => "Exception of type 'System.Exception' was thrown.",
         }
@@ -206,11 +217,17 @@ impl ExceptionKind {
             (Self::OverflowException | Self::DivideByZeroException, Self::ArithmeticException) => true,
             (Self::TaskCanceledException, Self::OperationCanceledException) => true,
             (Self::ChannelClosedException, Self::InvalidOperationException) => true,
-            (Self::UriFormatException, Self::FormatException) => true,
+            (Self::UriFormatException | Self::CookieException, Self::FormatException) => true,
             (Self::Custom(_), _) | (_, Self::Custom(_)) => false,
             (Self::Exception, _) => false,
             // These derive from System.Exception directly.
-            (Self::TimeZoneNotFoundException | Self::InvalidTimeZoneException | Self::HttpRequestException, _) => false,
+            (
+                Self::TimeZoneNotFoundException
+                | Self::InvalidTimeZoneException
+                | Self::HttpRequestException
+                | Self::JsonException,
+                _,
+            ) => false,
             (_, Self::SystemException) => true,
             _ => false,
         }

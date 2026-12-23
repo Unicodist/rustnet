@@ -26,6 +26,7 @@ pub use values::{
 };
 
 use known::{Category, KnownHeader};
+pub(crate) use known::{is_content_header, lookup as lookup_known};
 
 pub(crate) use values::invalid_format;
 
@@ -58,7 +59,6 @@ impl HttpHeaders {
         HttpHeaders { map: HeaderMap::new(), kind }
     }
 
-    #[cfg(test)]
     pub(crate) fn from_map(map: HeaderMap, kind: HeaderKind) -> Self {
         HttpHeaders { map, kind }
     }
@@ -246,6 +246,18 @@ impl HttpHeaders {
         self.map
     }
 
+    /// Adds every header of `other` that isn't already present, the way
+    /// `HttpClient` merges its `DefaultRequestHeaders` into a request.
+    pub(crate) fn add_missing_from(&mut self, other: &HttpHeaders) {
+        for name in other.map.keys() {
+            if !self.map.contains_key(name) {
+                for v in other.map.get_all(name) {
+                    self.map.append(name.clone(), v.clone());
+                }
+            }
+        }
+    }
+
     // Typed access helpers -------------------------------------------------
 
     fn get_parsed<T: HeaderValueElement>(&self, name: &HeaderName) -> Option<T> {
@@ -315,7 +327,7 @@ impl HttpHeaders {
 
 /// Decodes a header value: UTF-8 when it is valid UTF-8, else Latin-1 (what
 /// .NET uses for response headers by default).
-fn decode(value: &HeaderValue) -> String {
+pub(crate) fn decode(value: &HeaderValue) -> String {
     match std::str::from_utf8(value.as_bytes()) {
         Ok(s) => s.to_owned(),
         Err(_) => value.as_bytes().iter().map(|&b| char::from(b)).collect(),
@@ -539,7 +551,6 @@ macro_rules! header_collection {
                 $name(HttpHeaders::new($kind))
             }
 
-            #[cfg(test)]
             #[allow(dead_code)]
             pub(crate) fn from_map(map: HeaderMap) -> Self {
                 $name(HttpHeaders::from_map(map, $kind))

@@ -315,7 +315,15 @@ fn parse_media_type(element: &str) -> Option<(String, Vec<NameValueHeaderValue>)
     if sub_len == 0 {
         return None;
     }
-    let media_type = format!("{}/{}", &element[..type_len], &element[i..i + sub_len]);
+    let media_type = if i == type_len + 1 {
+        element[..i + sub_len].to_owned()
+    } else {
+        let mut m = String::with_capacity(type_len + 1 + sub_len);
+        m.push_str(&element[..type_len]);
+        m.push('/');
+        m.push_str(&element[i..i + sub_len]);
+        m
+    };
     let params = parse_parameters(&element[i + sub_len..])?;
     Some((media_type, to_params(params)))
 }
