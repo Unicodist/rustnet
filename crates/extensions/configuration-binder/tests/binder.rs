@@ -404,3 +404,23 @@ fn other_failures_under_an_empty_value_stay_errors() {
     assert!(err.message().contains("missing field `password`"), "{}", err.message());
     assert_eq!(o.secrets, secrets());
 }
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type")]
+enum Tagged {
+    File { path: String },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct WithTagged {
+    sink: Option<Tagged>,
+    endpoint: Option<Endpoint>,
+}
+
+#[test]
+fn empty_values_clear_tagged_enums_but_not_configured_keys() -> Result<()> {
+    let mut o = WithTagged { sink: Some(Tagged::File { path: "a".into() }), endpoint: None };
+    config(&[("Sink", ""), ("Endpoint", ""), ("Endpoint:Host", "h")]).bind(&mut o)?;
+    assert_eq!(o, WithTagged { sink: None, endpoint: Some(Endpoint { host: "h".into(), port: 0 }) });
+    Ok(())
+}

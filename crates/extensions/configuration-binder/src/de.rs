@@ -385,6 +385,9 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
     type Error = BindError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
+        if let Some(BaseNode::Seq(_) | BaseNode::Map(_)) = self.src.base {
+            self.reject_empty("any")?;
+        }
         match self.src.base {
             Some(BaseNode::Seq(_)) => return self.deserialize_seq(visitor),
             Some(BaseNode::Map(_)) => return self.deserialize_map(visitor),

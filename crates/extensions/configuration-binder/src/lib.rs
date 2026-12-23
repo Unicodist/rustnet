@@ -74,7 +74,10 @@
 //!   variable `Timeout=`) sets an `Option<u64>` to `None`, also when the
 //!   instance had a value. That includes structs, which .NET leaves as they
 //!   are. An `Option<String>` becomes `Some("")`, and an `Option` of a `Vec`
-//!   or a map keeps its items. Without the `Option`, an empty number
+//!   or a map keeps its items (serde treats a struct with
+//!   `#[serde(flatten)]` as a map). The value is only empty if no source
+//!   sets keys below it: with `"Timeout:Secs"` in `appsettings.json`,
+//!   `Timeout=` in the environment has no effect, as in .NET. Without the `Option`, an empty number
 //!   is an error.
 
 mod de;
