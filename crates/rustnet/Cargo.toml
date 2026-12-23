@@ -105,6 +105,9 @@ hosting = [
 ## `System.Net.Http`: `HttpRequestMessage`/`HttpResponseMessage`, `HttpContent` types
 ## and typed headers (`System.Net.Http.Headers`); implies `threading` and `uri`.
 http = ["threading", "uri", "dep:rustnet-net-http"]
+## `System.Net.Http.Json`: `get_from_json_async`, `post_as_json_async`, `JsonContent`, over
+## serde types (add `serde` with its `derive` feature to your crate); implies `http`.
+http-json = ["http", "dep:rustnet-net-http-json"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -117,6 +120,7 @@ rustnet-linq = { workspace = true, optional = true }
 rustnet-io = { workspace = true, optional = true }
 rustnet-uri = { workspace = true, optional = true }
 rustnet-net-http = { workspace = true, optional = true }
+rustnet-net-http-json = { workspace = true, optional = true }
 rustnet-linq-async = { workspace = true, optional = true }
 rustnet-extensions-dependency-injection = { workspace = true, optional = true }
 rustnet-threading = { workspace = true, optional = true }
@@ -138,7 +142,7 @@ rustnet-extensions-hosting = { workspace = true, optional = true }
 rustnet-extensions-hosting-abstractions = { workspace = true, optional = true }
 
 [dev-dependencies]
-criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", default-features = false }
 crossbeam-queue = "0.3"
@@ -149,6 +153,10 @@ log = { version = "0.4.21", features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 async-stream = "0.3"
 url = "2.5"
+bytes = "1.7"
+http-body-util = "0.1.2"
+hyper = { version = "1.6", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 
 [[bench]]
 name = "collections_linq"
@@ -245,6 +253,11 @@ required-features = ["configuration-json", "configuration-environment-variables"
 [[example]]
 name = "logging"
 required-features = ["logging-console"]
+
+[[bench]]
+name = "net_http"
+harness = false
+required-features = ["http-json"]
 
 [[bench]]
 name = "logging"

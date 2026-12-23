@@ -104,6 +104,8 @@ container.
 | [`rustnet-extensions-logging-configuration`](crates/extensions/logging-configuration) | `Microsoft.Extensions.Logging.Configuration` | `add_configuration(config.get_section("Logging"))`: levels and provider options from configuration, with reload (feature `logging-configuration`) |
 | [`rustnet-extensions-hosting-abstractions`](crates/extensions/hosting-abstractions) | `Microsoft.Extensions.Hosting.Abstractions` | `IHost`, `IHostedService`, `BackgroundService`, `IHostApplicationLifetime`, `IHostEnvironment` |
 | [`rustnet-extensions-hosting`](crates/extensions/hosting) | `Microsoft.Extensions.Hosting` | `Host.CreateApplicationBuilder`, `HostBuilder`, `HostOptions`, graceful shutdown on Ctrl+C/SIGTERM (feature `hosting`) |
+| [`rustnet-net-http`](crates/net-http) | `System.Net.Http` | `HttpClient`, `SocketsHttpHandler`, `DelegatingHandler`, `HttpContent` types, typed headers, `CookieContainer` (feature `http`) |
+| [`rustnet-net-http-json`](crates/net-http-json) | `System.Net.Http.Json` | `get_from_json_async`, `post_as_json_async`, `read_from_json_async`, `JsonContent` over serde types (feature `http-json`) |
 
 ## Coming from C#
 
@@ -136,6 +138,9 @@ container.
 | `new Lazy<T>(() => Load())` | `Lazy::new(\|\| load())` |
 | `Version.Parse("1.2.3") > new Version(1, 2)` | `Version::parse("1.2.3")? > Version::new(1, 2)?` |
 | `new Uri(new Uri("https://example.com/docs/"), "../api?v=2").AbsoluteUri` | `Uri::with_base(&Uri::new("https://example.com/docs/")?, "../api?v=2")?.absolute_uri()?` |
+| `await client.GetFromJsonAsync<Order>("orders/7")` | `client.get_from_json_async::<Order>("orders/7").await?` |
+| `await client.PostAsJsonAsync("orders", order)` | `client.post_as_json_async("orders", &order).await?` |
+| `new SocketsHttpHandler { CookieContainer = cookies }` | `handler.set_cookie_container(cookies)` |
 | `Uri.EscapeDataString(text)` | `Uri::escape_data_string(text)` |
 | `string.Format("{0,-10}|{1,8:N2}", name, total)` | `string_format!("{0,-10}|{1,8:N2}", name, total)?` |
 | `sb.AppendFormat("{0:X4}", code)` | `append_format!(sb, "{0:X4}", code)?` |
