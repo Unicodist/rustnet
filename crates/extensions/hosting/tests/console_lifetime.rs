@@ -57,6 +57,7 @@ mod after_the_host {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, ExitStatus};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::signal::unix::{SignalKind, signal};
 
@@ -93,6 +94,52 @@ mod after_the_host {
         Ok(host)
     }
 
+    async fn stop(host: Host) -> Result<()> {
+        host.stop_async(Default::default()).await
+    }
+
+    static CLEANED_UP: AtomicBool = AtomicBool::new(false);
+    static RECEIVED: AtomicUsize = AtomicUsize::new(0);
+
+    struct RaisesOnDrop;
+
+    impl Drop for RaisesOnDrop {
+        fn drop(&mut self) {
+            raise(SIGTERM);
+            std::thread::sleep(Duration::from_millis(100));
+            CLEANED_UP.store(true, Ordering::Relaxed);
+        }
+    }
+
+    extern "C" fn on_sigterm(_: i32) {
+        RECEIVED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The handler can run on any thread, a moment after `kill` has returned.
+    async fn wait_for_received(count: usize) {
+        for _ in 0..1000 {
+            if RECEIVED.load(Ordering::Relaxed) >= count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(RECEIVED.load(Ordering::Relaxed), count);
+    }
+
+    /// Sets the SIGTERM handler the plain way, and returns the one before.
+    fn set_handler(handler: libc::sighandler_t) -> libc::sighandler_t {
+        // SAFETY: `on_sigterm` only uses an atomic; any other handler here is
+        // one that was installed before, with SA_SIGINFO.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handler;
+            action.sa_flags = libc::SA_SIGINFO;
+            let mut old: libc::sigaction = std::mem::zeroed();
+            assert_eq!(libc::sigaction(SIGTERM, &action, &mut old), 0);
+            old.sa_sigaction
+        }
+    }
+
     async fn wait_for_shutdown_request(host: &Host) -> Result<()> {
         let lifetime = host.services().get_required_service::<dyn IHostApplicationLifetime>()?;
         tokio::time::timeout(WAIT, lifetime.application_stopping().when_canceled())
@@ -108,18 +155,15 @@ mod after_the_host {
         let Ok(scenario) = std::env::var(SCENARIO) else { return Ok(()) };
         match scenario.as_str() {
             "stopped" => {
-                let host = started_host().await?;
-                host.stop_async(Default::default()).await?;
+                stop(started_host().await?).await?;
                 die_by(SIGTERM).await
             }
             "stopped-sigint" => {
-                let host = started_host().await?;
-                host.stop_async(Default::default()).await?;
+                stop(started_host().await?).await?;
                 die_by(SIGINT).await
             }
             "stopped-sigquit" => {
-                let host = started_host().await?;
-                host.stop_async(Default::default()).await?;
+                stop(started_host().await?).await?;
                 die_by(SIGQUIT).await
             }
             "dropped" => {
@@ -131,16 +175,16 @@ mod after_the_host {
                     let host = started_host().await?;
                     raise(SIGTERM);
                     wait_for_shutdown_request(&host).await?;
-                    host.stop_async(Default::default()).await?;
+                    stop(host).await?;
                 }
                 die_by(SIGTERM).await
             }
             "two-hosts" => {
                 let (first, second) = (started_host().await?, started_host().await?);
-                first.stop_async(Default::default()).await?;
+                stop(first).await?;
                 raise(SIGTERM);
                 wait_for_shutdown_request(&second).await?;
-                second.stop_async(Default::default()).await?;
+                stop(second).await?;
                 die_by(SIGTERM).await
             }
             // The application's own handlers, installed before or while the
@@ -152,14 +196,50 @@ mod after_the_host {
                 raise(SIGTERM);
                 wait_for_shutdown_request(&host).await?;
                 tokio::time::timeout(WAIT, own.recv()).await.expect("the application's handler must run");
-                host.stop_async(Default::default()).await?;
+                stop(host).await?;
                 raise(SIGTERM);
                 tokio::time::timeout(WAIT, own.recv()).await.expect("the application's handler must still run");
 
                 let host = started_host().await?;
                 raise(SIGTERM);
                 wait_for_shutdown_request(&host).await?;
-                host.stop_async(Default::default()).await
+                stop(host).await
+            }
+            // A second signal while the host's singletons clean up.
+            "cleaning-up" => {
+                let mut builder = Host::create_empty_application_builder(Default::default());
+                builder.services.add_singleton_instance(std::sync::Arc::new(RaisesOnDrop));
+                let host = builder.build()?;
+                host.services().get_required_service::<RaisesOnDrop>()?;
+                host.start_async(Default::default()).await?;
+                stop(host).await?;
+                assert!(CLEANED_UP.load(Ordering::Relaxed));
+                die_by(SIGTERM).await
+            }
+            // Something else handles the signal while the host stops, and
+            // then puts the handler of the stopped host back.
+            "restored-late" => {
+                let host = started_host().await?;
+                let saved = set_handler(on_sigterm as extern "C" fn(i32) as libc::sighandler_t);
+                stop(host).await?;
+                raise(SIGTERM);
+                wait_for_received(1).await;
+                set_handler(saved);
+                die_by(SIGTERM).await
+            }
+            // A handler installed over the first host's does not call it.
+            "not-chaining" => {
+                let first = started_host().await?;
+                set_handler(on_sigterm as extern "C" fn(i32) as libc::sighandler_t);
+                stop(first).await?;
+                for received in 1..=20 {
+                    let host = started_host().await?;
+                    raise(SIGTERM);
+                    wait_for_shutdown_request(&host).await?;
+                    wait_for_received(received).await;
+                    stop(host).await?;
+                }
+                Ok(())
             }
             other => panic!("unknown scenario {other}"),
         }
@@ -191,5 +271,20 @@ mod after_the_host {
     fn the_applications_own_handlers_keep_working() {
         assert!(run_child("own-handler-before").success());
         assert!(run_child("own-handler-during").success());
+    }
+
+    #[test]
+    fn a_second_signal_does_not_interrupt_the_clean_up() {
+        assert_eq!(run_child("cleaning-up").signal(), Some(SIGTERM));
+    }
+
+    #[test]
+    fn a_handler_put_back_after_the_host_does_not_swallow_the_signal() {
+        assert_eq!(run_child("restored-late").signal(), Some(SIGTERM));
+    }
+
+    #[test]
+    fn a_later_host_does_not_rely_on_other_handlers() {
+        assert!(run_child("not-chaining").success());
     }
 }

@@ -361,3 +361,35 @@ fn empty_values_still_fail_for_required_values() {
     assert_eq!(err.message(), "Failed to convert configuration value at 'Number' to type 'u16'.");
     assert!(config(&[("Port", "")]).get_value::<u16>("Port").is_err());
 }
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Secret {
+    host: String,
+    #[serde(skip_serializing)]
+    password: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Existing {
+    a: Option<Endpoint>,
+    b: Option<Endpoint>,
+    c: Option<Transport>,
+    secret: Option<Secret>,
+}
+
+#[test]
+fn an_empty_value_does_not_erase_existing_content() -> Result<()> {
+    let endpoint = || Some(Endpoint { host: "kept".into(), port: 1 });
+    // `b` becoming `None` must not take `a`, of the same type, with it.
+    let mut o = Existing { a: endpoint(), c: Some(Transport::Pipe("p".into())), ..Default::default() };
+    config(&[("A", ""), ("B", ""), ("C", "")]).bind(&mut o)?;
+    assert_eq!(o, Existing { a: endpoint(), ..Default::default() });
+
+    // A failure that is not about the empty value stays an error.
+    let secret = || Some(Secret { host: "h".into(), password: "p".into() });
+    let mut o = Existing { secret: secret(), ..Default::default() };
+    let err = config(&[("Secret", "")]).bind(&mut o).unwrap_err();
+    assert!(err.message().contains("missing field `password`"), "{}", err.message());
+    assert_eq!(o.secret, secret());
+    Ok(())
+}

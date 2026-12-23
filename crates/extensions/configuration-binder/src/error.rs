@@ -11,6 +11,8 @@ pub(crate) struct BindError {
     path: Option<String>,
     inner: Option<Exception>,
     located: bool,
+    /// An enum was given an empty value, which names no variant.
+    pub(crate) empty_enum: bool,
 }
 
 impl BindError {
@@ -21,6 +23,7 @@ impl BindError {
             path: Some(path.to_owned()),
             inner: Some(Exception::format(detail.to_string())),
             located: true,
+            empty_enum: false,
         }
     }
 
@@ -33,6 +36,7 @@ impl BindError {
             path: Some(path.to_owned()),
             inner: None,
             located: true,
+            empty_enum: false,
         }
     }
 
@@ -81,7 +85,7 @@ impl std::error::Error for BindError {}
 
 impl serde::de::Error for BindError {
     fn custom<T: fmt::Display>(msg: T) -> Self {
-        Self { message: msg.to_string(), path: None, inner: None, located: false }
+        Self { message: msg.to_string(), path: None, inner: None, located: false, empty_enum: false }
     }
 }
 

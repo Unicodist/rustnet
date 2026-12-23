@@ -26,11 +26,12 @@ use std::task::Poll;
 ///
 /// As in .NET, the handlers stay registered while the host shuts down, so a
 /// second Ctrl+C does not kill the process halfway through a graceful
-/// shutdown. They are removed once the hosted services have stopped, or when
-/// the host is dropped; from then on the signals do what they did before the
-/// host started, which by default is to terminate the process. Handlers that
-/// the application installs itself (such as `tokio::signal::ctrl_c`) receive
-/// the signals too and are left in place.
+/// shutdown. They are removed when the host is dropped (`Dispose` in .NET),
+/// which `run` does before it returns; from then on the signals do what they
+/// did before the host started, which by default is to terminate the process.
+/// A host that was only stopped still handles them, so drop it if the process
+/// goes on. Handlers that the application installs itself (such as
+/// `tokio::signal::ctrl_c`) receive the signals too and are left in place.
 ///
 /// Replace this lifetime by registering another `dyn IHostLifetime`
 /// singleton.
@@ -130,11 +131,6 @@ impl ConsoleLifetime {
         });
         self.status_registrations.lock().unwrap_or_else(|e| e.into_inner()).extend([started, stopping]);
     }
-
-    fn stop_listening(&self) {
-        let listener = self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
-        drop(listener); // after releasing the lock
-    }
 }
 
 impl IHostLifetime for ConsoleLifetime {
@@ -160,8 +156,9 @@ impl IHostLifetime for ConsoleLifetime {
         })
     }
 
+    /// Nothing to do: the signal handlers stay until the lifetime is dropped,
+    /// so another signal does not interrupt the clean-up that follows.
     fn stop_async(self: Arc<Self>, _cancellation_token: CancellationToken) -> HostingFuture<'static> {
-        self.stop_listening();
         Box::pin(std::future::ready(Ok(())))
     }
 }
@@ -169,7 +166,7 @@ impl IHostLifetime for ConsoleLifetime {
 impl Drop for ConsoleLifetime {
     /// `Dispose()`: unregisters the signal handlers and status messages.
     fn drop(&mut self) {
-        self.stop_listening();
+        self.listener.get_mut().unwrap_or_else(|e| e.into_inner()).take();
         self.status_registrations.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }

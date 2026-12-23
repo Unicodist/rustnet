@@ -73,7 +73,6 @@ const HOST_CATEGORY: &str = "Microsoft.Extensions.Hosting.Internal.Host";
 struct HostInner {
     state: Mutex<HostState>,
     logger: Arc<dyn ILogger>,
-    host_lifetime: Arc<dyn IHostLifetime>,
     application_lifetime: Arc<ApplicationLifetime>,
     options: Arc<HostOptions>,
     /// `StartupTimeout` and `ShutdownTimeout`, checked when the host is
@@ -84,8 +83,11 @@ struct HostInner {
     /// `_stopCalled`: set when the host stops or is dropped, both of which
     /// cancel background services, so their cancellation is not a failure.
     stop_called: Arc<AtomicBool>,
-    // Last: singletons are released after everything above lets go of them.
+    // Singletons are released after everything above lets go of them.
     services: ServiceProvider,
+    // Last: a second Ctrl+C must not kill the process while the singletons
+    // clean up, and `ConsoleLifetime` handles it until it is dropped.
+    host_lifetime: Arc<dyn IHostLifetime>,
 }
 
 #[derive(Default)]

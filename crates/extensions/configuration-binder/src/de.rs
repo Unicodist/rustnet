@@ -17,29 +17,34 @@ use std::cell::RefCell;
 /// value, its type is recorded here, and [`deserialize_root`] starts over
 /// with every such `Option` being `None`.
 ///
+/// An `Option` that already holds a struct or a collection is recorded apart:
+/// an empty value leaves that content as it is, so only an enum (which the
+/// value replaces) becomes `None`, and any other failure is a real one.
+///
 /// Types are identified by the name of serde's visitor (visitors are not
 /// `'static`, so they have no `TypeId`).
 #[derive(Default)]
-pub(crate) struct NullWhenEmpty(RefCell<Vec<&'static str>>);
+pub(crate) struct NullWhenEmpty(RefCell<Vec<(&'static str, bool)>>);
 
 impl NullWhenEmpty {
-    fn contains(&self, name: &str) -> bool {
-        self.0.borrow().contains(&name)
-    }
-
     /// Deserializes an `Option` that is set to an empty value.
-    fn deserialize<'de, V: Visitor<'de>, D: de::Deserializer<'de>>(
+    /// `has_content`: it already holds a struct, a collection or an enum
+    /// variant with data.
+    fn deserialize<'de, V: Visitor<'de>, D: de::Deserializer<'de, Error = BindError>>(
         &self,
         visitor: V,
         content: D,
-    ) -> Result<V::Value, D::Error> {
-        let name = type_name::<V>();
-        if self.contains(name) {
+        has_content: bool,
+    ) -> Result<V::Value, BindError> {
+        let option = (type_name::<V>(), has_content);
+        if self.0.borrow().contains(&option) {
             return visitor.visit_none();
         }
         let result = visitor.visit_some(content);
-        if result.is_err() && !self.contains(name) {
-            self.0.borrow_mut().push(name);
+        if let Err(e) = &result {
+            if (!has_content || e.empty_enum) && !self.0.borrow().contains(&option) {
+                self.0.borrow_mut().push(option);
+            }
         }
         result
     }
@@ -47,7 +52,7 @@ impl NullWhenEmpty {
 
 /// Runs `deserialize`, and again for as long as it fails after finding more
 /// `Option` types that an empty value makes `None`. That is at most once for
-/// each such type, however many values there are.
+/// each such type (twice if some have content), however many values there are.
 pub(crate) fn deserialize_root<T>(
     mut deserialize: impl FnMut(&NullWhenEmpty) -> Result<T, BindError>,
 ) -> Result<T, BindError> {
@@ -155,7 +160,7 @@ impl<'de> de::Deserializer<'de> for ScalarDe<'_> {
         visitor.visit_byte_buf(self.value.as_bytes().to_vec())
     }
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
-        if self.value.is_empty() { self.nulls.deserialize(visitor, self) } else { visitor.visit_some(self) }
+        if self.value.is_empty() { self.nulls.deserialize(visitor, self, false) } else { visitor.visit_some(self) }
     }
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
         visitor.visit_unit()
@@ -410,7 +415,11 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
             return visitor.visit_none();
         }
         let content = NodeDe { optional: true, ..self };
-        if content.is_empty() { content.src.nulls.deserialize(visitor, content) } else { visitor.visit_some(content) }
+        if !content.is_empty() {
+            return visitor.visit_some(content);
+        }
+        let has_content = matches!(content.src.base, Some(BaseNode::Map(_) | BaseNode::Seq(_)));
+        content.src.nulls.deserialize(visitor, content, has_content)
     }
 
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
@@ -499,7 +508,11 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
                 }
             }
         }
-        self.require_scalar(name)?.deserialize_enum(name, variants, visitor)
+        let empty = self.is_empty();
+        self.require_scalar(name)?.deserialize_enum(name, variants, visitor).map_err(|mut e| {
+            e.empty_enum = empty;
+            e
+        })
     }
 
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {

@@ -35,24 +35,52 @@ struct Slot {
 /// The first of the linked slots. Only grows, under the [`STATE`] lock.
 static SLOTS: AtomicPtr<Slot> = AtomicPtr::new(ptr::null_mut());
 
-/// What the handler needs to call the handler that was there before it.
+/// An action that ours replaced, in the form the handler needs.
 struct Chained {
     handler: libc::sighandler_t,
     takes_info: bool,
 }
 
-/// For each of [`SIGNALS`], the handler to pass the signal on to (null for
-/// the default action and for ignored signals).
-static CHAINED: [AtomicPtr<Chained>; 3] = [const { AtomicPtr::new(ptr::null_mut()) }; 3];
+/// How many times our handler can be in the chain of one signal.
+///
+/// When someone installs a handler over ours, ours cannot be removed: theirs
+/// may call it. Nor can it be told whether theirs does, so the next host
+/// cannot count on it, and installing the same function again could make the
+/// two call each other forever. Instead it installs the next layer, a function
+/// of its own that only calls what was there before it.
+const LAYERS: usize = 8;
+
+type Handler = extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void);
+
+/// The handler of each layer. A static, so that each has one address.
+static HANDLERS: [Handler; LAYERS] = [
+    on_signal::<0>,
+    on_signal::<1>,
+    on_signal::<2>,
+    on_signal::<3>,
+    on_signal::<4>,
+    on_signal::<5>,
+    on_signal::<6>,
+    on_signal::<7>,
+];
+
+fn address(layer: usize) -> libc::sighandler_t {
+    HANDLERS[layer] as libc::sighandler_t
+}
+
+/// For each layer and each of [`SIGNALS`], the action to pass the signal on
+/// to (null for the default action).
+static CHAINED: [[AtomicPtr<Chained>; SIGNALS.len()]; LAYERS] =
+    [const { [const { AtomicPtr::new(ptr::null_mut()) }; SIGNALS.len()] }; LAYERS];
 
 struct State {
     registrations: usize,
-    /// For each of [`SIGNALS`] whose handler chain has ours in it, the
-    /// action that ours replaced.
-    replaced: [Option<libc::sigaction>; 3],
+    /// For each layer and each of [`SIGNALS`] that the layer's handler is
+    /// installed for, the action it replaced.
+    replaced: [[Option<libc::sigaction>; SIGNALS.len()]; LAYERS],
 }
 
-static STATE: Mutex<State> = Mutex::new(State { registrations: 0, replaced: [None; 3] });
+static STATE: Mutex<State> = Mutex::new(State { registrations: 0, replaced: [[None; SIGNALS.len()]; LAYERS] });
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -63,11 +91,13 @@ fn slots() -> impl Iterator<Item = &'static Slot> {
     std::iter::successors(unsafe { SLOTS.load(Ordering::Acquire).as_ref() }, |slot| slot.next)
 }
 
-/// The signal handler. Only does what is async-signal-safe: atomics,
-/// `send`, and calling the previous handler.
-extern "C" fn on_signal(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+/// The signal handler. Only does what is async-signal-safe: atomics, `send`,
+/// `sigaction`, `raise`, and calling the previous handler.
+extern "C" fn on_signal<const LAYER: usize>(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     let errno = errno::errno();
+    let mut handled = false;
     for slot in slots().filter(|slot| slot.active.load(Ordering::Acquire)) {
+        handled = true;
         // A full buffer means that a signal is already pending, so the
         // result does not matter.
         // SAFETY: the slot keeps its socket open forever, and the buffer is
@@ -75,26 +105,47 @@ extern "C" fn on_signal(signal: c_int, info: *mut libc::siginfo_t, context: *mut
         unsafe { libc::send(slot.writer.as_raw_fd(), [1u8].as_ptr().cast(), 1, libc::MSG_DONTWAIT) };
     }
     if let Some(index) = SIGNALS.iter().position(|s| *s == signal) {
-        // SAFETY: null or a leaked, never mutated Chained, whose handler was
-        // installed for this signal with the signature `takes_info` tells.
-        unsafe {
-            if let Some(chained) = CHAINED[index].load(Ordering::Acquire).as_ref() {
-                if chained.takes_info {
-                    let handler: extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) =
-                        std::mem::transmute(chained.handler);
-                    handler(signal, info, context);
-                } else {
-                    let handler: extern "C" fn(c_int) = std::mem::transmute(chained.handler);
-                    handler(signal);
-                }
-            }
+        // SAFETY: null or a leaked, never mutated Chained.
+        match unsafe { CHAINED[LAYER][index].load(Ordering::Acquire).as_ref() } {
+            Some(chained) if chained.handler == libc::SIG_IGN => {}
+            // SAFETY: the handler was installed for this signal, with the
+            // signature that `takes_info` tells.
+            Some(chained) if chained.takes_info => unsafe {
+                std::mem::transmute::<libc::sighandler_t, Handler>(chained.handler)(signal, info, context);
+            },
+            // SAFETY: as above.
+            Some(chained) => unsafe {
+                std::mem::transmute::<libc::sighandler_t, extern "C" fn(c_int)>(chained.handler)(signal);
+            },
+            None if handled => {}
+            None => default_action(signal, address(LAYER)),
         }
     }
     errno::set_errno(errno);
 }
 
-fn our_handler() -> libc::sighandler_t {
-    on_signal as extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) as libc::sighandler_t
+/// Without a host, and with nothing to pass the signal on to: takes the
+/// default action, unless `ours` was called by a handler that is installed
+/// over it and has handled the signal. This happens when that handler is
+/// removed after the last host, which puts ours back.
+fn default_action(signal: c_int, ours: libc::sighandler_t) {
+    if sigaction(signal, None).is_ok_and(|current| current.sa_sigaction == ours)
+        && sigaction(signal, Some(&action(libc::SIG_DFL, 0))).is_ok()
+    {
+        // SAFETY: plain call. The signal is blocked until the handler
+        // returns, and is delivered then.
+        unsafe { libc::raise(signal) };
+    }
+}
+
+fn action(handler: libc::sighandler_t, flags: c_int) -> libc::sigaction {
+    // SAFETY: sigaction is a plain C struct, for which zero is valid.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = handler;
+    action.sa_flags = flags;
+    // SAFETY: a valid pointer to the mask to initialize.
+    unsafe { libc::sigemptyset(&mut action.sa_mask) };
+    action
 }
 
 /// `sigaction(2)`: sets the action if there is a new one, and returns the
@@ -111,63 +162,58 @@ fn sigaction(signal: c_int, new: Option<&libc::sigaction>) -> io::Result<libc::s
     }
 }
 
-fn is_default_or_ignored(action: &libc::sigaction) -> bool {
-    action.sa_sigaction == libc::SIG_DFL || action.sa_sigaction == libc::SIG_IGN
-}
-
-/// Makes `on_signal` pass the signal on to `action`.
-fn chain_to(index: usize, action: &libc::sigaction) {
-    if is_default_or_ignored(action) {
-        CHAINED[index].store(ptr::null_mut(), Ordering::Release);
+/// Makes the handler of `layer` pass the signal on to `action`.
+fn chain_to(layer: usize, index: usize, action: &libc::sigaction) {
+    let chained = &CHAINED[layer][index];
+    if action.sa_sigaction == libc::SIG_DFL {
+        chained.store(ptr::null_mut(), Ordering::Release);
         return;
     }
     let new = Chained { handler: action.sa_sigaction, takes_info: action.sa_flags & libc::SA_SIGINFO != 0 };
     // SAFETY: null or a leaked, never mutated Chained.
-    let current = unsafe { CHAINED[index].load(Ordering::Acquire).as_ref() };
+    let current = unsafe { chained.load(Ordering::Acquire).as_ref() };
     // The handler may be reading the current one, so it is never freed. It is
     // kept when it would not change, so starting hosts again and again does
     // not leak more.
     if current.is_none_or(|c| c.handler != new.handler || c.takes_info != new.takes_info) {
-        CHAINED[index].store(Box::into_raw(Box::new(new)), Ordering::Release);
+        chained.store(Box::into_raw(Box::new(new)), Ordering::Release);
     }
 }
 
+/// The layer whose handler `action` is, if it is one of ours.
+fn layer_of(action: &libc::sigaction) -> Option<usize> {
+    (0..LAYERS).find(|layer| action.sa_sigaction == address(*layer))
+}
+
 impl State {
-    /// Installs the handler for the signals that do not have it.
+    /// Installs a handler for the signals whose current one is not ours.
     fn install(&mut self) -> io::Result<()> {
         for (index, signal) in SIGNALS.into_iter().enumerate() {
             let current = sigaction(signal, None)?;
-            // Still in place, or called by a handler that was installed over
-            // it (see `uninstall`). A default action calls nothing, so then
-            // someone has reset the signal since.
-            if self.replaced[index].is_some() && !is_default_or_ignored(&current) {
+            if layer_of(&current).is_some() {
                 continue;
             }
-            chain_to(index, &current);
-            // SAFETY: sigaction is a plain C struct, for which zero is valid.
-            let mut ours: libc::sigaction = unsafe { std::mem::zeroed() };
-            ours.sa_sigaction = our_handler();
-            ours.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_ONSTACK;
-            // SAFETY: a valid pointer to the mask to initialize.
-            unsafe { libc::sigemptyset(&mut ours.sa_mask) };
+            let layer = self.replaced.iter().position(|replaced| replaced[index].is_none()).ok_or_else(|| {
+                io::Error::other("other code has installed signal handlers over those of too many hosts.")
+            })?;
+            chain_to(layer, index, &current);
+            let ours = action(address(layer), libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_ONSTACK);
             let replaced = sigaction(signal, Some(&ours))?;
-            chain_to(index, &replaced); // in case it changed in between
-            self.replaced[index] = Some(replaced);
+            chain_to(layer, index, &replaced); // in case it changed in between
+            self.replaced[layer][index] = Some(replaced);
         }
         Ok(())
     }
 
-    /// Puts back the actions that the handler replaced.
+    /// Puts back the actions that ours replaced. A handler that has another
+    /// one installed over it stays, and then only passes the signal on.
     fn uninstall(&mut self) {
         for (index, signal) in SIGNALS.into_iter().enumerate() {
-            let Some(replaced) = &self.replaced[index] else { continue };
-            // A handler installed over ours (by `tokio::signal`, say) calls
-            // ours in turn. It must stay, and ours with it: without active
-            // slots, ours only passes the signal on.
-            if sigaction(signal, None).is_ok_and(|current| current.sa_sigaction == our_handler())
-                && sigaction(signal, Some(replaced)).is_ok()
-            {
-                self.replaced[index] = None;
+            let Some(layer) = sigaction(signal, None).ok().and_then(|current| layer_of(&current)) else { continue };
+            if let Some(replaced) = &self.replaced[layer][index] {
+                if sigaction(signal, Some(replaced)).is_ok() {
+                    self.replaced[layer][index] = None;
+                }
             }
         }
     }
