@@ -222,6 +222,12 @@ impl HttpContent {
         self.buffer(usize::MAX).await
     }
 
+    /// [`read_as_bytes_async`](Self::read_as_bytes_async) with a
+    /// cancellation token.
+    pub async fn read_as_bytes_with_token_async(&mut self, cancellation_token: &CancellationToken) -> Result<Bytes> {
+        cancellable(self.read_as_bytes_async(), cancellation_token).await
+    }
+
     /// `ReadAsStreamAsync()`: the body as an async stream. Streaming content
     /// is handed over (a second call fails with `InvalidOperationException`);
     /// buffered content can be streamed any number of times.

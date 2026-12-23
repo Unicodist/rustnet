@@ -176,3 +176,28 @@ fn system_net_http_namespace() -> rustnet::system::Result<()> {
     let _client = HttpClient::with_handler(handler);
     Ok(())
 }
+
+#[cfg(feature = "http")]
+#[test]
+fn system_net_cookies() -> rustnet::system::Result<()> {
+    use rustnet::system::Uri;
+    use rustnet::system::net::{Cookie, CookieCollection, CookieContainer};
+
+    let site = Uri::new("https://example.com/")?;
+    let container = CookieContainer::new();
+    container.add_with_uri(&site, Cookie::new("a", "1")?)?;
+    let cookies: CookieCollection = container.get_cookies(&site)?;
+    assert_eq!(cookies[0].to_string(), "a=1");
+    Ok(())
+}
+
+#[cfg(feature = "http-json")]
+#[test]
+fn system_net_http_json() -> rustnet::system::Result<()> {
+    use rustnet::system::net::http::HttpContent;
+    use rustnet::system::net::http::json::JsonContent;
+
+    let content: HttpContent = JsonContent::create(&[1, 2])?.into();
+    assert_eq!(content.headers.content_length(), Some(5));
+    Ok(())
+}

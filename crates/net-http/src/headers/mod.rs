@@ -327,7 +327,7 @@ impl HttpHeaders {
 
 /// Decodes a header value: UTF-8 when it is valid UTF-8, else Latin-1 (what
 /// .NET uses for response headers by default).
-fn decode(value: &HeaderValue) -> String {
+pub(crate) fn decode(value: &HeaderValue) -> String {
     match std::str::from_utf8(value.as_bytes()) {
         Ok(s) => s.to_owned(),
         Err(_) => value.as_bytes().iter().map(|&b| char::from(b)).collect(),

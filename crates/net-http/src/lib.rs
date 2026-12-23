@@ -23,6 +23,7 @@
 //! | `HttpMessageHandler`, `DelegatingHandler`, `HttpClientFactory.CreatePipeline` | [`HttpMessageHandler`], [`DelegatingHandler`], [`HttpClientFactory`] |
 //! | `SocketsHttpHandler`, `HttpClientHandler` | [`SocketsHttpHandler`], [`HttpClientHandler`] |
 //! | `IWebProxy`, `WebProxy`, `NetworkCredential`, `DecompressionMethods` | [`IWebProxy`], [`WebProxy`], [`NetworkCredential`], [`DecompressionMethods`] |
+//! | `CookieContainer`, `CookieCollection`, `Cookie` | [`CookieContainer`], [`CookieCollection`], [`Cookie`] |
 //! | `SslClientAuthenticationOptions`, `RemoteCertificateValidationCallback`, `SslPolicyErrors` | [`SslClientAuthenticationOptions`], [`RemoteCertificateValidationCallback`], [`SslPolicyErrors`] |
 //! | `HttpRequestMessage`, `HttpResponseMessage` | [`HttpRequestMessage`], [`HttpResponseMessage`] |
 //! | `HttpMethod`, `HttpStatusCode`, `HttpVersion`, `HttpVersionPolicy`, `HttpCompletionOption` | [`HttpMethod`], [`HttpStatusCode`], [`HttpVersion`], [`HttpVersionPolicy`], [`HttpCompletionOption`] |
@@ -62,6 +63,8 @@
 //!   `HttpRequestException`, as on a .NET platform without QUIC.
 //! - Proxy credentials are sent with Basic authentication only (no
 //!   NTLM/Negotiate); server authentication goes through headers.
+//! - [`CookieContainer`] returns copies of its cookies, so setting
+//!   `Expired` on one doesn't delete it; [`CookieContainer::remove`] does.
 //! - Requests run on the caller's Tokio runtime, or on rustnet's thread
 //!   pool when there is none.
 
@@ -71,6 +74,7 @@
 mod client;
 mod client_handler;
 mod content;
+mod cookies;
 mod error;
 mod handler;
 pub mod headers;
@@ -89,6 +93,7 @@ pub use content::{
     ByteArrayContent, FormUrlEncodedContent, HttpContent, HttpContentStream, MultipartContent,
     MultipartFormDataContent, ReadOnlyMemoryContent, StreamContent, StringContent,
 };
+pub use cookies::{Cookie, CookieCollection, CookieContainer};
 pub use error::{HttpRequestError, HttpRequestExceptionExt, http_io_exception, http_request_exception};
 pub use handler::{DelegatingHandler, HttpClientFactory, HttpFuture, HttpMessageHandler, HttpMessageInvoker};
 pub use method::HttpMethod;

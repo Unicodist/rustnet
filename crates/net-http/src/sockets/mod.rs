@@ -19,7 +19,7 @@ use hyper::body::Incoming;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use parking_lot::{Mutex, RwLock};
-use rustnet_system::{Exception, Result, TimeSpan, Version};
+use rustnet_system::{Exception, ExceptionKind, Result, TimeSpan, Version};
 use rustnet_threading::{CancellationToken, Task, Timeout};
 use rustnet_uri::{Uri, UriHostNameType};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -30,10 +30,11 @@ pub use ssl::{
     RemoteCertificate, RemoteCertificateValidationCallback, SslClientAuthenticationOptions, SslPolicyErrors,
 };
 
+use crate::CookieContainer;
 use crate::content::{BoxBody, HttpContent, RequestBody};
 use crate::error::{HttpRequestError, http_io_exception, http_request_exception};
 use crate::handler::{HttpFuture, HttpMessageHandler};
-use crate::headers::{HttpContentHeaders, HttpResponseHeaders, is_content_header, lookup_known};
+use crate::headers::{HttpContentHeaders, HttpResponseHeaders, decode, is_content_header, lookup_known};
 use crate::proxy::{self, IWebProxy};
 use crate::util::cancellable;
 use crate::{HttpMethod, HttpRequestMessage, HttpResponseMessage, HttpStatusCode, HttpVersion, HttpVersionPolicy};
@@ -52,6 +53,8 @@ struct Settings {
     max_response_headers_length: usize,
     use_proxy: bool,
     proxy: Option<Arc<dyn IWebProxy>>,
+    use_cookies: bool,
+    cookie_container: Arc<CookieContainer>,
     ssl_options: SslClientAuthenticationOptions,
 }
 
@@ -68,6 +71,8 @@ impl Default for Settings {
             max_response_headers_length: 64,
             use_proxy: true,
             proxy: None,
+            use_cookies: true,
+            cookie_container: Arc::default(),
             ssl_options: SslClientAuthenticationOptions::default(),
         }
     }
@@ -246,6 +251,29 @@ impl SocketsHttpHandler {
         self.settings.proxy = proxy;
     }
 
+    /// `UseCookies` (default `true`)
+    pub fn use_cookies(&self) -> bool {
+        self.settings.use_cookies
+    }
+
+    /// `UseCookies = value`: whether to store the cookies of responses in
+    /// [`cookie_container`](Self::cookie_container) and send them back.
+    /// When off, `Cookie` and `Set-Cookie` are ordinary headers.
+    pub fn set_use_cookies(&mut self, value: bool) {
+        self.settings.use_cookies = value;
+    }
+
+    /// `CookieContainer`: this handler's own unless one was set.
+    pub fn cookie_container(&self) -> &Arc<CookieContainer> {
+        &self.settings.cookie_container
+    }
+
+    /// `CookieContainer = value`: takes an `Arc` to share the container with
+    /// other handlers, or to read it while requests run.
+    pub fn set_cookie_container(&mut self, value: impl Into<Arc<CookieContainer>>) {
+        self.settings.cookie_container = value.into();
+    }
+
     /// `SslOptions`
     pub fn ssl_options(&mut self) -> &mut SslClientAuthenticationOptions {
         &mut self.settings.ssl_options
@@ -274,6 +302,7 @@ impl fmt::Debug for SocketsHttpHandler {
             .field("pooled_connection_lifetime", &s.pooled_connection_lifetime)
             .field("max_connections_per_server", &s.max_connections_per_server)
             .field("use_proxy", &s.use_proxy)
+            .field("use_cookies", &s.use_cookies)
             .field("ssl_options", &s.ssl_options)
             .finish()
     }
@@ -497,6 +526,11 @@ impl State {
             }
         }
 
+        let cookies = self.settings.use_cookies.then_some(&*self.settings.cookie_container);
+        if let Some(cookies) = cookies {
+            add_cookies(&mut headers, cookies, &uri)?;
+        }
+
         let mut builder =
             http::Request::builder().method(request.method.as_http().clone()).uri(target).version(version);
         *builder.headers_mut().expect("valid request parts") = headers;
@@ -507,6 +541,12 @@ impl State {
         let permit = self.acquire(&authority).await;
         let client = self.client(protocol);
         let response = client.request(hyper_request).await.map_err(|e| map_send_error(&e, &authority))?;
+        if let Some(cookies) = cookies {
+            for value in response.headers().get_all(header::SET_COOKIE) {
+                // An invalid cookie is ignored, as browsers and .NET do.
+                let _ = cookies.set_cookies(&uri, &decode(value));
+            }
+        }
         Ok(self.convert(response, permit))
     }
 
@@ -554,6 +594,24 @@ impl State {
         message.content = HttpContent::streaming(body, HttpContentHeaders::from_map(content_headers));
         message
     }
+}
+
+/// Adds the container's cookies for `uri` after those the request set itself.
+fn add_cookies(headers: &mut HeaderMap, cookies: &CookieContainer, uri: &Uri) -> Result<()> {
+    let own = headers.get(header::COOKIE).map(decode).unwrap_or_default();
+    let own_length = own.len();
+    let mut value = own;
+    cookies.append_cookie_header(uri, &mut value)?;
+    if value.len() > own_length {
+        let value = HeaderValue::try_from(value).map_err(|_| {
+            Exception::of_kind(
+                ExceptionKind::CookieException,
+                "A cookie has characters that can't be sent in a header.",
+            )
+        })?;
+        headers.insert(header::COOKIE, value);
+    }
+    Ok(())
 }
 
 /// Removes the last coding of `Content-Encoding` (the one decoded).
