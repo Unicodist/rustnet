@@ -42,6 +42,7 @@ describe("container debugging", { skip: image === undefined ? "set RUSTNET_E2E_I
   let host: HostInfo;
   let debugTag: string;
   let program: string;
+  let formatterDir: string | undefined;
   const containers: string[] = [];
 
   before(async () => {
@@ -86,6 +87,19 @@ describe("container debugging", { skip: image === undefined ? "set RUSTNET_E2E_I
       { stderr: (d) => process.stderr.write(d) },
     );
     assert.equal(exit.code, 0);
+
+    // Copy Rust's lldb formatters out of the image, as the extension does.
+    const sysroot = (
+      await captureOk({ command: engine, args: ["run", "--rm", debugTag, "rustc", "--print", "sysroot"] })
+    ).trim();
+    const created = (await captureOk({ command: engine, args: ["create", debugTag, "sh"] })).trim();
+    try {
+      formatterDir = path.join(dir, "etc");
+      await captureOk({ command: engine, args: ["cp", `${created}:${sysroot}/lib/rustlib/etc`, formatterDir] });
+    } finally {
+      await capture({ command: engine, args: ["rm", "-f", created] });
+    }
+    assert.ok(fs.existsSync(path.join(formatterDir, "lldb_lookup.py")));
   });
 
   it("builds the fixture in the container", { timeout: 600_000 }, async () => {
@@ -156,20 +170,24 @@ describe("container debugging", { skip: image === undefined ? "set RUSTNET_E2E_I
           hostPlatform: process.platform,
           sourceMap: mapper.sourceMap(),
           stopOnEntry: false,
-          rust: {},
+          rust: { formatterDir },
         });
         const commands = [
+          ...(config.initCommands as string[]),
           ...(config.targetCreateCommands as string[]),
           "breakpoint set --file main.rs --line 4",
           ...(config.processCreateCommands as string[]),
           "continue",
-          "frame variable total",
+          "frame variable total names",
           "breakpoint delete --force",
           "continue",
         ];
         const lldb = await capture({ command: "lldb", args: ["--batch", ...commands.flatMap((c) => ["-o", c])] });
         assert.match(lldb.stdout, /stop reason = breakpoint/, lldb.stdout + lldb.stderr);
         assert.match(lldb.stdout, /total = 10/, lldb.stdout);
+        assert.doesNotMatch(lldb.stdout + lldb.stderr, /error:/, lldb.stdout + lldb.stderr);
+        // The toolchain's pretty-printers are loaded: a Vec shows its length.
+        assert.match(lldb.stdout, /names = size=2/, lldb.stdout);
         assert.match(lldb.stdout, /exited with status = 0/, lldb.stdout);
         // lldb-server forwards the program's output to the debugger (CodeLLDB's Debug Console)
         // unless it runs in a terminal (the container's, in VS Code).

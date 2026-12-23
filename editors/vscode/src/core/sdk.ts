@@ -200,12 +200,19 @@ function safeRealpath(file: string): string {
   }
 }
 
-/** The lldb commands that load the Rust pretty-printers shipped in a sysroot's `lib/rustlib/etc`. */
-export function formatterCommands(etcDir: string): string[] {
-  return [
-    `command script import ${lldbQuote(joinForLldb(etcDir, "lldb_lookup.py"))}`,
-    `command source -s true ${lldbQuote(joinForLldb(etcDir, "lldb_commands"))}`,
-  ];
+/**
+ * The lldb commands that load the Rust pretty-printers shipped in a sysroot's
+ * `lib/rustlib/etc`. Older toolchains register them through a separate
+ * `lldb_commands` file; newer ones (Rust 1.98+) do it when `lldb_lookup.py`
+ * is imported and no longer ship that file, and sourcing a missing file
+ * would make CodeLLDB refuse to start.
+ */
+export function formatterCommands(etcDir: string, exists: (file: string) => boolean = fs.existsSync): string[] {
+  const commands = [`command script import ${lldbQuote(joinForLldb(etcDir, "lldb_lookup.py"))}`];
+  if (exists(path.join(etcDir, "lldb_commands"))) {
+    commands.push(`command source -s true ${lldbQuote(joinForLldb(etcDir, "lldb_commands"))}`);
+  }
+  return commands;
 }
 
 /** Joins with `/`, which lldb accepts on every platform. */

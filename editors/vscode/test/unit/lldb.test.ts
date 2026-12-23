@@ -24,10 +24,7 @@ describe("localLaunch", () => {
       env: { A: "1" },
       stopOnEntry: false,
       sourceLanguages: ["rust"],
-      initCommands: [
-        'command script import "/sys/lib/rustlib/etc/lldb_lookup.py"',
-        'command source -s true "/sys/lib/rustlib/etc/lldb_commands"',
-      ],
+      initCommands: ['command script import "/sys/lib/rustlib/etc/lldb_lookup.py"'],
       sourceMap: { "/rustc/abc": "/sys/lib/rustlib/src/rust" },
     });
   });
@@ -70,7 +67,7 @@ describe("containerAttach", () => {
       'target create "C:/w/target/rustnet-container/debug/app"',
     ]);
     assert.deepEqual(config.sourceMap, { "/workspaces/w": "C:\\w" });
-    assert.equal((config.initCommands as string[]).length, 2);
+    assert.equal((config.initCommands as string[]).length, 1);
   });
 });
 
@@ -98,7 +95,7 @@ describe("mergeUserAttributes", () => {
     assert.equal(merged.type, "lldb");
     assert.equal(merged.request, "launch");
     assert.deepEqual((merged.initCommands as string[]).slice(-1), ["settings set x y"]);
-    assert.equal((merged.initCommands as string[]).length, 3);
+    assert.equal((merged.initCommands as string[]).length, 2);
     assert.deepEqual(merged.env, { A: "1", B: "2" });
     assert.deepEqual(merged.sourceMap, { "/a": "/b" });
     assert.equal(merged.terminal, "external");

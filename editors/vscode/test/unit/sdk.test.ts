@@ -183,10 +183,20 @@ describe("lldb commands", () => {
     assert.equal(lldbQuote('C:/a "b"/c$'), '"C:/a \\"b\\"/c\\$"');
   });
 
+  it("skip lldb_commands where the toolchain no longer ships it", () => {
+    assert.deepEqual(
+      formatterCommands("/sys/lib/rustlib/etc", () => false),
+      ['command script import "/sys/lib/rustlib/etc/lldb_lookup.py"'],
+    );
+  });
+
   it("load the Rust formatters with forward slashes", () => {
-    assert.deepEqual(formatterCommands("C:\\rust\\lib\\rustlib\\etc\\"), [
-      'command script import "C:/rust/lib/rustlib/etc/lldb_lookup.py"',
-      'command source -s true "C:/rust/lib/rustlib/etc/lldb_commands"',
-    ]);
+    assert.deepEqual(
+      formatterCommands("C:\\rust\\lib\\rustlib\\etc\\", () => true),
+      [
+        'command script import "C:/rust/lib/rustlib/etc/lldb_lookup.py"',
+        'command source -s true "C:/rust/lib/rustlib/etc/lldb_commands"',
+      ],
+    );
   });
 });

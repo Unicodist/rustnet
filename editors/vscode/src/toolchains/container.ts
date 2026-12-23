@@ -363,7 +363,7 @@ export class ContainerToolchain implements Toolchain {
           args: ["run", "--rm", "--label", LABEL, tag, "rustc", "--print", "sysroot"],
         })
       ).trim();
-      const id = (await captureOk({ command: this.engine(), args: ["create", "--label", LABEL, tag] })).trim();
+      const id = (await captureOk({ command: this.engine(), args: ["create", "--label", LABEL, tag, "sh"] })).trim();
       const staging = await fs.promises.mkdtemp(path.join(os.tmpdir(), "rustnet-formatters-"));
       try {
         await captureOk({
