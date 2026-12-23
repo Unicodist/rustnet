@@ -1,0 +1,11 @@
+[package]
+name = "rustnet-runtime-numerics"
+description = "System.Runtime.Numerics for rustnet: BigInteger, a signed integer of any size with .NET's parsing, formatting and operators."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true

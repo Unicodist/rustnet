@@ -5,7 +5,7 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
-//! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `dependency-injection`, `options`, `configuration` with its JSON,
+//! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `numerics`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `logging-console`, `logging-debug` and `logging-log` add log providers, and `hosting` adds
@@ -36,6 +36,14 @@ pub mod system {
         pub use rustnet_system::globalization::{
             DateTimeStyles, IFormatProvider, NumberFormatInfo, NumberStyles, TimeSpanStyles,
         };
+    }
+
+    /// `System.Numerics`
+    pub mod numerics {
+        pub use rustnet_system::INumberBase;
+
+        #[cfg(feature = "numerics")]
+        pub use rustnet_runtime_numerics::{BigInteger, BigIntegerOperand};
     }
 
     /// `System.Text`

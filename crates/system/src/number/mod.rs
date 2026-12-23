@@ -114,7 +114,10 @@ pub trait IParsable: Sized {
 /// assert_eq!(i32::parse_styles("1.5", NumberStyles::NUMBER).unwrap_err().kind().name(), "OverflowException");
 /// # Ok::<(), rustnet_system::Exception>(())
 /// ```
-pub trait INumberBase: IParsable + IFormattable + Copy {
+///
+/// `BigInteger` implements it too, and isn't `Copy`; ask for
+/// `T: INumberBase + Copy` where that matters.
+pub trait INumberBase: IParsable + IFormattable + Clone {
     /// `Parse(s, style, provider)`. Fails with `ArgumentException` for an
     /// invalid style combination, `FormatException` for malformed input and
     /// `OverflowException` when the value does not fit.
@@ -303,6 +306,90 @@ macro_rules! float_impl {
 }
 
 float_impl! { f32; f64; }
+
+/// The number text engine, for `BigInteger` in rustnet-runtime-numerics,
+/// which has no fixed number of digits. Not part of the public API.
+#[doc(hidden)]
+pub mod __private {
+    use super::buffer::{NumberBuffer, NumberBufferKind};
+    use super::{formatting, parsing};
+    use crate::Result;
+    use crate::globalization::{NumberFormatInfo, NumberStyles};
+
+    /// Splits a standard format into its letter and precision (-1 when
+    /// absent). The letter is 0 for a custom format.
+    pub fn parse_format_specifier(format: &str) -> Result<(u8, i32)> {
+        formatting::parse_format_specifier(format)
+    }
+
+    /// Formats an integer given as ASCII digits without leading zeros (none
+    /// for zero) with a standard format other than `D`, `X` and `B`, or with
+    /// the custom `format` when `specifier` is 0.
+    pub fn format_digits(
+        destination: &mut String,
+        is_negative: bool,
+        mut digits: Vec<u8>,
+        (specifier, precision): (u8, i32),
+        format: &str,
+        info: &NumberFormatInfo,
+    ) -> Result<()> {
+        let digits_count = digits.len();
+        let scale = i32::try_from(digits_count).map_err(|_| {
+            crate::Exception::format("The value is too large to be represented by this format specifier.")
+        })?;
+        digits.push(0);
+        let mut number = NumberBuffer {
+            digits: &mut digits,
+            digits_count,
+            scale,
+            is_negative,
+            has_non_zero_tail: false,
+            kind: NumberBufferKind::Integer,
+        };
+        if specifier != 0 {
+            formatting::number_to_string(destination, &mut number, specifier, precision, info)
+        } else {
+            formatting::number_to_string_format(destination, &mut number, format, info);
+            Ok(())
+        }
+    }
+
+    /// Fails with `ArgumentException` for styles an integer can't have.
+    pub fn validate_integer_styles(styles: NumberStyles) -> Result<()> {
+        styles.validate_integer()
+    }
+
+    /// Whether `s` is an optional sign and ASCII digits that `styles` and
+    /// `info` read as just that. A sign may still have no digits after it.
+    pub fn is_plain_integer(s: &str, styles: NumberStyles, info: &NumberFormatInfo) -> bool {
+        parsing::std_fast_path_allowed(s, styles, info, false)
+    }
+
+    /// Whether .NET's number parser skips `b` as whitespace.
+    pub fn is_white(b: u8) -> bool {
+        parsing::is_white(b as char)
+    }
+
+    /// A parsed decimal number: `0.digits * 10^scale`.
+    pub struct Decimal {
+        pub is_negative: bool,
+        /// ASCII digits without leading zeros.
+        pub digits: Vec<u8>,
+        pub scale: i32,
+    }
+
+    /// Parses `s` with any styles but the hexadecimal and binary ones.
+    pub fn parse_decimal(s: &str, styles: NumberStyles, info: &NumberFormatInfo) -> Option<Decimal> {
+        let mut digits = vec![0; s.len() + 1];
+        let mut number = NumberBuffer::new(NumberBufferKind::Integer, &mut digits);
+        if !parsing::try_parse_number(s, styles, &mut number, info) {
+            return None;
+        }
+        let (is_negative, scale, digits_count) = (number.is_negative, number.scale, number.digits_count);
+        digits.truncate(digits_count);
+        Some(Decimal { is_negative, digits, scale })
+    }
+}
 
 #[cfg(test)]
 mod tests;

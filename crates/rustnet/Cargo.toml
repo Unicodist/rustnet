@@ -16,6 +16,7 @@ default = [
     "linq-async",
     "io",
     "uri",
+    "numerics",
     "dependency-injection",
     "options",
     "configuration",
@@ -38,6 +39,8 @@ linq = ["collections", "dep:rustnet-linq"]
 io = ["dep:rustnet-io"]
 ## `System.Uri` and `System.UriBuilder` (IRI, IDN, IPv6, file paths, relative resolution)
 uri = ["dep:rustnet-uri"]
+## `System.Numerics.BigInteger` (`System.Runtime.Numerics`): integers of any size
+numerics = ["dep:rustnet-runtime-numerics"]
 ## `System.Linq.AsyncEnumerable`: `IAsyncEnumerable` operators on any `Stream` and
 ## async iterators with `yield_return` (runtime-agnostic; implies `linq`)
 linq-async = ["linq", "dep:rustnet-linq-async"]
@@ -122,6 +125,7 @@ rustnet-collections-concurrent = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
 rustnet-io = { workspace = true, optional = true }
 rustnet-uri = { workspace = true, optional = true }
+rustnet-runtime-numerics = { workspace = true, optional = true }
 rustnet-net-http = { workspace = true, optional = true }
 rustnet-net-http-json = { workspace = true, optional = true }
 rustnet-linq-async = { workspace = true, optional = true }
@@ -157,6 +161,7 @@ log = { version = "0.4.21", features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 async-stream = "0.3"
 url = "2.5"
+num-bigint = "0.4"
 bytes = "1.7"
 http-body-util = "0.1.2"
 hyper = { version = "1.6", features = ["client", "server", "http1"] }
@@ -191,6 +196,11 @@ required-features = ["io"]
 name = "system_uri"
 harness = false
 required-features = ["uri"]
+
+[[bench]]
+name = "system_numerics"
+harness = false
+required-features = ["numerics"]
 
 [[example]]
 name = "hello_world"
