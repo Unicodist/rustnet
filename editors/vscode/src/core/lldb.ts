@@ -80,8 +80,12 @@ export function containerAttach(options: {
     // The program is a Linux executable even when VS Code runs on macOS or Windows.
     targetCreateCommands:
       options.hostPlatform === "linux" ? [targetCreate] : ["platform select remote-linux", targetCreate],
-    processCreateCommands: [`gdb-remote 127.0.0.1:${options.port}`],
-    stopOnEntry: options.stopOnEntry,
+    // CodeLLDB leaves a process made by processCreateCommands as it finds it (stopped where
+    // lldb-server launched it, at the dynamic loader's entry) and ignores stopOnEntry.
+    processCreateCommands: [
+      `gdb-remote 127.0.0.1:${options.port}`,
+      ...(options.stopOnEntry ? [] : ["process continue"]),
+    ],
     ...rustAttributes(options.rust, { ...options.sourceMap }),
   };
 }

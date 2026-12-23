@@ -176,8 +176,8 @@ describe("container debugging", { skip: image === undefined ? "set RUSTNET_E2E_I
           ...(config.initCommands as string[]),
           ...(config.targetCreateCommands as string[]),
           "breakpoint set --file main.rs --line 4",
+          // Runs to the breakpoint: CodeLLDB resumes only through these commands.
           ...(config.processCreateCommands as string[]),
-          "continue",
           "frame variable total names",
           "breakpoint delete --force",
           "continue",

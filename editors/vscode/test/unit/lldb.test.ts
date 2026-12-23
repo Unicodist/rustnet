@@ -47,7 +47,6 @@ describe("containerAttach", () => {
       name: "n",
       targetCreateCommands: ['target create "/w/target/rustnet-container/debug/app"'],
       processCreateCommands: ["gdb-remote 127.0.0.1:49153"],
-      stopOnEntry: true,
       sourceLanguages: ["rust"],
     });
   });
@@ -67,6 +66,8 @@ describe("containerAttach", () => {
       'target create "C:/w/target/rustnet-container/debug/app"',
     ]);
     assert.deepEqual(config.sourceMap, { "/workspaces/w": "C:\\w" });
+    // CodeLLDB doesn't resume a process made by processCreateCommands.
+    assert.deepEqual(config.processCreateCommands, ["gdb-remote 127.0.0.1:1", "process continue"]);
     assert.equal((config.initCommands as string[]).length, 1);
   });
 });
