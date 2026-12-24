@@ -26,6 +26,13 @@ Ported in `crates/net-http`: `System.Net` cookies (`Cookie.cs`,
 Modeled on in `crates/extensions/http`: `Microsoft.Extensions.Http`, for the
 behavior, log messages and event ids of its default factory and handlers.
 
+## ASP.NET Core (https://github.com/dotnet/aspnetcore)
+
+Modeled on in `crates/aspnetcore`: `HttpContext`, the middleware pipeline,
+route template parsing and precedence, minimal-API parameter binding,
+`WebApplication` and Kestrel, for their behavior, defaults, log messages and
+event ids. The same license applies.
+
 ```
 The MIT License (MIT)
 

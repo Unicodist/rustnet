@@ -22,7 +22,7 @@ in the same folder. `npm uninstall -g @rustnet/cli` removes it all.
 
 | Command | What it does | dotnet equivalent |
 |---|---|---|
-| `rustnet new <template>` | Create a project: `console`, `classlib`, `worker` or `gitignore`. `rustnet new list` shows them. | `dotnet new` |
+| `rustnet new <template>` | Create a project: `console`, `classlib`, `worker`, `web`, `webapi` or `gitignore`. `rustnet new list` shows them. | `dotnet new` |
 | `rustnet build` | Build the project. | `dotnet build` |
 | `rustnet run [-- <args>]` | Build and run the project. | `dotnet run` |
 | `rustnet test [--filter <text>]` | Build and run the tests. | `dotnet test` |

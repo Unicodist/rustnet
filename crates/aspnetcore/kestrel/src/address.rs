@@ -1,6 +1,7 @@
 //! `BindingAddress`: the URLs a server listens on.
 
 use crate::options::ListenOptions;
+use rustnet_extensions_logging_abstractions::{ILogger, log_information};
 use rustnet_system::{Exception, ExceptionKind, Result};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
@@ -50,7 +51,7 @@ pub(crate) fn parse(url: &str) -> Result<ListenOptions> {
 }
 
 /// Opens the sockets for `endpoint`, and says at which URL they listen.
-pub(crate) fn bind(endpoint: ListenOptions) -> Result<(Vec<TcpListener>, String)> {
+pub(crate) fn bind(endpoint: ListenOptions, logger: &dyn ILogger) -> Result<(Vec<TcpListener>, String)> {
     let failed = |url: String, error: io::Error| {
         let reason = match error.kind() {
             io::ErrorKind::AddrInUse => "address already in use".to_owned(),
@@ -89,14 +90,23 @@ pub(crate) fn bind(endpoint: ListenOptions) -> Result<(Vec<TcpListener>, String)
             let v6 = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
             let mut listeners = Vec::with_capacity(2);
             let mut last_error = None;
-            for address in [v4, v6] {
+            for (address, interface) in [(v4, "IPv4 loopback"), (v6, "IPv6 loopback")] {
                 match listen(address) {
                     Ok(listener) => listeners.push(listener),
                     // Another process has the port: requests could go to it.
                     Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
                         return Err(failed(format!("http://{address}"), error));
                     }
-                    Err(error) => last_error = Some(error),
+                    Err(error) => {
+                        log_information!(
+                            logger,
+                            "Unable to bind to {address} on the {interface} interface: '{error}'.",
+                            format!("http://localhost:{port}"),
+                            interface,
+                            error.to_string()
+                        );
+                        last_error = Some(error);
+                    }
                 }
             }
             match last_error {

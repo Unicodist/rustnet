@@ -106,7 +106,7 @@ impl KestrelServer {
         let mut listeners = Vec::new();
         let mut addresses = Vec::new();
         for endpoint in endpoints {
-            let (bound, url) = address::bind(endpoint)?;
+            let (bound, url) = address::bind(endpoint, &*self.logger)?;
             listeners.extend(bound);
             addresses.push(url);
         }

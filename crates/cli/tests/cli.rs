@@ -181,4 +181,12 @@ fn projects_build_run_test_and_publish() {
     assert!(manifest.contains("features = [\"hosting\"]"), "{manifest}");
     assert!(dir.path().join("Worker/appsettings.json").is_file());
     cli(&["build", "Worker", "-v", "q"]);
+
+    // The web templates turn on `aspnetcore`, like the Web SDK.
+    for template in ["web", "webapi"] {
+        cli(&["new", template, "-n", template, "--rustnet-path", root, "--no-restore"]);
+        let manifest = std::fs::read_to_string(dir.path().join(template).join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("features = [\"aspnetcore\"]"), "{manifest}");
+        cli(&["build", template, "-v", "q"]);
+    }
 }
