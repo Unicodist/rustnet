@@ -113,7 +113,7 @@ impl SqlExpression {
     }
 
     /// `self ESCAPE character`, for a `LIKE`.
-    pub(crate) fn escape(mut self, character: Self) -> Self {
+    pub fn escape(mut self, character: Self) -> Self {
         self.parts.push(Part::Text(" ESCAPE ".into()));
         self.parts.extend(character.parts);
         self

@@ -1,13 +1,13 @@
 //! `RelationalModel`: the tables of a model, and the SQL that doesn't change.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use rustnet_entity_framework_core::DbType;
 use rustnet_entity_framework_core::metadata::{EntityType, Model, Property};
 use rustnet_system::{Exception, Result};
 
-use crate::storage::{IRelationalProvider, ISqlGenerationHelper};
+use crate::storage::IRelationalProvider;
 
 /// `IRelationalModel`: the tables that the entity types map to.
 #[derive(Debug)]
@@ -29,13 +29,14 @@ pub struct Table {
 }
 
 impl RelationalModel {
-    pub(crate) fn new(model: &Model, sql: &dyn ISqlGenerationHelper) -> Result<Self> {
+    pub(crate) fn new(model: &Model, provider: &dyn IRelationalProvider) -> Result<Self> {
+        let sql = provider.sql_generation_helper();
         let normalize =
             |name: &str| if sql.are_identifiers_case_sensitive() { name.to_owned() } else { name.to_ascii_lowercase() };
         let mut by_name: HashMap<String, &EntityType> = HashMap::new();
         let mut tables = Vec::with_capacity(model.entity_types().len());
         for entity_type in model.entity_types() {
-            let table = Table::new(entity_type, sql);
+            let table = Table::new(entity_type, provider);
             // Several types can read from one view, or with `to_view` from the
             // table of another type.
             let is_table = !entity_type.is_view();
@@ -53,7 +54,7 @@ impl RelationalModel {
             }
             let mut columns: HashMap<String, &Property> = HashMap::new();
             for property in entity_type.properties() {
-                if let Some(other) = columns.insert(normalize(property.column_name()), property) {
+                if let Some(other) = columns.insert(normalize(provider.column_name(property)), property) {
                     // RelationalStrings.DuplicateColumnNameSameHierarchy
                     let name = entity_type.name();
                     return Err(Exception::invalid_operation(format!(
@@ -62,7 +63,7 @@ impl RelationalModel {
                          different columns.",
                         other.name(),
                         property.name(),
-                        property.column_name(),
+                        provider.column_name(property),
                         entity_type.table_name()
                     )));
                 }
@@ -82,17 +83,22 @@ impl RelationalModel {
         &self.tables[entity_type.index()]
     }
 
-    /// The `CREATE TABLE` statements for the whole model, without its views.
+    /// The `CREATE` statements for the schemas and tables of the whole model,
+    /// without its views.
     pub(crate) fn create_statements(&self, provider: &dyn IRelationalProvider) -> Vec<String> {
-        self.tables.iter().filter(|t| !t.entity_type.is_view()).map(|t| t.create_statement(provider)).collect()
+        let tables = || self.tables.iter().filter(|t| !t.entity_type.is_view());
+        let schemas: BTreeSet<_> = tables().filter_map(|t| t.entity_type.schema()).collect();
+        let schemas = schemas.into_iter().filter_map(|name| provider.create_schema_statement(name));
+        schemas.chain(tables().map(|t| t.create_statement(provider))).collect()
     }
 }
 
 impl Table {
-    fn new(entity_type: &Arc<EntityType>, sql: &dyn ISqlGenerationHelper) -> Self {
+    fn new(entity_type: &Arc<EntityType>, provider: &dyn IRelationalProvider) -> Self {
+        let sql = provider.sql_generation_helper();
         let delimited_name = sql.delimit_table(entity_type.table_name(), entity_type.schema());
         let columns: Vec<_> =
-            entity_type.properties().iter().map(|p| sql.delimit_identifier(p.column_name())).collect();
+            entity_type.properties().iter().map(|p| sql.delimit_identifier(provider.column_name(p))).collect();
         let mut select_by_key = format!("SELECT {}\nFROM {delimited_name}\nWHERE ", columns.join(", "));
         for (i, property) in entity_type.key_properties().enumerate() {
             if i > 0 {
@@ -138,6 +144,7 @@ impl Table {
         let mut lines: Vec<String> = key
             .clone()
             .chain(others)
+            .filter(|p| !provider.is_system_column(p))
             .map(|property| {
                 let store_type = property.column_type().map_or_else(|| provider.store_type(property), str::to_owned);
                 let nullability = if property.is_nullable() { "NULL" } else { "NOT NULL" };

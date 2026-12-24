@@ -11,7 +11,7 @@ use rustnet_system::{Exception, Result};
 
 use crate::metadata::Table;
 use crate::sql::{Part, Precedence, SqlExpression, render};
-use crate::storage::{DbCommand, IRelationalProvider};
+use crate::storage::{DbCommand, IRelationalProvider, MethodArgument};
 
 /// `SelectExpression`: a `SELECT` statement without its columns. Its rows
 /// have the columns of the table.
@@ -201,6 +201,11 @@ impl<'a> QueryTranslator<'a> {
             parts.extend(self.value(&ordering.key, alias)?.parts);
             if ordering.is_descending {
                 parts.push(text(" DESC"));
+            }
+            if ordering.key.is_nullable(self.entity_type) {
+                if let Some(nulls) = self.provider.null_ordering(ordering.is_descending) {
+                    parts.push(Part::Text(format!(" {nulls}").into()));
+                }
             }
         }
         if select.is_limited() {
@@ -392,7 +397,12 @@ impl<'a> QueryTranslator<'a> {
                 (false, _) => Ok(always(!is_in)),
             };
         }
-        let sql = self.value(operand, alias)?.in_list(if is_in { "IN" } else { "NOT IN" }, values);
+        let sql = self.value(operand, alias)?;
+        let db_type = operand.db_type(self.entity_type);
+        let sql = match self.provider.translate_in(&sql, db_type, &values, is_in) {
+            Some(sql) => sql,
+            None => sql.in_list(if is_in { "IN" } else { "NOT IN" }, values),
+        };
         if includes_null { Ok(sql.or(self.is_null(operand, true, alias)?)) } else { Ok(sql) }
     }
 
@@ -400,7 +410,10 @@ impl<'a> QueryTranslator<'a> {
     fn value(&self, node: &ExpressionNode, alias: &str) -> Result<SqlExpression> {
         Ok(match node {
             ExpressionNode::Property(index) => SqlExpression::raw(self.column(*index, alias)),
-            ExpressionNode::Constant(DbValue::Null, _) => SqlExpression::raw("NULL"),
+            // The type tells apart operators such as `-`.
+            ExpressionNode::Constant(DbValue::Null, db_type) => {
+                SqlExpression::raw("NULL").cast(self.provider.type_name(*db_type))
+            }
             ExpressionNode::Constant(value, _) => SqlExpression::parameter(value.clone()),
             ExpressionNode::Unary(UnaryOperator::Negate, operand) => {
                 self.check_calculation(operand.db_type(self.entity_type))?;
@@ -428,9 +441,14 @@ impl<'a> QueryTranslator<'a> {
                 }
             }
             ExpressionNode::Cast(operand, db_type) => {
-                self.check_calculation(operand.db_type(self.entity_type))?;
+                let from = operand.db_type(self.entity_type);
+                self.check_calculation(from)?;
                 self.check_calculation(*db_type)?;
-                self.value(operand, alias)?.cast(self.provider.type_name(*db_type))
+                let operand = self.value(operand, alias)?;
+                match self.provider.translate_cast(&operand, from, *db_type) {
+                    Some(sql) => sql,
+                    None => operand.cast(self.provider.type_name(*db_type)),
+                }
             }
             ExpressionNode::Call(method, arguments) if method.db_type() != DbType::Boolean => {
                 self.call(*method, arguments, alias)?
@@ -486,15 +504,29 @@ impl<'a> QueryTranslator<'a> {
         if self.provider.is_ordered(db_type) { Ok(()) } else { Err(self.not_ordered("calculate with", db_type)) }
     }
 
+    /// The column type that the model gives to a value that comes from a column.
+    fn column_type(&self, node: &ExpressionNode) -> Option<&'a str> {
+        match node {
+            ExpressionNode::Property(index) => self.entity_type.properties()[*index].column_type(),
+            ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => {
+                self.column_type(left).or_else(|| self.column_type(right))
+            }
+            _ => None,
+        }
+    }
+
     fn call(&self, method: Method, arguments: &[NodeRef], alias: &str) -> Result<SqlExpression> {
         let arguments: Vec<_> = arguments
             .iter()
-            .map(|a| Ok((a.db_type(self.entity_type), self.value(a, alias)?)))
+            .map(|a| {
+                let (db_type, column_type) = (a.db_type(self.entity_type), self.column_type(a));
+                Ok(MethodArgument { db_type, column_type, sql: self.value(a, alias)? })
+            })
             .collect::<Result<_>>()?;
         if let Some(sql) = self.provider.translate_method(method, &arguments) {
             return Ok(sql);
         }
-        let mut values = arguments.into_iter().map(|(_, sql)| sql);
+        let mut values = arguments.into_iter().map(|a| a.sql);
         let mut next = || values.next().ok_or_else(not_supported);
         Ok(match method {
             Method::Length => SqlExpression::function("LENGTH", [next()?]),

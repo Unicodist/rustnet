@@ -61,7 +61,7 @@ impl IDatabaseProvider for RelationalDatabaseProvider {
     fn create_database(&self, model: &Arc<Model>, options: &CoreOptions) -> Result<Arc<dyn IDatabase>> {
         let provider = &self.provider;
         let model = model.get_or_add_runtime_annotation(|| {
-            let model = RelationalModel::new(model, provider.sql_generation_helper())?;
+            let model = RelationalModel::new(model, &**provider)?;
             provider.validate(&model, options)?;
             Ok(model)
         })?;
@@ -198,6 +198,9 @@ impl RelationalDatabase {
             None => {
                 self.provider().initialize(&*connection.db, connection.command_timeout, token).await?;
                 let scope = TransactionScope::begin(connection.clone(), token).await?;
+                if let Some(command) = self.provider().lock_command() {
+                    connection.execute_command(command, BatchKind::Update, Some(scope.id), token).await?;
+                }
                 if self.has_tables(Some(scope.id), token).await? {
                     return Ok(false);
                 }
@@ -218,11 +221,11 @@ impl RelationalDatabase {
 
     async fn ensure_created(&self, token: &CancellationToken) -> Result<bool> {
         let exists = self.exists(token).await?;
-        // Keeps a database in memory alive between the steps.
-        let _lease = self.connection.open(token).await?;
         if !exists {
             self.provider().create(&*self.connection.db, token).await?;
         }
+        // Keeps a database in memory alive between the steps.
+        let _lease = self.connection.open(token).await?;
         let created = self.create_tables(token).await?;
         Ok(created || !exists)
     }

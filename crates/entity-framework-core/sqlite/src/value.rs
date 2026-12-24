@@ -4,12 +4,17 @@
 use rusqlite::ToSql;
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rustnet_entity_framework_core::{DbType, DbValue};
-use rustnet_system::globalization::DateTimeStyles;
-use rustnet_system::{DateOnly, DateTime, DateTimeKind, DateTimeOffset, Exception, Guid, Result, TimeOnly, TimeSpan};
+use rustnet_system::globalization::{DateTimeStyles, NumberStyles};
+use rustnet_system::{
+    DateOnly, DateTime, DateTimeKind, DateTimeOffset, Decimal, Exception, Guid, IFormattable, INumberBase, Result,
+    TimeOnly, TimeSpan,
+};
 
 const DATE_TIME: &str = r"yyyy\-MM\-dd HH\:mm\:ss.FFFFFFF";
 const DATE_TIME_OFFSET: &str = r"yyyy\-MM\-dd HH\:mm\:ss.FFFFFFFzzz";
 const DATE: &str = r"yyyy\-MM\-dd";
+/// Without the zeros at the end, so that equal numbers are equal texts.
+const DECIMAL: &str = "0.0###########################";
 const TICKS_PER_SECOND: i64 = 10_000_000;
 
 /// A parameter, converted.
@@ -37,6 +42,7 @@ pub(crate) fn to_parameter(value: &DbValue) -> Result<Parameter<'_>> {
         DbValue::UInt64(v) => integer(*v as i64),
         DbValue::Single(v) => real(f64::from(*v))?,
         DbValue::Double(v) => real(*v)?,
+        DbValue::Decimal(v) => text(v.to_string_format(DECIMAL)?),
         DbValue::String(v) => ToSqlOutput::Borrowed(ValueRef::Text(v.as_bytes())),
         DbValue::Binary(v) => ToSqlOutput::Borrowed(ValueRef::Blob(v)),
         DbValue::Guid(v) => text(v.to_string().to_uppercase()),
@@ -105,6 +111,7 @@ fn read_integer(value: i64, db_type: DbType) -> Option<DbValue> {
         DbType::Boolean => DbValue::Boolean(value != 0),
         DbType::UInt64 => DbValue::UInt64(value as u64),
         DbType::Single | DbType::Double => return read_real(value as f64, db_type),
+        DbType::Decimal => DbValue::Decimal(value.into()),
         // The column has the affinity NUMERIC, so a text of digits has
         // become a number.
         DbType::String => DbValue::String(value.to_string()),
@@ -117,6 +124,7 @@ fn read_real(value: f64, db_type: DbType) -> Option<DbValue> {
     Some(match db_type {
         DbType::Double => DbValue::Double(value),
         DbType::Single => DbValue::Single(value as f32),
+        DbType::Decimal => DbValue::Decimal(Decimal::try_from(value).ok()?),
         DbType::String => DbValue::String(format!("{value:?}")),
         DbType::DateTime => DbValue::DateTime(from_julian_day(value)?),
         DbType::DateTimeOffset => {
@@ -135,6 +143,8 @@ fn read_text(text: &str, db_type: DbType) -> Option<DbValue> {
         DbType::String => DbValue::String(text.to_owned()),
         DbType::Binary => DbValue::Binary(text.as_bytes().to_vec()),
         DbType::Guid => DbValue::Guid(Guid::try_parse(text)?),
+        // Also `1e-7`, which SQLite makes of small numbers.
+        DbType::Decimal => DbValue::Decimal(Decimal::try_parse_styles(text, NumberStyles::FLOAT).ok()??),
         // A time with an offset is converted to UTC, and one without an
         // offset is UTC when the property has one. .NET 10 does the same.
         DbType::DateTime => {
@@ -192,6 +202,9 @@ mod tests {
         assert_eq!(text(DbValue::Time(TimeOnly::new_hms(4, 5, 6).unwrap())), "04:05:06");
         assert_eq!(text(DbValue::Time(TimeOnly::new_hms_ms(4, 5, 6, 7).unwrap())), "04:05:06.0070000");
         assert_eq!(text(DbValue::TimeSpan(TimeSpan::from_dhms(1, 2, 3, 4))), "1.02:03:04");
+        for (value, expected) in [("1.50", "1.5"), ("-3", "-3.0"), ("0.00", "0.0"), ("1234567.89", "1234567.89")] {
+            assert_eq!(text(DbValue::Decimal(value.parse().unwrap())), expected);
+        }
         let guid = Guid::parse("0f8fad5b-d9cb-469f-a165-70867728950e").unwrap();
         assert_eq!(text(DbValue::Guid(guid)), "0F8FAD5B-D9CB-469F-A165-70867728950E");
     }
@@ -212,6 +225,8 @@ mod tests {
             DbValue::UInt64(u64::MAX),
             DbValue::Single(0.1),
             DbValue::Double(f64::INFINITY),
+            DbValue::Decimal(Decimal::MIN_VALUE),
+            DbValue::Decimal("0.0000000000000000000000000001".parse().unwrap()),
             DbValue::String("a\0é".into()),
             DbValue::Binary(vec![0, 255]),
             DbValue::Guid(Guid::new_guid()),
@@ -242,6 +257,9 @@ mod tests {
         assert_eq!(read(ValueRef::Real(3.0), DbType::Int32), DbValue::Int32(3));
         assert_eq!(read(ValueRef::Integer(12), DbType::String), DbValue::String("12".into()));
         assert_eq!(read(ValueRef::Text(b"12"), DbType::Int64), DbValue::Int64(12));
+        assert_eq!(read(ValueRef::Integer(3), DbType::Decimal), DbValue::Decimal(3.into()));
+        assert_eq!(read(ValueRef::Real(0.1), DbType::Decimal), DbValue::Decimal("0.1".parse().unwrap()));
+        assert_eq!(read(ValueRef::Text(b"1e-7"), DbType::Decimal), DbValue::Decimal("0.0000001".parse().unwrap()));
         let guid = Guid::new_guid();
         assert_eq!(read(ValueRef::Blob(&guid.to_byte_array()), DbType::Guid), DbValue::Guid(guid));
         let read_time = |text: &str| match read(ValueRef::Text(text.as_bytes()), DbType::DateTime) {

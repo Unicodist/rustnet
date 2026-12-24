@@ -208,6 +208,8 @@ pub struct Property {
     pub(crate) value_generated: ValueGenerated,
     pub(crate) is_concurrency_token: bool,
     pub(crate) max_length: Option<usize>,
+    pub(crate) precision: Option<u32>,
+    pub(crate) scale: Option<u32>,
     pub(crate) column_name: String,
     pub(crate) column_type: Option<String>,
 }
@@ -252,6 +254,18 @@ impl Property {
     /// `GetMaxLength()`
     pub fn max_length(&self) -> Option<usize> {
         self.max_length
+    }
+
+    /// `GetPrecision()`: how many digits a `Decimal` has in the database, or
+    /// how many digits the seconds of a time have after the point.
+    pub fn precision(&self) -> Option<u32> {
+        self.precision
+    }
+
+    /// `GetScale()`: how many of the digits of a `Decimal` come after the
+    /// point.
+    pub fn scale(&self) -> Option<u32> {
+        self.scale
     }
 
     /// `GetColumnName()`

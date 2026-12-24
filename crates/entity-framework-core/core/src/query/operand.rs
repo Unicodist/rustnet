@@ -1,5 +1,7 @@
 //! What can stand on the right of an operator.
 
+use rustnet_system::Decimal;
+
 use super::expression::Expression;
 use super::node::ExpressionNode;
 use super::values::NonNullable;
@@ -7,7 +9,7 @@ use crate::value::PropertyValue;
 
 /// Something that a query about `E` can use as a `T`: a value, or an
 /// expression such as another property. An `i32` can also be used as an
-/// `Option<i32>`, and a `&str` as a `String`.
+/// `Option<i32>` or a `Decimal`, and a `&str` as a `String`.
 #[diagnostic::on_unimplemented(message = "`{Self}` can't be used as a `{T}` in this query")]
 pub trait Operand<E, T> {
     /// The tree.
@@ -55,6 +57,8 @@ operand! {
     [] &str => Option<String>: |value| constant(&value.to_owned());
     [] &[u8] => Vec<u8>: |value| constant(&value.to_owned());
     [] &[u8] => Option<Vec<u8>>: |value| constant(&value.to_owned());
+    [] i32 => Decimal: |value| constant(&Decimal::from(value));
+    [] i32 => Option<Decimal>: |value| constant(&Decimal::from(value));
     [T, N: Into<ExpressionNode>] Expression<E, T, N> => T: |value| value.node.into();
     [T, N: Into<ExpressionNode>] Expression<E, T, N> => Option<T>: |value| value.node.into();
 }

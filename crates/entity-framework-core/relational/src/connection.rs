@@ -423,9 +423,12 @@ impl<'a> SavepointScope<'a> {
 
     pub(crate) async fn release(mut self, token: &CancellationToken) -> Result<()> {
         let text = self.connection.provider.sql_generation_helper().release_savepoint_statement(SAVEPOINT_NAME);
-        self.connection.execute_transaction_statement(&text, BatchKind::Update, self.id, token).await?;
+        // If this future is dropped, the savepoint may be gone already. In some
+        // databases, rolling back to it would then end the transaction.
         self.is_active = false;
-        Ok(())
+        let released = self.connection.execute_transaction_statement(&text, BatchKind::Update, self.id, token).await;
+        self.is_active = released.is_err();
+        released
     }
 }
 

@@ -1,0 +1,181 @@
+//! `NpgsqlStringMethodTranslator`, `NpgsqlDateTimeMemberTranslator` and others.
+
+use rustnet_entity_framework_core::query::{BinaryOperator, Method};
+use rustnet_entity_framework_core::{DbType, DbValue};
+use rustnet_entity_framework_core_relational::storage::MethodArgument;
+use rustnet_entity_framework_core_relational::{Precedence, SqlExpression};
+
+use crate::value::array_text;
+
+/// What `trim` removes: the white space of ASCII.
+const WHITE_SPACE: &str = "E' \\t\\n\\x0B\\f\\r'";
+
+fn raw(sql: &'static str) -> SqlExpression {
+    SqlExpression::raw(sql)
+}
+
+fn function<const N: usize>(name: &'static str, arguments: [SqlExpression; N]) -> SqlExpression {
+    SqlExpression::function(name, arguments)
+}
+
+fn compare(left: SqlExpression, operator: &'static str, right: SqlExpression) -> SqlExpression {
+    left.binary(operator, right, Precedence::Comparison)
+}
+
+pub(crate) fn translate_binary(
+    operator: BinaryOperator,
+    db_type: DbType,
+    type_name: &'static str,
+    left: &SqlExpression,
+    right: &SqlExpression,
+) -> Option<SqlExpression> {
+    let (left, right) = (left.clone(), right.clone());
+    match db_type {
+        // The server can't find out the types of two parameters.
+        DbType::String if left.as_parameter().is_some() => {
+            Some(left.cast(type_name).binary("||", right, Precedence::Concatenation))
+        }
+        // C# calculates with `int`, so `short` doesn't overflow. A parameter
+        // that is a `u32` has no type.
+        DbType::SByte | DbType::Byte | DbType::Int16 | DbType::UInt32 => {
+            let (operator, precedence) = match operator {
+                BinaryOperator::Add => ("+", Precedence::Additive),
+                BinaryOperator::Subtract => ("-", Precedence::Additive),
+                BinaryOperator::Multiply => ("*", Precedence::Multiplicative),
+                BinaryOperator::Divide => ("/", Precedence::Multiplicative),
+                BinaryOperator::Modulo => ("%", Precedence::Multiplicative),
+                _ => return None,
+            };
+            let type_name = if db_type == DbType::UInt32 { type_name } else { "integer" };
+            Some(left.cast(type_name).binary(operator, right.cast(type_name), precedence))
+        }
+        // They are `numeric`, whose `/` has a fraction.
+        DbType::UInt64 if operator == BinaryOperator::Divide => Some(function("DIV", [left, right])),
+        _ => None,
+    }
+}
+
+/// `CAST` rounds, but C# drops the fraction.
+pub(crate) fn translate_cast(
+    operand: &SqlExpression,
+    from: DbType,
+    to: DbType,
+    type_name: &'static str,
+) -> Option<SqlExpression> {
+    let has_fraction = matches!(from, DbType::Single | DbType::Double | DbType::Decimal);
+    (has_fraction && to.is_integer()).then(|| function("trunc", [operand.clone()]).cast(type_name))
+}
+
+/// `= ANY` with an array: one parameter, however long the list is, so the text
+/// of the statement stays the same.
+pub(crate) fn translate_in(operand: &SqlExpression, values: &[DbValue], is_in: bool) -> Option<SqlExpression> {
+    // The type of the array comes from the operand.
+    if operand.as_parameter().is_some() {
+        return None;
+    }
+    let array = SqlExpression::parameter(DbValue::String(array_text(values)?));
+    let (operator, quantifier) = if is_in { ("=", "ANY") } else { ("<>", "ALL") };
+    Some(compare(operand.clone(), operator, function(quantifier, [array])))
+}
+
+/// The text of a pattern that matches exactly this value.
+fn escape_pattern(value: &str) -> String {
+    let mut pattern = String::with_capacity(value.len() + 2);
+    for c in value.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
+}
+
+pub(crate) fn translate_method(method: Method, arguments: &[MethodArgument<'_>]) -> Option<SqlExpression> {
+    match arguments {
+        [MethodArgument { sql: text, .. }] if method == Method::Trim => {
+            Some(function("btrim", [text.clone(), raw(WHITE_SPACE)]))
+        }
+        [value] => translate_member(method, value),
+        [text, value] => {
+            let (text, value) = (text.sql.clone(), value.sql.clone());
+            if method == Method::Like {
+                // Without this, a backslash would escape.
+                return Some(compare(text, "LIKE", value).escape(raw("''")));
+            }
+            // An index can help to find texts that match a pattern.
+            if let Some(DbValue::String(constant)) = value.as_parameter() {
+                let pattern = escape_pattern(constant);
+                let pattern = match method {
+                    Method::Contains => format!("%{pattern}%"),
+                    Method::StartsWith => format!("{pattern}%"),
+                    Method::EndsWith => format!("%{pattern}"),
+                    _ => return None,
+                };
+                return Some(compare(text, "LIKE", SqlExpression::parameter(DbValue::String(pattern))));
+            }
+            let length = function("length", [value.clone()]);
+            match method {
+                Method::Contains => Some(compare(function("strpos", [text, value]), ">", raw("0"))),
+                Method::StartsWith => Some(compare(function("left", [text, length]), "=", value)),
+                Method::EndsWith => Some(compare(function("right", [text, length]), "=", value)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The parts of a date or time.
+fn translate_member(method: Method, argument: &MethodArgument<'_>) -> Option<SqlExpression> {
+    let part = match method {
+        Method::Year => "'year'",
+        Method::Month => "'month'",
+        Method::Day => "'day'",
+        Method::Hour => "'hour'",
+        Method::Minute => "'minute'",
+        Method::Second => "'second'",
+        _ => return None,
+    };
+    let has_zone = match argument.db_type {
+        DbType::DateTime | DbType::DateTimeOffset => !argument.column_type.is_some_and(is_without_time_zone),
+        _ => false,
+    };
+    let value = if has_zone {
+        // The server would use the time zone of the session.
+        argument.sql.clone().binary("AT TIME ZONE", raw("'UTC'"), Precedence::Multiplicative)
+    } else {
+        argument.sql.clone()
+    };
+    let part = function("date_part", [raw(part), value]);
+    // Seconds have a fraction.
+    let part = if method == Method::Second { function("floor", [part]) } else { part };
+    Some(part.cast("integer"))
+}
+
+/// Whether a column type is `timestamp without time zone`, which can also be
+/// written `timestamp(3)`.
+pub(crate) fn is_without_time_zone(column_type: &str) -> bool {
+    let name = column_type.trim().to_ascii_lowercase();
+    name.starts_with("timestamp") && !name.starts_with("timestamptz") && !name.contains("with time zone")
+        || name == "date"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_the_types_without_time_zone() {
+        for name in ["timestamp", "timestamp(3)", "TIMESTAMP without time zone", "timestamp (3) without time zone"] {
+            assert!(is_without_time_zone(name), "{name}");
+        }
+        for name in ["timestamptz", "timestamptz(3)", "timestamp with time zone", "timestamp(3) with time zone"] {
+            assert!(!is_without_time_zone(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn patterns_match_only_the_value() {
+        assert_eq!(escape_pattern(r"50%_\a"), r"50\%\_\\a");
+    }
+}
