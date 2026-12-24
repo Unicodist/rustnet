@@ -18,9 +18,12 @@ rustnet-aspnetcore-diagnostics.workspace = true
 rustnet-aspnetcore-mvc.workspace = true
 rustnet-aspnetcore-routing.workspace = true
 rustnet-aspnetcore-server-kestrel.workspace = true
+rustnet-aspnetcore-authentication.workspace = true
+rustnet-aspnetcore-authorization.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
+rustnet-aspnetcore-authentication-jwt-bearer.workspace = true
 rustnet-net-http.workspace = true
 rustnet-net-http-json.workspace = true
 serde = { workspace = true }
