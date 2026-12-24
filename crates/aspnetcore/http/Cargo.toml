@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 rustnet-system.workspace = true
 rustnet-threading.workspace = true
+rustnet-security-claims.workspace = true
 rustnet-extensions-dependency-injection-abstractions.workspace = true
 rustnet-extensions-logging-abstractions.workspace = true
 bytes = "1.7"

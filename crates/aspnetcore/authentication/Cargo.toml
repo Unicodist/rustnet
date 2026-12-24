@@ -1,0 +1,25 @@
+[package]
+name = "rustnet-aspnetcore-authentication"
+description = "Microsoft.AspNetCore.Authentication for rustnet: authentication schemes and handlers, UseAuthentication, and challenge and forbid results."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-security-claims.workspace = true
+rustnet-aspnetcore-http.workspace = true
+rustnet-extensions-configuration-abstractions.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
+parking_lot.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+rustnet-threading.workspace = true
+http = "1.1"
+tokio = { workspace = true, features = ["rt", "macros"] }

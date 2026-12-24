@@ -3,7 +3,7 @@
 use crate::RequestDelegate;
 use std::any::Any;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// `EndpointMetadataCollection`: values attached to an endpoint, such as its
 /// name or authorization policies, looked up by type.
@@ -50,13 +50,60 @@ impl fmt::Debug for EndpointMetadataCollection {
     }
 }
 
+/// `AuthorizeAttribute`: metadata that makes an endpoint require
+/// authorization, normally set with `require_authorization`. Without a policy
+/// or roles, the default policy applies.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AuthorizeAttribute {
+    /// `Policy`: the name of a policy the user must satisfy.
+    pub policy: Option<String>,
+    /// `Roles`: comma-separated roles, one of which the user must have.
+    pub roles: Option<String>,
+    /// `AuthenticationSchemes`: comma-separated schemes that say who the
+    /// user is, instead of the default one.
+    pub authentication_schemes: Option<String>,
+}
+
+impl AuthorizeAttribute {
+    /// `[Authorize]`
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `[Authorize(policy)]`
+    pub fn with_policy(policy: impl Into<String>) -> Self {
+        Self { policy: Some(policy.into()), ..Self::default() }
+    }
+
+    /// `[Authorize(Roles = roles)]`
+    pub fn with_roles(roles: impl Into<String>) -> Self {
+        Self { roles: Some(roles.into()), ..Self::default() }
+    }
+}
+
+/// `AllowAnonymousAttribute`: metadata that lets everyone use an endpoint,
+/// whatever else its metadata requires. Normally set with `allow_anonymous`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AllowAnonymousAttribute;
+
+/// Metadata that says an endpoint has an authorization policy of its own, so
+/// that it never runs without the middleware that checks it.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct AuthorizationRequired;
+
+/// The feature that says authorization middleware has run for this endpoint.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct AuthorizationInvoked(pub Arc<Endpoint>);
+
 /// `Endpoint`: something routing can select for a request, with the
 /// delegate that handles it and its metadata.
-#[derive(Debug)]
 pub struct Endpoint {
     request_delegate: Option<RequestDelegate>,
     metadata: EndpointMetadataCollection,
     display_name: String,
+    authorization: OnceLock<Arc<dyn Any + Send + Sync>>,
 }
 
 impl Endpoint {
@@ -66,7 +113,7 @@ impl Endpoint {
         metadata: EndpointMetadataCollection,
         display_name: impl Into<String>,
     ) -> Self {
-        Self { request_delegate, metadata, display_name: display_name.into() }
+        Self { request_delegate, metadata, display_name: display_name.into(), authorization: OnceLock::new() }
     }
 
     /// `RequestDelegate`
@@ -79,9 +126,24 @@ impl Endpoint {
         &self.metadata
     }
 
+    /// Where the authorization middleware keeps the endpoint's policy.
+    #[doc(hidden)]
+    pub fn authorization_cache(&self) -> &OnceLock<Arc<dyn Any + Send + Sync>> {
+        &self.authorization
+    }
+
     /// `DisplayName`
     pub fn display_name(&self) -> &str {
         &self.display_name
+    }
+}
+
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("display_name", &self.display_name)
+            .field("metadata", &self.metadata)
+            .finish_non_exhaustive()
     }
 }
 

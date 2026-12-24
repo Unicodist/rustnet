@@ -3,7 +3,8 @@
 use crate::matcher::{Match, Matcher};
 use crate::{EndpointDataSource, RouteOptions};
 use rustnet_aspnetcore_http::{
-    Endpoint, EndpointMetadataCollection, HttpContext, IApplicationBuilder, RequestDelegate, StatusCodes,
+    AuthorizationInvoked, AuthorizationRequired, AuthorizeAttribute, Endpoint, EndpointMetadataCollection, HttpContext,
+    IApplicationBuilder, RequestDelegate, StatusCodes,
 };
 use rustnet_extensions_dependency_injection_abstractions::{IServiceProvider, ServiceProviderExt};
 use rustnet_extensions_logging_abstractions::{ILogger, ILoggerFactory, NullLogger, log_debug, log_information};
@@ -58,6 +59,9 @@ pub trait EndpointRoutingApplicationBuilderExtensions: IApplicationBuilder {
             Ok(RequestDelegate::from_boxed(move |context| {
                 let Some(endpoint) = context.get_endpoint() else { return next.invoke(context) };
                 let Some(delegate) = endpoint.request_delegate().cloned() else { return next.invoke(context) };
+                if let Err(error) = check_authorization(&context, &endpoint) {
+                    return Box::pin(std::future::ready(Err(error)));
+                }
                 let logger = logger.clone();
                 if !logger.is_enabled(rustnet_extensions_logging_abstractions::LogLevel::Information) {
                     return delegate.invoke(context);
@@ -90,6 +94,24 @@ impl<T: IApplicationBuilder + ?Sized> EndpointRoutingApplicationBuilderExtension
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct RoutingAdded;
+
+/// Never runs an endpoint that requires authorization unless the middleware
+/// that checks it has seen this very endpoint.
+fn check_authorization(context: &HttpContext, endpoint: &Arc<Endpoint>) -> Result<()> {
+    let metadata = endpoint.metadata();
+    let required = metadata.get_metadata::<AuthorizeAttribute>().is_some()
+        || metadata.get_metadata::<AuthorizationRequired>().is_some();
+    if !required
+        || context.features().get::<AuthorizationInvoked>().is_some_and(|invoked| Arc::ptr_eq(&invoked.0, endpoint))
+    {
+        return Ok(());
+    }
+    Err(Exception::invalid_operation(format!(
+        "Endpoint {endpoint} contains authorization metadata, but a middleware was not found that supports \
+         authorization. Register the services with 'services.add_authorization()'. If the application calls \
+         'use_routing()', call 'use_authorization()' after it."
+    )))
+}
 
 /// Sets the request's endpoint and route values.
 fn select(matcher: &Matcher, logger: &dyn ILogger, context: &HttpContext) -> Result<()> {

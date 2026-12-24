@@ -1,6 +1,6 @@
 //! `IResult` and `Results`.
 
-use crate::{HttpContext, HttpResponse, StatusCodes, json};
+use crate::{HttpContext, HttpResponse, HttpTask, StatusCodes, json};
 use bytes::Bytes;
 use futures_core::Stream;
 use http::header::LOCATION;
@@ -85,6 +85,7 @@ enum Content {
     Json(Bytes),
     Bytes(Bytes),
     Stream(ByteStream),
+    Execute(Box<dyn FnOnce(HttpContext) -> HttpTask + Send>),
 }
 
 /// The type every [`Results`] method returns, so that the branches of a
@@ -99,6 +100,28 @@ pub struct HttpResult {
 }
 
 impl HttpResult {
+    /// A result that `execute` writes, for functions that return
+    /// `HttpResult` like those of [`Results`]:
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_http::HttpResult;
+    ///
+    /// fn teapot() -> HttpResult {
+    ///     HttpResult::new(|context| async move { context.response().set_status_code(418) })
+    /// }
+    /// ```
+    pub fn new<F, Fut>(execute: F) -> Self
+    where
+        F: FnOnce(HttpContext) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        Self {
+            status_code: None,
+            content: Content::Execute(Box::new(move |context| Box::pin(execute(context)))),
+            ..Self::status(StatusCodes::STATUS_200_OK)
+        }
+    }
+
     fn status(status_code: u16) -> Self {
         Self { status_code: Some(status_code), content_type: None, location: None, content: Content::None, error: None }
     }
@@ -157,6 +180,7 @@ impl IResult for HttpResult {
         }
         match self.content {
             Content::None => Ok(()),
+            Content::Execute(execute) => execute(context).await,
             Content::Json(body) => {
                 response.write_content(self.content_type.as_deref().unwrap_or(json::CONTENT_TYPE), body, true).await
             }

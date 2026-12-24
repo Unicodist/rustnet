@@ -1,0 +1,129 @@
+//! Where `WebApplication` puts authentication and authorization, over real
+//! sockets with JWT bearer tokens.
+
+use rustnet_aspnetcore::*;
+use rustnet_aspnetcore_authentication_jwt_bearer::*;
+use rustnet_net_http::{HttpClient, HttpMethod, HttpRequestMessage, SocketsHttpHandler};
+use rustnet_system::Result;
+use std::net::Ipv4Addr;
+
+const SECRET: &[u8] = b"a secret of at least thirty-two bytes";
+
+fn builder() -> WebApplicationBuilder {
+    let mut builder = WebApplication::create_builder();
+    builder.logging().clear_providers();
+    builder.web_host().configure_kestrel(|options| {
+        options.listen(Ipv4Addr::LOCALHOST, 0);
+    });
+    builder.authentication().add_jwt_bearer_with(|options| {
+        options.audience = Some("api".into());
+        options.token_validation_parameters.valid_issuer = Some("tests".into());
+        options.token_validation_parameters.issuer_signing_key = Some(SymmetricSecurityKey::new(SECRET).into());
+    });
+    builder.services.add_authorization();
+    builder
+}
+
+fn token(role: &str) -> String {
+    let descriptor = SecurityTokenDescriptor {
+        issuer: Some("tests".into()),
+        audience: Some("api".into()),
+        subject: Some(ClaimsIdentity::new([Claim::new("unique_name", "Ada"), Claim::new("role", role)], "")),
+        signing_credentials: Some(SigningCredentials::new(
+            SymmetricSecurityKey::new(SECRET),
+            SecurityAlgorithms::HMAC_SHA256,
+        )),
+        ..Default::default()
+    };
+    JsonWebTokenHandler::new().create_token(&descriptor).unwrap()
+}
+
+async fn status(app: &WebApplication, path: &str, token: Option<&str>) -> u16 {
+    let mut handler = SocketsHttpHandler::new();
+    handler.set_use_proxy(false);
+    let client = HttpClient::with_handler(handler);
+    let mut request =
+        HttpRequestMessage::with_uri(HttpMethod::GET, format!("{}{path}", app.urls().to_vec()[0])).unwrap();
+    if let Some(token) = token {
+        request.headers.add("Authorization", &format!("Bearer {token}")).unwrap();
+    }
+    client.send_async(request).await.unwrap().status_code.value()
+}
+
+fn map(app: &WebApplication) {
+    app.map_get("/open", || "open");
+    app.map_get("/me", |user: ClaimsPrincipal| async move { user.name().unwrap_or("-").to_owned() })
+        .require_authorization();
+    app.map_get("/admin", || "admin").require_authorization_with(|policy| policy.require_role(["admin"]));
+}
+
+async fn check(app: &WebApplication) {
+    app.start_async().await.unwrap();
+    let (user, admin) = (token("user"), token("admin"));
+    for (path, statuses) in [("/open", [200, 200, 200]), ("/me", [401, 200, 200]), ("/admin", [401, 403, 200])] {
+        assert_eq!(status(app, path, None).await, statuses[0], "{path}");
+        assert_eq!(status(app, path, Some(&user)).await, statuses[1], "{path}");
+        assert_eq!(status(app, path, Some(&admin)).await, statuses[2], "{path}");
+        assert_eq!(status(app, path, Some("x.y.z")).await, statuses[0], "{path}");
+    }
+    app.stop_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn is_added_by_itself() {
+    let app = builder().build().unwrap();
+    // The application's middleware already knows the user.
+    app.use_(|context, next| async move {
+        let known = context.request().headers().contains_key("Authorization");
+        assert!(known || !context.user().is_authenticated());
+        next.invoke(context).await
+    });
+    map(&app);
+    check(&app).await;
+}
+
+#[tokio::test]
+async fn can_be_placed_by_the_application() {
+    let steps: [fn(&WebApplication); 4] = [
+        |app| drop(app.use_authentication().use_authorization()),
+        |app| drop(app.use_authentication()),
+        |app| drop(app.use_authorization()),
+        |app| drop(app.use_routing().use_authentication().use_authorization()),
+    ];
+    for step in steps {
+        let app = builder().build().unwrap();
+        step(&app);
+        map(&app);
+        check(&app).await;
+    }
+}
+
+#[tokio::test]
+async fn protects_applications_without_endpoints() {
+    let mut builder = builder();
+    builder.services.add_authorization_with(|options| {
+        options.set_fallback_policy(|policy| policy.require_authenticated_user());
+    });
+    let app = builder.build().unwrap();
+    app.run_terminal(|context| async move { context.response().write_async("private").await });
+    app.start_async().await.unwrap();
+    assert_eq!(status(&app, "/", None).await, 401);
+    assert_eq!(status(&app, "/", Some(&token("user"))).await, 200);
+    app.stop_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_forgotten_service_does_not_open_endpoints() -> Result<()> {
+    let mut builder = WebApplication::create_builder();
+    builder.logging().clear_providers();
+    builder.web_host().configure_kestrel(|options| {
+        options.listen(Ipv4Addr::LOCALHOST, 0);
+    });
+    let app = builder.build()?;
+    map(&app);
+    app.start_async().await?;
+    assert_eq!(status(&app, "/open", None).await, 200);
+    assert_eq!(status(&app, "/me", None).await, 500);
+    assert_eq!(status(&app, "/admin", Some(&token("admin"))).await, 500);
+    app.stop_async().await
+}

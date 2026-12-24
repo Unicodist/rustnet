@@ -12,6 +12,7 @@ use parking_lot::{Mutex, MutexGuard};
 use rustnet_extensions_dependency_injection_abstractions::{
     IServiceProvider, IServiceScope, IServiceScopeFactory, ServiceIdentifier, ServiceInstance,
 };
+use rustnet_security_claims::{ClaimsIdentity, ClaimsPrincipal};
 use rustnet_system::{Exception, Result};
 use rustnet_threading::{CancellationToken, CancellationTokenSource};
 use serde::Serialize;
@@ -349,6 +350,21 @@ impl HttpContext {
     /// `SetEndpoint(endpoint)`
     pub fn set_endpoint(&self, endpoint: Option<Arc<Endpoint>>) {
         self.lock_request().endpoint = endpoint;
+    }
+
+    /// `User`: who sent the request, as authentication found out. An
+    /// anonymous user until then. A copy: use [`set_user`](Self::set_user)
+    /// to change it.
+    pub fn user(&self) -> ClaimsPrincipal {
+        match self.features().get::<ClaimsPrincipal>() {
+            Some(user) => ClaimsPrincipal::clone(&user),
+            None => ClaimsPrincipal::new(ClaimsIdentity::default()),
+        }
+    }
+
+    /// `User = user`
+    pub fn set_user(&self, user: ClaimsPrincipal) {
+        self.features().set(user);
     }
 
     /// `Items`: data shared within the request, by name.
