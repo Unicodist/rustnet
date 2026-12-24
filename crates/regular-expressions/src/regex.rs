@@ -5,7 +5,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustnet_system::{Exception, Result, TimeSpan};
+use rustnet_system::{Exception, ExceptionKind, Result, TimeSpan};
 
 use crate::error::timeout_exception;
 use crate::match_::Found;
@@ -76,7 +76,9 @@ impl Regex {
 
     /// `new Regex(pattern, options, matchTimeout)`: a match that takes longer
     /// than `match_timeout` fails with `RegexMatchTimeoutException`. The
-    /// timeout has to be positive, up to `i32::MAX` milliseconds.
+    /// timeout has to be positive, up to `i32::MAX` milliseconds. On
+    /// `wasm32-unknown-unknown`, which has no clock, any timeout fails with
+    /// `PlatformNotSupportedException`.
     ///
     /// ```
     /// use rustnet_system::{ExceptionKind, TimeSpan};
@@ -98,6 +100,11 @@ impl Regex {
         }
         if options.has_flag(RegexOptions::NON_BACKTRACKING) {
             return Err(Exception::not_supported("RegexOptions.NonBacktracking is not supported yet."));
+        }
+
+        // There is no clock.
+        if cfg!(all(target_family = "wasm", target_os = "unknown")) && match_timeout != Self::INFINITE_MATCH_TIMEOUT {
+            return Err(Exception::with_default_message(ExceptionKind::PlatformNotSupportedException));
         }
 
         let rtl = options.has_flag(RegexOptions::RIGHT_TO_LEFT);

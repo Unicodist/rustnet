@@ -259,6 +259,44 @@ fn matching_stops_at_the_timeout() -> Result<()> {
     Ok(())
 }
 
+/// None of these goes back much, or at all.
+#[test]
+fn successful_steps_count_towards_the_timeout() -> Result<()> {
+    let timeout = TimeSpan::from_milliseconds(30.0)?;
+    let text = "a".repeat(300_000);
+    let started = Instant::now();
+    let lookahead = Regex::with_timeout("a(?![ab]*c)", RegexOptions::NONE, timeout)?;
+    let timed_out = |error: Exception| assert!(error.is(&ExceptionKind::RegexMatchTimeoutException), "{error}");
+    timed_out(lookahead.count(&text).unwrap_err());
+    timed_out(lookahead.replace(&text, "").unwrap_err());
+    timed_out(lookahead.split(&text).unwrap_err());
+    for pattern in
+        ["(?:a(?=[ab]*))*", "(?:a(?=[ab]*))*?$", r"(?:\b|x){2000000000}", r"(?:a(?<=(a*)))+", r"(?:(?=(a*))a(?=\1|.))+"]
+    {
+        timed_out(Regex::with_timeout(pattern, RegexOptions::NONE, timeout)?.is_match(&text).unwrap_err());
+    }
+    // Looking for the start is not quadratic either.
+    let signs = "@".repeat(300_000);
+    assert_eq!(Regex::new(".{299999,}@")?.match_(&signs)?.length(), 300_000);
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    Ok(())
+}
+
+/// The popped group can lie after the group that pops it. Then there is
+/// nothing between them to capture.
+#[test]
+fn balancing_with_a_capture_ahead() -> Result<()> {
+    let m = Regex::new(r"(?=.*?(?<a>c))(?<b-a>a)")?.match_("abbc")?;
+    assert_eq!(m.value(), "a");
+    assert!(!m.groups()["a"].success() && !m.groups()["b"].success());
+    assert!(!Regex::new(r"(?=.*?(?<a>c))(?<b-a>a)\k<b>")?.is_match("abbbbc")?);
+    assert!(!Regex::new(r"(?=.*?(?<a>c))(?<b-a>a)(?<-b>)")?.is_match("abc")?);
+    // Going back over it leaves the groups as they were.
+    let m = Regex::new(r"(?<b>a)(?=.*?(?<a>c))(?:(?<b-a>a)x|a)")?.match_("aac")?;
+    assert_eq!((m.groups()["a"].value(), m.groups()["b"].value()), ("c", "a"));
+    Ok(())
+}
+
 /// Each of these takes far too long if done the obvious way.
 #[test]
 fn common_patterns_stay_linear() -> Result<()> {

@@ -135,11 +135,20 @@ impl Search {
             },
             Strategy::AfterLoop { matcher, min, texts } => {
                 let mut from = pos;
+                // The last text found, and what was before it. A later run
+                // that reaches it continues there, so that none of the text
+                // is gone over twice.
+                let mut last: Option<(usize, usize, usize)> = None;
                 loop {
                     let found = texts.find(text, from)?;
                     let mut start = found;
                     let mut count = 0;
                     while start > pos {
+                        if let Some((_, first, before)) = last.filter(|&(at, ..)| at == start) {
+                            start = first;
+                            count += before;
+                            break;
+                        }
                         let previous = previous_position(text, start);
                         if !matcher.matches(decode(text, previous).0) {
                             break;
@@ -150,6 +159,7 @@ impl Search {
                     if count >= *min {
                         return Some(start);
                     }
+                    last = Some((found, start, count));
                     from = found + 1;
                 }
             }

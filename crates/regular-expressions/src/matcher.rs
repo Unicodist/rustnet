@@ -20,8 +20,12 @@ use crate::unicode::equals_ignore_case;
 #[derive(Debug)]
 pub(crate) struct TimedOut;
 
-/// How many steps are taken between looks at the clock.
-const STEPS_PER_CHECK: u32 = 256;
+/// How many steps are taken between looks at the clock. Whatever can happen
+/// again and again counts as one: going back, repeating a group, starting.
+const STEPS_PER_CHECK: usize = 256;
+
+/// Going over this many bytes at once counts as a step too.
+const BYTES_PER_STEP: usize = 64;
 
 /// The mark of a loop that hasn't started an iteration.
 const NO_MARK: usize = usize::MAX;
@@ -41,6 +45,9 @@ pub(crate) struct Runner {
     balancing: bool,
     /// Where the last match stopped. The next one starts here.
     pub end: usize,
+    /// The steps since the last look at the clock. Kept between matches, as
+    /// one deadline can be for many short ones.
+    steps: usize,
 }
 
 /// Above this many entries the memory of a match is not kept.
@@ -62,15 +69,18 @@ impl Runner {
     ) -> Result<bool, TimedOut> {
         self.captures.resize_with(groups, Vec::new);
         let text = text.as_bytes();
-        let mut steps = 0;
         loop {
+            self.steps += 1;
             if rtl {
                 if search.is_too_short_before(pos) {
                     return Ok(false);
                 }
             } else {
                 match search.next(text, pos, start) {
-                    Some(next) => pos = next,
+                    Some(next) => {
+                        self.steps += (next - pos) / BYTES_PER_STEP;
+                        pos = next;
+                    }
                     None => return Ok(false),
                 }
             }
@@ -79,11 +89,11 @@ impl Runner {
             self.crawl.clear();
             self.captures.iter_mut().for_each(Vec::clear);
             self.balancing = false;
-            let mut attempt = Attempt { runner: self, program, text, pos, start, deadline, steps, pc: 0 };
+            let mut attempt = Attempt { runner: self, program, text, pos, start, deadline, pc: 0 };
+            attempt.check_time()?;
             let matched = attempt.run()?;
             // Where a leading loop said to go on, after a failure.
             pos = attempt.pos;
-            steps = attempt.steps;
             if matched {
                 self.end = pos;
                 self.tidy();
@@ -167,8 +177,11 @@ impl Runner {
     }
 
     /// Ends a balancing group: pops `uncapture`, and captures what lies
-    /// between that capture and this group.
-    fn transfer_capture(&mut self, group: Option<usize>, uncapture: usize, start: usize, end: usize) {
+    /// between that capture and this group. Nothing if the capture lies
+    /// ahead, as it can with `RightToLeft` or after a lookahead: .NET stores
+    /// a negative length then, and drops it at the end of the match. Returns
+    /// whether it has captured.
+    fn transfer_capture(&mut self, group: Option<usize>, uncapture: usize, start: usize, end: usize) -> bool {
         let (mut start, mut end) = (start.min(end), start.max(end));
         let (popped_start, length) = self.current(uncapture);
         let popped_end = popped_start + length;
@@ -183,9 +196,13 @@ impl Runner {
         }
         self.crawl.push(uncapture);
         self.balance(uncapture);
-        if let Some(group) = group {
-            self.crawl.push(group);
-            self.captures[group].extend([start as isize, end as isize - start as isize]);
+        match group {
+            Some(group) if start <= end => {
+                self.crawl.push(group);
+                self.captures[group].extend([start as isize, (end - start) as isize]);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -230,7 +247,6 @@ struct Attempt<'a> {
     pos: usize,
     start: usize,
     deadline: Option<Instant>,
-    steps: u32,
     pc: usize,
 }
 
@@ -277,12 +293,16 @@ impl Attempt<'_> {
             loop {
                 match flow {
                     Flow::Next => self.pc += 1,
-                    Flow::Jump(target) => self.pc = target,
-                    Flow::Fail => {
-                        self.steps += 1;
-                        if self.steps >= STEPS_PER_CHECK {
+                    Flow::Jump(target) => {
+                        if target <= self.pc {
+                            self.runner.steps += 1;
                             self.check_time()?;
                         }
+                        self.pc = target;
+                    }
+                    Flow::Fail => {
+                        self.runner.steps += 1;
+                        self.check_time()?;
                         let [saved] = self.restore();
                         self.pc = saved >> 1;
                         flow = self.retry(self.program.code[self.pc], saved & 1 != 0);
@@ -294,9 +314,20 @@ impl Attempt<'_> {
         }
     }
 
-    #[cold]
+    /// Counts going over `bytes` of the text at once.
+    #[inline(always)]
+    fn count_bytes(&mut self, bytes: usize) {
+        self.runner.steps += bytes / BYTES_PER_STEP;
+    }
+
+    #[inline(always)]
     fn check_time(&mut self) -> Result<(), TimedOut> {
-        self.steps = 0;
+        if self.runner.steps < STEPS_PER_CHECK { Ok(()) } else { self.look_at_clock() }
+    }
+
+    #[cold]
+    fn look_at_clock(&mut self) -> Result<(), TimedOut> {
+        self.runner.steps = 0;
         match self.deadline {
             Some(deadline) if Instant::now() >= deadline => Err(TimedOut),
             _ => Ok(()),
@@ -344,12 +375,15 @@ impl Attempt<'_> {
                     return Flow::Fail;
                 }
                 let [mark] = self.pop();
+                let mut transferred = false;
                 match (group, uncapture) {
-                    (group, Some(uncapture)) => self.runner.transfer_capture(group, uncapture, mark, self.pos),
+                    (group, Some(uncapture)) => {
+                        transferred = self.runner.transfer_capture(group, uncapture, mark, self.pos);
+                    }
                     (Some(group), None) => self.runner.capture(group, mark, self.pos),
                     (None, None) => {}
                 }
-                self.save([mark], false);
+                self.save([mark], transferred);
             }
             Inst::Branchmark { body, first } => {
                 let [mark] = self.pop();
@@ -455,16 +489,22 @@ impl Attempt<'_> {
             }
             Inst::Repeat { matcher, count, rtl } => {
                 let matcher = &self.program.matchers[matcher];
+                let from = self.pos;
                 for _ in 0..count {
                     match self.step(matcher, self.pos, rtl) {
                         Some(pos) => self.pos = pos,
-                        None => return Flow::Fail,
+                        None => {
+                            self.count_bytes(from.abs_diff(self.pos));
+                            return Flow::Fail;
+                        }
                     }
                 }
+                self.count_bytes(from.abs_diff(self.pos));
             }
             Inst::Loop { matcher, max, atomic, rtl, .. } => {
                 let from = self.pos;
                 self.pos = self.take_while(&self.program.matchers[matcher], from, max, rtl);
+                self.count_bytes(from.abs_diff(self.pos));
                 if !atomic && self.pos != from {
                     self.save([from, self.pos], false);
                 }
@@ -478,6 +518,7 @@ impl Attempt<'_> {
             Inst::Backreference { group, ignore_case, rtl } => {
                 if self.runner.is_matched(group) {
                     let (start, length) = self.runner.current(group);
+                    self.count_bytes(length);
                     match self.match_text(start, start + length, ignore_case, rtl) {
                         Some(pos) => self.pos = pos,
                         None => return Flow::Fail,
@@ -507,11 +548,11 @@ impl Attempt<'_> {
                 self.push(mark);
                 Flow::Fail
             }
-            (Inst::Capturemark { group, uncapture }, _) => {
+            (Inst::Capturemark { .. }, transferred) => {
                 let mark: [usize; 1] = self.restore();
                 self.push(mark);
                 self.runner.uncapture();
-                if group.is_some() && uncapture.is_some() {
+                if transferred {
                     self.runner.uncapture();
                 }
                 Flow::Fail
@@ -588,15 +629,19 @@ impl Attempt<'_> {
                 Flow::Fail
             }
             (Inst::Loop { rtl, next, .. }, _) => {
-                let [from, pos] = self.restore();
+                let [from, last] = self.restore();
                 let pos = match next {
                     // Straight to where what comes next can match.
-                    Some(byte) => match memchr::memrchr(byte, &self.text[from..pos]) {
-                        Some(index) => from + index,
-                        None => return Flow::Fail,
-                    },
-                    None if rtl => next_position(self.text, pos),
-                    None => previous_position(self.text, pos),
+                    Some(byte) => {
+                        let index = memchr::memrchr(byte, &self.text[from..last]);
+                        self.count_bytes(last - index.map_or(from, |index| from + index));
+                        match index {
+                            Some(index) => from + index,
+                            None => return Flow::Fail,
+                        }
+                    }
+                    None if rtl => next_position(self.text, last),
+                    None => previous_position(self.text, last),
                 };
                 if pos != from {
                     self.save([from, pos], false);
@@ -605,12 +650,16 @@ impl Attempt<'_> {
                 Flow::Next
             }
             (Inst::Lazy { matcher, rtl, next, .. }, _) => {
-                let [mut left, mut pos] = self.restore();
+                let [mut left, from] = self.restore();
+                let mut pos = from;
                 let matcher = &self.program.matchers[matcher];
                 loop {
                     match self.step(matcher, pos, rtl) {
                         Some(next) => pos = next,
-                        None => return Flow::Fail,
+                        None => {
+                            self.count_bytes(from.abs_diff(pos));
+                            return Flow::Fail;
+                        }
                     }
                     if left != INFINITE as usize {
                         left -= 1;
@@ -620,6 +669,7 @@ impl Attempt<'_> {
                         break;
                     }
                 }
+                self.count_bytes(from.abs_diff(pos));
                 let at_end = if rtl { pos == 0 } else { pos == self.text.len() };
                 if left > 0 && !at_end {
                     self.save([left, pos], false);
