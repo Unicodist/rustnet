@@ -41,6 +41,8 @@ struct State {
     /// HTTP/2 requests whose client has no room for more of the response,
     /// and when to give up on it.
     waiting: Vec<(u64, Instant)>,
+    /// When the connection's timer wakes it, if it will.
+    timer: Option<Instant>,
 }
 
 pub(crate) struct Timeouts {
@@ -60,6 +62,7 @@ impl Timeouts {
                 stalled: None,
                 requests: 0,
                 waiting: Vec::new(),
+                timer: None,
             }),
             keep_alive: limits.keep_alive_timeout,
             headers: limits.request_headers_timeout,
@@ -128,8 +131,13 @@ impl Timeouts {
     /// HTTP/2: the next part of a response waits for the client, which is
     /// given up on when it lets the keep-alive timeout pass after `due`.
     pub fn waiting(&self, request: u64, due: Instant) {
-        if let Some(deadline) = due.checked_add(self.keep_alive) {
-            self.state.lock().waiting.push((request, deadline));
+        let Some(deadline) = due.checked_add(self.keep_alive) else { return };
+        let mut state = self.state.lock();
+        state.waiting.push((request, deadline));
+        if state.timer.is_none_or(|timer| timer > deadline) {
+            drop(state);
+            // This is another task, and nothing else may wake that one.
+            self.connection.wake();
         }
     }
 
@@ -155,7 +163,7 @@ impl Timeouts {
         }
     }
 
-    /// Wakes the connection when it becomes idle.
+    /// Wakes the connection when there is an earlier deadline.
     pub fn register(&self, cx: &Context<'_>) {
         self.connection.register(cx.waker());
     }
@@ -178,7 +186,12 @@ impl Timeouts {
     /// Ready once something has lasted too long. The timer moves only when
     /// it would fire late, so a busy connection seldom touches it.
     pub fn poll_expired(&self, mut timer: Pin<&mut Sleep>, cx: &mut Context<'_>) -> Poll<()> {
-        let Some(deadline) = self.deadline() else { return Poll::Pending };
+        let Some(deadline) = self.deadline() else {
+            if timer.is_elapsed() {
+                self.state.lock().timer = None;
+            }
+            return Poll::Pending;
+        };
         if deadline < timer.deadline() {
             timer.as_mut().reset(deadline);
         }
@@ -188,6 +201,7 @@ impl Timeouts {
             }
             timer.as_mut().reset(deadline);
         }
+        self.state.lock().timer = Some(timer.deadline());
         Poll::Pending
     }
 }

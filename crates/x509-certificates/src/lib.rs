@@ -35,6 +35,7 @@
 mod certificate;
 mod loader;
 mod name;
+mod pkcs12;
 
 pub use certificate::X509Certificate2;
 pub use loader::X509CertificateLoader;

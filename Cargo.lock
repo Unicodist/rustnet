@@ -1084,12 +1084,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
-name = "hex"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
-
-[[package]]
 name = "hmac"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1504,29 +1498,6 @@ name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
-
-[[package]]
-name = "p12-keystore"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8d55319bae67f92141ce4da80c5392acd3d1323bd8312c1ffdfb018927d07d7"
-dependencies = [
- "base64 0.22.1",
- "cbc",
- "cms",
- "der",
- "des",
- "hex",
- "hmac",
- "pkcs12",
- "pkcs5",
- "rand 0.9.5",
- "rc2",
- "sha1",
- "sha2",
- "thiserror",
- "x509-parser 0.17.0",
-]
 
 [[package]]
 name = "p256"
@@ -2143,7 +2114,7 @@ dependencies = [
  "tempfile",
  "time",
  "toml_edit 0.22.27",
- "x509-parser 0.18.1",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2631,13 +2602,20 @@ dependencies = [
 name = "rustnet-x509-certificates"
 version = "0.1.0"
 dependencies = [
- "p12-keystore",
+ "cbc",
+ "cms",
+ "der",
+ "des",
+ "hmac",
+ "pkcs12",
  "pkcs8",
+ "rc2",
  "rcgen",
  "rustls-pki-types",
  "rustnet-system",
  "sha1",
- "x509-parser 0.18.1",
+ "sha2",
+ "x509-parser",
  "zeroize",
 ]
 
@@ -3531,23 +3509,6 @@ dependencies = [
  "const-oid",
  "der",
  "spki",
-]
-
-[[package]]
-name = "x509-parser"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4569f339c0c402346d4a75a9e39cf8dad310e287eef1ff56d4c68e5067f53460"
-dependencies = [
- "asn1-rs",
- "data-encoding",
- "der-parser",
- "lazy_static",
- "nom",
- "oid-registry",
- "rusticata-macros",
- "thiserror",
- "time",
 ]
 
 [[package]]

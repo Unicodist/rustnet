@@ -4,6 +4,7 @@ use crate::development_certificate;
 use crate::listen::{HttpProtocols, ListenOptions};
 use parking_lot::Mutex;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
+use rustls::pki_types::PrivateKeyDer;
 use rustls::server::{Acceptor, ClientHello, ResolvesServerCert, ServerConfig};
 use rustls::sign::CertifiedKey;
 use rustls::{InconsistentKeys, SupportedProtocolVersion};
@@ -193,12 +194,19 @@ impl<'a> DefaultCertificate<'a> {
     }
 }
 
+/// The settings of a host name.
+#[derive(Clone)]
+struct Host {
+    config: Arc<ServerConfig>,
+    protocols: HttpProtocols,
+}
+
 /// The TLS side of a listening endpoint.
 pub(crate) struct Tls {
     /// Not there when only the names in `hosts` are served.
-    default: Option<Arc<ServerConfig>>,
+    default: Option<Host>,
     /// Exact names, then wildcards from the longest to `*`.
-    hosts: Vec<(String, Arc<ServerConfig>)>,
+    hosts: Vec<(String, Host)>,
     handshake_timeout: Duration,
 }
 
@@ -206,15 +214,15 @@ impl Tls {
     pub fn new(https: &Https, listen: &ListenOptions, certificates: &mut DefaultCertificate<'_>) -> Result<Self> {
         let mut hosts = Vec::with_capacity(https.sni.len());
         for sni in &https.sni {
-            let config = server_config(&sni.https, sni.protocols.unwrap_or(listen.protocols), certificates)?;
-            hosts.push((sni.host.to_ascii_lowercase(), config));
+            let host = Host::new(&sni.https, sni.protocols.unwrap_or(listen.protocols), certificates)?;
+            hosts.push((sni.host.to_ascii_lowercase(), host));
         }
         hosts.sort_by_key(|(host, _)| (host.starts_with('*'), std::cmp::Reverse(host.len())));
-        let default = if hosts.is_empty() { Some(server_config(https, listen.protocols, certificates)?) } else { None };
+        let default = if hosts.is_empty() { Some(Host::new(https, listen.protocols, certificates)?) } else { None };
         Ok(Self { default, hosts, handshake_timeout: https.options.handshake_timeout })
     }
 
-    fn config(&self, server_name: Option<&str>) -> Option<&Arc<ServerConfig>> {
+    fn host(&self, server_name: Option<&str>) -> Option<&Host> {
         if self.default.is_some() {
             return self.default.as_ref();
         }
@@ -223,29 +231,39 @@ impl Tls {
             Some(suffix) => name.ends_with(suffix),
             None => name == pattern,
         };
-        self.hosts.iter().find(|(pattern, _)| matches(pattern)).map(|(_, config)| config)
+        self.hosts.iter().find(|(pattern, _)| matches(pattern)).map(|(_, host)| host)
     }
 
-    /// The server's side of the handshake.
-    pub async fn accept<S>(&self, stream: S) -> io::Result<TlsStream<S>>
+    /// The server's side of the handshake. Also returns the protocols of the
+    /// host name the client asked for.
+    pub async fn accept<S>(&self, stream: S) -> io::Result<(TlsStream<S>, HttpProtocols)>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
         let handshake = async {
             let hello = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
-            let config = {
+            let Host { config, protocols } = {
                 let server_name = hello.client_hello().server_name().map(str::to_owned);
-                self.config(server_name.as_deref()).cloned().ok_or_else(|| {
+                self.host(server_name.as_deref()).cloned().ok_or_else(|| {
                     let name = server_name.unwrap_or_default();
                     io::Error::other(format!("no SNI configuration matches the host name '{name}'"))
                 })?
             };
-            hello.into_stream(config).await
+            Ok((hello.into_stream(config).await?, protocols))
         };
         match tokio::time::timeout(self.handshake_timeout, handshake).await {
-            Ok(stream) => stream,
+            Ok(accepted) => accepted,
             Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "the TLS handshake timed out")),
         }
+    }
+}
+
+impl Host {
+    fn new(https: &Https, protocols: HttpProtocols, certificates: &mut DefaultCertificate<'_>) -> Result<Self> {
+        if protocols == HttpProtocols::NONE {
+            return Err(Exception::invalid_operation("At least one HTTP protocol must be enabled on an endpoint."));
+        }
+        Ok(Self { config: server_config(https, protocols, certificates)?, protocols })
     }
 }
 
@@ -344,11 +362,18 @@ struct Selected {
 
 const MAX_RECENT: usize = 64;
 
+/// Two certificates are equal when they differ in their chain or key only.
+fn is_same(a: &X509Certificate2, b: &X509Certificate2) -> bool {
+    a == b
+        && a.chain() == b.chain()
+        && a.private_key().map(PrivateKeyDer::secret_der) == b.private_key().map(PrivateKeyDer::secret_der)
+}
+
 impl ResolvesServerCert for Selected {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let certificate = (self.select)(hello.server_name())?;
         let mut recent = self.recent.lock();
-        if let Some(i) = recent.iter().rposition(|(known, _)| *known == certificate) {
+        if let Some(i) = recent.iter().rposition(|(known, _)| is_same(known, &certificate)) {
             let entry = recent.remove(i);
             let key = entry.1.clone();
             recent.push(entry);

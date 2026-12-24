@@ -208,6 +208,11 @@ impl Store {
         text.windows(18).any(|window| window == b"BEGIN PRIVATE KEY-").then_some(())?;
         let (_, pem) = parse_x509_pem(&text).ok()?;
         let certificate = pem.parse_x509().ok().filter(|_| pem.label == "CERTIFICATE")?;
+        // `trust` uses the copy.
+        let (_, copy) = parse_x509_pem(&fs::read(self.crt()).ok()?).ok()?;
+        if copy.contents != pem.contents {
+            return None;
+        }
         let now = OffsetDateTime::now_utc().unix_timestamp();
         let validity = certificate.validity();
         (validity.not_before.timestamp()..=validity.not_after.timestamp())
@@ -220,8 +225,9 @@ impl Store {
             .map_err(|e| CliError::new(format!("could not create the certificate: {e}")))?;
         fs::create_dir_all(&self.folder)
             .map_err(|e| CliError::io(format_args!("create {}", self.folder.display()), &e))?;
-        write(&self.pem(), &format!("{certificate}{key}"), true)?;
-        write(&self.crt(), &certificate, false)
+        // Last the one that `valid` looks at.
+        write(&self.crt(), &certificate, false)?;
+        write(&self.pem(), &format!("{certificate}{key}"), true)
     }
 
     fn delete(&self) -> CliResult<()> {

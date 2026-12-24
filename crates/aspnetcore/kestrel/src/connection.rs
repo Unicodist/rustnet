@@ -5,7 +5,7 @@ use crate::options::KestrelServerLimits;
 use crate::timeouts::Timeouts;
 use bytes::Bytes;
 use h2::Reason;
-use http::header::{HOST, HeaderValue, SERVER};
+use http::header::{COOKIE, HOST, HeaderMap, HeaderValue, SERVER};
 use http::uri::{Scheme, Uri};
 use http_body::{Body, Frame, SizeHint};
 use hyper::body::Incoming;
@@ -51,6 +51,9 @@ pub(crate) enum Protocol {
     Http1,
     Http2,
 }
+
+/// A year. hyper adds its timeouts to the time without checking for overflow.
+const FAR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// Kestrel's `MaxResponseBufferSize`, per request.
 const MAX_SEND_BUFFER: usize = 64 * 1024;
@@ -102,10 +105,8 @@ pub(crate) async fn serve<S>(
                 .initial_stream_window_size(http2.initial_stream_window_size)
                 .max_header_list_size(u32::try_from(head_size).unwrap_or(u32::MAX))
                 .max_send_buf_size(MAX_SEND_BUFFER)
-                .keep_alive_interval(
-                    (http2.keep_alive_ping_delay != Duration::MAX).then_some(http2.keep_alive_ping_delay),
-                )
-                .keep_alive_timeout(http2.keep_alive_ping_timeout);
+                .keep_alive_interval((http2.keep_alive_ping_delay < FAR).then_some(http2.keep_alive_ping_delay))
+                .keep_alive_timeout(http2.keep_alive_ping_timeout.min(FAR));
             let connection = pin!(builder.serve_connection(TokioIo::new(stream), service));
             drive(connection, |connection| connection.graceful_shutdown(), &timeouts, &shared, protocol).await;
         }
@@ -338,6 +339,9 @@ impl Service<hyper::Request<Incoming>> for Requests {
                 RequestBody::from_body(IncomingBody(body, protocol)).with_limit(limit)
             }
         });
+        if protocol == Protocol::Http2 {
+            join_cookies(request.headers_mut());
+        }
         let scheme = self.scheme();
         if protocol == Protocol::Http1 && request.uri().scheme().is_some_and(|claimed| *claimed != scheme) {
             // The client wrote this. What counts is whether the connection
@@ -349,6 +353,19 @@ impl Service<hyper::Request<Incoming>> for Requests {
         }
         let process = self.shared.application.process_request(request, self.info.clone(), number);
         Respond { process: Ok(process), add_server_header, running: Some(running) }
+    }
+}
+
+/// HTTP/2 clients may send each cookie in a header of its own. Applications
+/// expect one (RFC 9113, section 8.2.3).
+fn join_cookies(headers: &mut HeaderMap) {
+    if headers.get_all(COOKIE).iter().nth(1).is_none() {
+        return;
+    }
+    let cookies: Vec<&[u8]> = headers.get_all(COOKIE).iter().map(HeaderValue::as_bytes).collect();
+    // What valid values are joined with is valid too.
+    if let Ok(joined) = HeaderValue::from_bytes(&cookies.join(&b"; "[..])) {
+        headers.insert(COOKIE, joined);
     }
 }
 

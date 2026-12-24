@@ -21,12 +21,7 @@ fn pfx_with_chain() {
     let not_before = DateTime::new_hms(2026, 12, 24, 4, 50, 38).unwrap();
     assert_eq!(certificate.not_before().to_universal_time().ticks(), not_before.ticks());
     assert!(certificate.has_private_key() && certificate.not_after() > certificate.not_before());
-    let chain: Vec<_> = certificate
-        .chain()
-        .iter()
-        .map(|der| X509CertificateLoader::load_certificate(der).unwrap().subject().to_owned())
-        .collect();
-    assert_eq!(chain, ["CN=Test Intermediate", "CN=Test Root"]);
+    assert_eq!(chain(&certificate), ["CN=Test Intermediate", "CN=Test Root"]);
 }
 
 #[test]
@@ -85,4 +80,83 @@ fn errors_say_what_is_wrong() {
     fails(X509Certificate2::create_from_pem(ENCRYPTED_PEM, ENCRYPTED_PEM), "encrypted");
     fails(X509Certificate2::create_from_encrypted_pem(ENCRYPTED_PEM, ENCRYPTED_PEM, "wrong"), "password");
     fails(X509Certificate2::create_from_encrypted_pem(ENCRYPTED_PEM, "none", "password"), "ENCRYPTED PRIVATE KEY");
+}
+
+fn chain(certificate: &X509Certificate2) -> Vec<String> {
+    let subject = |der: &[u8]| X509CertificateLoader::load_certificate(der).unwrap().subject().to_owned();
+    certificate.chain().iter().map(|der| subject(der)).collect()
+}
+
+/// Two authorities that signed each other have no root.
+#[test]
+fn pfx_with_a_circle_of_issuers() {
+    let data = include_bytes!("data/cross-signed.pfx");
+    let certificate = X509CertificateLoader::load_pkcs12(data, Some("password")).unwrap();
+    assert_eq!(certificate.subject(), "CN=leaf");
+    assert_eq!(chain(&certificate), ["CN=A", "CN=B"]);
+}
+
+#[test]
+fn pfx_without_a_key() {
+    let data = include_bytes!("data/certificate-only.pfx");
+    let certificate = X509CertificateLoader::load_pkcs12(data, Some("password")).unwrap();
+    assert_eq!(certificate.subject(), "CN=A");
+    assert!(!certificate.has_private_key());
+}
+
+/// Keys that don't say which certificate is theirs, in files without
+/// encryption.
+#[test]
+fn pfx_keys_are_matched_by_public_key() {
+    const LOCAL_KEY_ID: &[u8] = &[6, 9, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 9, 21];
+    let files =
+        [(&include_bytes!("data/plain-rsa.pfx")[..], "CN=rsa"), (include_bytes!("data/plain-ec.pfx"), "CN=leaf")];
+    for (data, subject) in files {
+        let load = |data: &[u8]| {
+            let certificate = X509CertificateLoader::load_pkcs12(data, None).unwrap();
+            assert_eq!(certificate.subject(), subject);
+            assert_eq!(chain(&certificate), ["CN=A"]);
+            certificate.private_key().unwrap().secret_der().to_vec()
+        };
+        let key = load(data);
+        let mut data = data.to_vec();
+        let ids: Vec<_> = (0..data.len()).filter(|i| data[*i..].starts_with(LOCAL_KEY_ID)).collect();
+        assert_eq!(ids.len(), 2);
+        // Now they are attributes nobody knows.
+        ids.iter().for_each(|i| data[i + LOCAL_KEY_ID.len() - 1] = 99);
+        assert_eq!(load(&data), key);
+    }
+}
+
+#[test]
+fn pfx_limits() {
+    let error = X509CertificateLoader::load_pkcs12(include_bytes!("data/slow.pfx"), Some("password")).unwrap_err();
+    assert!(error.message().contains("IterationLimit"), "{error}");
+}
+
+/// Files can come from anyone: no damage may panic or hang.
+#[test]
+fn damaged_pfx() {
+    let data = include_bytes!("data/plain-ec.pfx");
+    for i in 0..data.len() {
+        for value in [0, 1, 0x7F, 0x80, 0xFF, data[i] ^ 0x20] {
+            let mut data = data.to_vec();
+            data[i] = value;
+            let _ = X509CertificateLoader::load_pkcs12(&data, None);
+        }
+        let _ = X509CertificateLoader::load_pkcs12(&data[..i], None);
+    }
+}
+
+#[test]
+fn der_certificate_with_a_pem_key() {
+    let folder = std::env::temp_dir().join(format!("rustnet-x509-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let key = KeyPair::generate().unwrap();
+    let certificate = CertificateParams::new(["a.test".to_owned()]).unwrap().self_signed(&key).unwrap();
+    std::fs::write(folder.join("a.cer"), certificate.der()).unwrap();
+    std::fs::write(folder.join("a.key"), key.serialize_pem()).unwrap();
+    let loaded = X509Certificate2::create_from_pem_file(folder.join("a.cer"), Some(folder.join("a.key")));
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(loaded.unwrap().has_private_key());
 }

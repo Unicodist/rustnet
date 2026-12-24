@@ -2,7 +2,6 @@
 
 use crate::X509Certificate2;
 use crate::certificate::error;
-use p12_keystore::{KeyStore, KeyStoreEntry};
 use pkcs8::EncryptedPrivateKeyInfo;
 use rustls_pki_types::pem::{self, PemObject};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -18,10 +17,7 @@ impl X509CertificateLoader {
     /// `LoadCertificate(data)`: a certificate without a private key, from
     /// DER or PEM.
     pub fn load_certificate(data: &[u8]) -> Result<X509Certificate2> {
-        if is_pem(data) {
-            return pem_certificate(data, None);
-        }
-        X509Certificate2::from_parts(CertificateDer::from(data.to_vec()), None, Vec::new())
+        certificate(data, None)
     }
 
     /// `LoadCertificateFromFile(path)`
@@ -29,30 +25,16 @@ impl X509CertificateLoader {
         Self::load_certificate(&read(path.as_ref())?)
     }
 
-    /// `LoadPkcs12(data, password)`: a certificate with its private key and
-    /// chain, from the contents of a `.pfx` or `.p12` file.
+    /// `LoadPkcs12(data, password)`: the first certificate with a private
+    /// key, and the certificates that lead from it to its root, from the
+    /// contents of a `.pfx` or `.p12` file. Without private keys, the first
+    /// certificate.
+    ///
+    /// The limits are those of .NET's `Pkcs12LoaderLimits.Defaults`: a file
+    /// may have 200 certificates and 200 keys, and ask for 300,000
+    /// iterations to derive a key from the password.
     pub fn load_pkcs12(data: &[u8], password: Option<&str>) -> Result<X509Certificate2> {
-        let store = KeyStore::from_pkcs12(data, password.unwrap_or_default()).map_err(|inner| match inner {
-            p12_keystore::error::Error::MacError(_) => {
-                error("The certificate data cannot be read with the provided password, the password may be incorrect.")
-            }
-            inner => error(format!("The PKCS#12 data is invalid or uses an unsupported algorithm: {inner}.")),
-        })?;
-        if let Some((_, entry)) = store.private_key_chain() {
-            let mut certificates = entry.chain().iter().map(|c| CertificateDer::from(c.as_der().to_vec()));
-            if let Some(certificate) = certificates.next() {
-                let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(entry.key().to_vec()));
-                return X509Certificate2::from_parts(certificate, Some(key), certificates.collect());
-            }
-        }
-        let certificate = store.entries().find_map(|(_, entry)| match entry {
-            KeyStoreEntry::Certificate(certificate) => Some(certificate.as_der().to_vec()),
-            _ => None,
-        });
-        match certificate {
-            Some(certificate) => X509Certificate2::from_parts(certificate.into(), None, Vec::new()),
-            None => Err(error("The PKCS#12 data contains no certificate with a private key.")),
-        }
+        crate::pkcs12::load(data, password.unwrap_or_default())
     }
 
     /// `LoadPkcs12FromFile(path, password)`
@@ -76,6 +58,14 @@ pub(crate) fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
             Exception::from(std::io::Error::new(inner.kind(), format!("Could not read '{path}': {inner}")))
         }
     })
+}
+
+/// `cert`, in PEM or DER.
+pub(crate) fn certificate(cert: &[u8], key: Option<PrivateKeyDer<'static>>) -> Result<X509Certificate2> {
+    if is_pem(cert) {
+        return pem_certificate(cert, key);
+    }
+    X509Certificate2::from_parts(CertificateDer::from(cert.to_vec()), key, Vec::new())
 }
 
 pub(crate) fn pem_certificate(pem: &[u8], key: Option<PrivateKeyDer<'static>>) -> Result<X509Certificate2> {

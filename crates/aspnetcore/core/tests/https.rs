@@ -283,6 +283,11 @@ async fn the_configuration_section() {
         ("Kestrel:Endpoints:C:Sni:*.example.org:Certificate:Path", "wildcard.pem"),
         ("Kestrel:Endpoints:C:Sni:*.example.org:Protocols", "Http1"),
         ("Kestrel:Endpoints:C:Sni:localhost:Protocols", "Http2"),
+        ("Kestrel:Endpoints:D:Url", "https://127.0.0.1:0"),
+        ("Kestrel:Endpoints:D:Protocols", "Http2"),
+        ("Kestrel:Endpoints:D:Certificate:Path", "wildcard.pem"),
+        ("Kestrel:Endpoints:D:Sni:old.example.org:Protocols", "Http1"),
+        ("Kestrel:Endpoints:D:Sni:*:SslProtocols:0", "Tls13"),
     ]);
     builder.web_host().configure_kestrel(|options| {
         options.listen(Ipv4Addr::LOCALHOST, 0);
@@ -292,7 +297,7 @@ async fn the_configuration_section() {
     app.start_async().await.unwrap();
     let urls = app.urls().to_vec();
     let schemes: Vec<_> = urls.iter().map(|url| url.split_once("://").unwrap().0).collect();
-    assert_eq!(schemes, ["http", "https", "https", "http"]);
+    assert_eq!(schemes, ["http", "https", "https", "https", "http"]);
     let client = client();
     assert_eq!(get(&client, &urls[0], HttpVersion::VERSION11).await.unwrap(), "HTTP/1.1");
     assert_eq!(get(&client, &urls[1], HttpVersion::VERSION11).await.unwrap(), "HTTP/1.1");
@@ -312,6 +317,14 @@ async fn the_configuration_section() {
         assert_eq!(connection.protocol_version(), Some(version), "{host}");
     }
     assert!(connect_tls(&urls[2], "other.org", None, &[], both).await.is_err(), "no such host");
+    // Without ALPN, the protocols of the host name count too.
+    for (host, answers) in [("old.example.org", true), ("new.example.org", false)] {
+        let mut stream = connect_tls(&urls[3], host, Some(&certificate(&wildcard)), &[], both).await.unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut text = Vec::new();
+        let _ = timeout(PATIENCE, stream.read_to_end(&mut text)).await.expect("the server closes");
+        assert_eq!(text.starts_with(b"HTTP/1.1 200"), answers, "{host}");
+    }
 }
 
 #[tokio::test]
@@ -342,6 +355,7 @@ async fn wrong_configuration_fails_the_start() {
             "Certificate stores are not supported",
         ),
         (vec![("Endpoints:A:Url", "https://127.0.0.1:0"), ("Endpoints:A:Sni:*a.org:Protocols", "Http1")], "'*a.org'"),
+        (vec![("Endpoints:A:Url", "https://127.0.0.1:0"), ("Endpoints:A:Sni:a:Protocols", "None")], "At least one"),
         (vec![("EndpointDefaults:Protocols", "x")], "unknown value 'x'"),
     ] {
         let mut builder = builder();
@@ -473,6 +487,42 @@ async fn http2_header_limits() {
 }
 
 #[tokio::test]
+async fn cookies_arrive_in_one_header() {
+    let app = h2c_builder(|_| {}).build().unwrap();
+    app.map_get(
+        "/",
+        |context: HttpContext| async move { context.request().headers().get("Cookie").unwrap_or_default() },
+    );
+    let url = start(&app).await;
+    let mut http2 = connect_h2(&url, &h2::client::Builder::new()).await;
+    let mut request = h2_request(&url);
+    for cookie in ["a=1", "session=x,y", "b=2; c=3"] {
+        request.headers_mut().append("cookie", http::HeaderValue::from_static(cookie));
+    }
+    let (response, _) = http2.requests.send_request(request, true).unwrap();
+    assert_eq!(read_all(response.await.unwrap().into_body()).await.unwrap(), b"a=1; session=x,y; b=2; c=3");
+}
+
+/// `Duration::MAX` turns a timeout off.
+#[tokio::test]
+async fn pings_without_a_time_limit() {
+    let app = h2c_builder(|options| {
+        options.limits.http2.keep_alive_ping_delay = Duration::from_secs(1);
+        options.limits.http2.keep_alive_ping_timeout = Duration::MAX;
+    })
+    .build()
+    .unwrap();
+    app.map_get("/", || async {
+        sleep(Duration::from_millis(1500)).await;
+        "ok"
+    });
+    let url = start(&app).await;
+    let mut http2 = connect_h2(&url, &h2::client::Builder::new()).await;
+    let (response, _) = http2.requests.send_request(h2_request(&url), true).unwrap();
+    assert_eq!(read_all(response.await.unwrap().into_body()).await.unwrap(), b"ok");
+}
+
+#[tokio::test]
 async fn a_reset_cancels_request_aborted_and_too_many_are_refused() {
     let app = h2c_builder(|options| options.limits.http2.max_streams_per_connection = 5).build().unwrap();
     let (entered, aborted) = (Arc::new(Notify::new()), Arc::new(AtomicUsize::new(0)));
@@ -546,6 +596,14 @@ async fn a_client_that_takes_nothing_is_given_up_on() {
         }
         Ok::<_, Exception>(())
     });
+    app.map_get("/pauses", |context: HttpContext| async move {
+        for _ in 0..3 {
+            context.response().write_async("x".repeat(10)).await?;
+            context.response().flush_async().await?;
+            sleep(Duration::from_millis(900)).await;
+        }
+        Ok::<_, Exception>(())
+    });
     app.map_get("/waits", |context: HttpContext| async move {
         context.response().write_async("a").await?;
         context.response().flush_async().await?;
@@ -576,6 +634,12 @@ async fn a_client_that_takes_nothing_is_given_up_on() {
     let _ = timeout(PATIENCE, http2.connection).await.unwrap();
     assert!(read_all(body).await.is_err(), "the response broke off");
     assert!(started.elapsed() >= Duration::from_millis(1200), "200 bytes have 0.8 seconds more");
+    // Also when it stops after the connection's timer has run out.
+    let mut http2 = connect_h2(&url, h2::client::Builder::new().initial_window_size(11)).await;
+    let (response, _) = http2.requests.send_request(h2_request(&format!("{url}/pauses")), true).unwrap();
+    let body = response.await.unwrap().into_body();
+    let _ = timeout(PATIENCE, http2.connection).await.expect("the server gives up");
+    assert!(read_all(body).await.is_err(), "the response broke off");
 }
 
 #[tokio::test]

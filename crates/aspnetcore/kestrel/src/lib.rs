@@ -339,10 +339,10 @@ async fn serve(
     shared: Arc<Shared>,
     logger: &dyn ILogger,
 ) {
-    let http1 = endpoint.protocols.has_flag(HttpProtocols::HTTP1);
     let timeouts = Arc::new(Timeouts::new(&shared.limits));
     let socket = Socket::new(stream, timeouts.clone());
     let Some(tls) = &endpoint.tls else {
+        let http1 = endpoint.protocols.has_flag(HttpProtocols::HTTP1);
         let protocol = if http1 { Protocol::Http1 } else { Protocol::Http2 };
         return connection::serve(socket, timeouts, protocol, info, shared).await;
     };
@@ -350,14 +350,14 @@ async fn serve(
         accepted = tls.accept(socket) => accepted,
         () = shared.stopping.cancelled() => return,
     };
-    let stream = match accepted {
-        Ok(stream) => stream,
+    let (stream, protocols) = match accepted {
+        Ok(accepted) => accepted,
         Err(error) => return https::log_failure(logger, error),
     };
     let protocol = match stream.get_ref().1.alpn_protocol() {
         Some(b"h2") => Protocol::Http2,
         Some(_) => Protocol::Http1,
-        None if http1 => Protocol::Http1,
+        None if protocols.has_flag(HttpProtocols::HTTP1) => Protocol::Http1,
         None => {
             log_debug!(logger, "HTTP/2 over TLS was not negotiated on an HTTP/2-only endpoint.");
             return;

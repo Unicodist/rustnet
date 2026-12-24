@@ -53,14 +53,15 @@ impl X509Certificate2 {
     }
 
     /// `CreateFromPemFile(certPemFilePath, keyPemFilePath)`: without a key
-    /// file, the key is in the certificate's file.
+    /// file, the key is in the certificate's file. With one, the
+    /// certificate may also be DER.
     pub fn create_from_pem_file(cert_path: impl AsRef<Path>, key_path: Option<impl AsRef<Path>>) -> Result<Self> {
         let certificate = loader::read(cert_path.as_ref())?;
         let key = match key_path {
             Some(path) => loader::pem_key(&loader::read(path.as_ref())?)?,
             None => loader::pem_key(&certificate)?,
         };
-        loader::pem_certificate(&certificate, Some(key))
+        loader::certificate(&certificate, Some(key))
     }
 
     /// `CreateFromEncryptedPem(certPem, keyPem, password)`: the key is an
@@ -81,7 +82,7 @@ impl X509Certificate2 {
             Some(path) => loader::encrypted_pem_key(&loader::read(path.as_ref())?, password)?,
             None => loader::encrypted_pem_key(&certificate, password)?,
         };
-        loader::pem_certificate(&certificate, Some(key))
+        loader::certificate(&certificate, Some(key))
     }
 
     pub(crate) fn from_parts(
