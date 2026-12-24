@@ -27,7 +27,7 @@ use std::sync::{Arc, OnceLock};
 
 /// `HostApplicationBuilderSettings`: settings for constructing a
 /// [`HostApplicationBuilder`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct HostApplicationBuilderSettings {
     /// `Args`: the command line arguments (without the program name). They
     /// are added to [`configuration`](HostApplicationBuilder::configuration)
@@ -49,6 +49,9 @@ pub struct HostApplicationBuilderSettings {
     /// `appsettings.{Environment}.json`, environment variables), the console
     /// and debug loggers, or service provider validation in Development.
     pub disable_defaults: bool,
+    /// `Configuration`: the configuration to start from, for sources with a
+    /// lower priority than every default one.
+    pub configuration: Option<ConfigurationManager>,
 }
 
 /// `HostApplicationBuilder`: builds a [`Host`]. Add services to
@@ -130,8 +133,9 @@ impl HostApplicationBuilder {
             application_name,
             content_root_path,
             disable_defaults,
+            configuration,
         } = settings;
-        let mut configuration = ConfigurationManager::new();
+        let mut configuration = configuration.unwrap_or_default();
         if !disable_defaults {
             if content_root_path.is_none() && configuration.get(HostDefaults::CONTENT_ROOT_KEY).is_none() {
                 // `SetDefaultContentRoot`

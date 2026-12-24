@@ -112,6 +112,10 @@ container.
 | [`rustnet-entity-framework-core-in-memory`](crates/entity-framework-core/in-memory) | `Microsoft.EntityFrameworkCore.InMemory` | `use_in_memory_database(name)`, for tests (feature `efcore-in-memory`) |
 | [`rustnet-entity-framework-core-relational`](crates/entity-framework-core/relational) | `Microsoft.EntityFrameworkCore.Relational` | What SQL providers share: table creation, batched updates, transactions, SQL logging, `RelationalDatabaseFacadeExtensions` (comes with a SQL provider) |
 | [`rustnet-entity-framework-core-sqlite`](crates/entity-framework-core/sqlite) | `Microsoft.EntityFrameworkCore.Sqlite` | `use_sqlite("Data Source=app.db")`, `add_sqlite`, `SqliteConnection` with pooling, `SqliteConnectionStringBuilder` (feature `efcore-sqlite`) |
+| [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next three) |
+| [`rustnet-aspnetcore-http`](crates/aspnetcore/http) | `Microsoft.AspNetCore.Http` | `HttpContext`, middleware, `Results` |
+| [`rustnet-aspnetcore-routing`](crates/aspnetcore/routing) | `Microsoft.AspNetCore.Routing` | Route templates and constraints, `map_get` and friends, `map_group`, parameter binding |
+| [`rustnet-aspnetcore-server-kestrel`](crates/aspnetcore/kestrel) | `Microsoft.AspNetCore.Server.Kestrel` | `KestrelServer` (HTTP/1.1), limits, graceful shutdown |
 
 ## Coming from C#
 
@@ -171,6 +175,7 @@ container.
 | `class ShopContext : DbContext { public DbSet<Order> Orders { get; set; } }` | `#[derive(DbContext)] struct ShopContext { context: DbContext, orders: DbSet<Order> }` |
 | `services.AddDbContext<ShopContext>(o => o.UseInMemoryDatabase("shop"))` | `services.add_db_context::<ShopContext>(\|o\| o.use_in_memory_database("shop"))` |
 | `var order = await db.Orders.FindAsync(7); order.Total = 5; await db.SaveChangesAsync();` | `if let Some(order) = db.orders.find_async(7).await? { order.write().total = 5; } db.save_changes_async().await?;` |
+| `app.MapGet("/orders/{id}", async (int id, IOrders orders) => await orders.Find(id))` | `app.map_get("/orders/{id}", async \|FromRoute(id): FromRoute<i32>, orders: Arc<dyn IOrders>\| Json(orders.find(id).await))` |
 | `await Task.Run(() => Work())` | `Task::run(work()).await?` |
 | `await Task.WhenAll(a, b)` | `Task::when_all([a, b]).await?` |
 | `await Task.Delay(500, token)` | `Task::delay_with_token(Duration::from_millis(500), &token).await?` |
@@ -180,7 +185,7 @@ container.
 | `await using var conn = …;` | `using_async(conn, async \|c\| …).await` |
 
 The full set of conventions and the plan for DI, configuration, logging,
-hosting, async and ASP.NET-style web are in [ROADMAP.md](ROADMAP.md).
+hosting, async and ASP.NET Core are in [ROADMAP.md](ROADMAP.md).
 
 ## Development
 

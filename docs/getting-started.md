@@ -55,7 +55,7 @@ in it fails with "current package believes it's in a workspace when it's not". U
 
 ```sh
 mkdir -p ~/apps && cd ~/apps
-rustnet new list                                           # console, classlib, worker, gitignore
+rustnet new list                                           # console, classlib, worker, web, webapi, gitignore
 rustnet new console -n HelloApp --rustnet-path /workspaces/rustnet
 rustnet new worker  -n HelloHost --rustnet-path /workspaces/rustnet
 ```
@@ -237,8 +237,8 @@ $ rustnet run -- --Greeter:Name=                 # validate_on_start fails fast
 Environment variables also work, like in .NET: `GREETER__NAME=Bob rustnet run`.
 
 There are more samples in `crates/rustnet/examples/`. Run them from the repo with, for example,
-`cargo run --example configuration`, `cargo run --example logging --features logging-console`, or
-`cargo run --example worker_service --features hosting`.
+`cargo run --example configuration`, `cargo run --example logging --features logging-console`,
+`cargo run --example worker_service --features hosting`, or `cargo run --example web_api --features aspnetcore`.
 
 ## 6. Optional: the VS Code extension (F5 debugging)
 
