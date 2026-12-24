@@ -1,0 +1,17 @@
+[package]
+name = "rustnet-entity-framework-core-macros"
+description = "#[derive(Entity)] and #[derive(DbContext)] for rustnet-entity-framework-core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+proc-macro-crate = "3"

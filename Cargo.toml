@@ -36,6 +36,9 @@ members = [
     "crates/extensions/hosting-abstractions",
     "crates/extensions/hosting",
     "crates/extensions/http",
+    "crates/entity-framework-core/core",
+    "crates/entity-framework-core/macros",
+    "crates/entity-framework-core/in-memory",
     "crates/rustnet",
     "crates/cli",
 ]
@@ -93,3 +96,6 @@ rustnet-extensions-logging-configuration = { path = "crates/extensions/logging-c
 rustnet-extensions-hosting-abstractions = { path = "crates/extensions/hosting-abstractions", version = "0.1.0" }
 rustnet-extensions-hosting = { path = "crates/extensions/hosting", version = "0.1.0" }
 rustnet-extensions-http = { path = "crates/extensions/http", version = "0.1.0" }
+rustnet-entity-framework-core = { path = "crates/entity-framework-core/core", version = "0.1.0" }
+rustnet-entity-framework-core-macros = { path = "crates/entity-framework-core/macros", version = "0.1.0" }
+rustnet-entity-framework-core-in-memory = { path = "crates/entity-framework-core/in-memory", version = "0.1.0" }

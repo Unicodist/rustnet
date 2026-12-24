@@ -240,3 +240,31 @@ fn microsoft_extensions_http() -> rustnet::system::Result<()> {
     assert!(Arc::ptr_eq(factory.create_client("Api")?.handler(), api.http.handler()));
     Ok(())
 }
+
+#[cfg(feature = "efcore-in-memory")]
+#[tokio::test]
+async fn microsoft_entity_framework_core() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::entity_framework_core::{
+        DbContext, DbContextOptionsBuilder, DbSet, Entity, InMemoryDbContextOptionsExtensions,
+    };
+
+    // The derives find the crate through `rustnet`.
+    #[derive(Entity, Default)]
+    struct Blog {
+        id: i32,
+        url: String,
+    }
+
+    #[derive(DbContext)]
+    struct BloggingContext {
+        context: DbContext,
+        blogs: DbSet<Blog>,
+    }
+
+    let options = DbContextOptionsBuilder::new().use_in_memory_database("namespaces").options();
+    let db = BloggingContext::new(options)?;
+    db.blogs.add(Blog { url: "a".into(), ..Default::default() })?;
+    assert_eq!(db.save_changes_async().await?, 1);
+    assert_eq!(db.blogs.find_async(1).await?.unwrap().read().url, "a");
+    Ok(())
+}

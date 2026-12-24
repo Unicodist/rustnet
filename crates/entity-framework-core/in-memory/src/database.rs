@@ -1,0 +1,70 @@
+//! The provider.
+
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use rustnet_entity_framework_core::metadata::{EntityType, Model, Property};
+use rustnet_entity_framework_core::storage::{
+    DatabaseFuture, IDatabase, IDatabaseProvider, Query, SaveResult, UpdateEntry,
+};
+use rustnet_entity_framework_core::{CoreOptions, DbValue};
+use rustnet_system::Result;
+use rustnet_threading::CancellationToken;
+
+use crate::store::{SaveOptions, Store};
+
+/// `InMemoryOptionsExtension`
+pub(crate) struct InMemoryDatabaseProvider {
+    pub(crate) store: Arc<Mutex<Store>>,
+    pub(crate) null_checks: bool,
+}
+
+impl IDatabaseProvider for InMemoryDatabaseProvider {
+    fn name(&self) -> &str {
+        env!("CARGO_PKG_NAME")
+    }
+
+    fn create_database(&self, _model: &Arc<Model>, options: &CoreOptions) -> Result<Arc<dyn IDatabase>> {
+        let options =
+            SaveOptions { null_checks: self.null_checks, sensitive: options.is_sensitive_data_logging_enabled() };
+        Ok(Arc::new(InMemoryDatabase { store: self.store.clone(), options }))
+    }
+}
+
+struct InMemoryDatabase {
+    store: Arc<Mutex<Store>>,
+    options: SaveOptions,
+}
+
+impl IDatabase for InMemoryDatabase {
+    fn query<'a>(&'a self, query: &'a Query, _token: &'a CancellationToken) -> DatabaseFuture<'a, Vec<Vec<DbValue>>> {
+        Box::pin(async move { Ok(self.store.lock().query(query)) })
+    }
+
+    fn save_changes<'a>(
+        &'a self,
+        entries: &'a [UpdateEntry],
+        _token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, SaveResult> {
+        Box::pin(async move { self.store.lock().save(entries, self.options) })
+    }
+
+    fn generate_value(&self, entity_type: &EntityType, property: &Property) -> Result<Option<DbValue>> {
+        if !property.db_type().is_integer() {
+            return Ok(None);
+        }
+        self.store.lock().next_integer(entity_type, property).map(Some)
+    }
+
+    fn ensure_created<'a>(&'a self, _token: &'a CancellationToken) -> DatabaseFuture<'a, bool> {
+        Box::pin(async move { Ok(self.store.lock().ensure_created()) })
+    }
+
+    fn ensure_deleted<'a>(&'a self, _token: &'a CancellationToken) -> DatabaseFuture<'a, bool> {
+        Box::pin(async move { Ok(self.store.lock().clear()) })
+    }
+
+    fn can_connect<'a>(&'a self, _token: &'a CancellationToken) -> DatabaseFuture<'a, bool> {
+        Box::pin(async move { Ok(true) })
+    }
+}

@@ -50,6 +50,9 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.Extensions.Logging.Console", "logging-console"),
     ("Microsoft.Extensions.Logging.Debug", "logging-debug"),
     ("Microsoft.Extensions.Http", "http-client-factory"),
+    ("Microsoft.EntityFrameworkCore", "efcore"),
+    ("Microsoft.EntityFrameworkCore.Abstractions", "efcore"),
+    ("Microsoft.EntityFrameworkCore.InMemory", "efcore-in-memory"),
     ("Microsoft.Extensions.Hosting", "hosting"),
     ("Microsoft.Extensions.Hosting.Abstractions", "hosting"),
 ];
@@ -89,6 +92,8 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("http", &["threading", "uri"]),
     ("http-json", &["http"]),
     ("http-client-factory", &["http", "logging"]),
+    ("efcore", &["threading", "collections", "dependency-injection"]),
+    ("efcore-in-memory", &["efcore"]),
     ("logging", &["options"]),
     ("logging-console", &["logging"]),
     ("logging-debug", &["logging"]),

@@ -108,6 +108,8 @@ container.
 | [`rustnet-net-http`](crates/net-http) | `System.Net.Http` | `HttpClient`, `SocketsHttpHandler`, `DelegatingHandler`, `HttpContent` types, typed headers, `CookieContainer` (feature `http`) |
 | [`rustnet-net-http-json`](crates/net-http-json) | `System.Net.Http.Json` | `get_from_json_async`, `post_as_json_async`, `read_from_json_async`, `JsonContent` over serde types (feature `http-json`) |
 | [`rustnet-extensions-http`](crates/extensions/http) | `Microsoft.Extensions.Http` | `IHttpClientFactory`, `add_http_client_named`, typed clients, handler lifetimes, request logging (feature `http-client-factory`) |
+| [`rustnet-entity-framework-core`](crates/entity-framework-core/core) | `Microsoft.EntityFrameworkCore` | `DbContext`, `DbSet`, `#[derive(Entity)]`, `ModelBuilder`, change tracking, `save_changes_async`, `add_db_context`, `IDbContextFactory` (feature `efcore`) |
+| [`rustnet-entity-framework-core-in-memory`](crates/entity-framework-core/in-memory) | `Microsoft.EntityFrameworkCore.InMemory` | `use_in_memory_database(name)`, for tests (feature `efcore-in-memory`) |
 
 ## Coming from C#
 
@@ -162,6 +164,9 @@ container.
 | `sp.GetRequiredService<IOrders>()` | `sp.get_required_service::<dyn IOrders>()?` |
 | `using var scope = sp.CreateScope();` | `let scope = sp.create_scope();` |
 | `public static IServiceCollection AddMyLib(this IServiceCollection s)` | `trait MyLibExt { fn add_my_lib(&mut self) -> &mut Self; } impl MyLibExt for ServiceCollection { … }` |
+| `class ShopContext : DbContext { public DbSet<Order> Orders { get; set; } }` | `#[derive(DbContext)] struct ShopContext { context: DbContext, orders: DbSet<Order> }` |
+| `services.AddDbContext<ShopContext>(o => o.UseInMemoryDatabase("shop"))` | `services.add_db_context::<ShopContext>(\|o\| o.use_in_memory_database("shop"))` |
+| `var order = await db.Orders.FindAsync(7); order.Total = 5; await db.SaveChangesAsync();` | `if let Some(order) = db.orders.find_async(7).await? { order.write().total = 5; } db.save_changes_async().await?;` |
 | `await Task.Run(() => Work())` | `Task::run(work()).await?` |
 | `await Task.WhenAll(a, b)` | `Task::when_all([a, b]).await?` |
 | `await Task.Delay(500, token)` | `Task::delay_with_token(Duration::from_millis(500), &token).await?` |

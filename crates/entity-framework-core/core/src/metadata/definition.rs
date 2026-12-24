@@ -1,0 +1,116 @@
+//! What `#[derive(Entity)]` knows about a type, before conventions and
+//! `on_model_creating`.
+
+use crate::metadata::ValueGenerated;
+use crate::value::{DbType, PropertyValue};
+
+/// The description of an entity type by its attributes. `#[derive(Entity)]`
+/// creates it; write one yourself only when implementing
+/// [`Entity`](crate::Entity) by hand.
+#[derive(Debug, Clone)]
+pub struct EntityDefinition {
+    pub(crate) name: &'static str,
+    pub(crate) table: Option<&'static str>,
+    pub(crate) schema: Option<&'static str>,
+    pub(crate) properties: Vec<PropertyDefinition>,
+}
+
+impl EntityDefinition {
+    /// A type with its name and its properties, in the order of their indexes.
+    pub fn new(name: &'static str, properties: Vec<PropertyDefinition>) -> Self {
+        Self { name, table: None, schema: None, properties }
+    }
+
+    /// `[Table(name)]`
+    pub fn table(mut self, name: &'static str) -> Self {
+        self.table = Some(name);
+        self
+    }
+
+    /// `[Table(Schema = name)]`
+    pub fn schema(mut self, name: &'static str) -> Self {
+        self.schema = Some(name);
+        self
+    }
+}
+
+/// The description of a property by its type and attributes.
+#[derive(Debug, Clone)]
+pub struct PropertyDefinition {
+    pub(crate) name: &'static str,
+    pub(crate) db_type: DbType,
+    pub(crate) type_is_nullable: bool,
+    pub(crate) is_key: bool,
+    pub(crate) is_required: bool,
+    pub(crate) column: Option<&'static str>,
+    pub(crate) column_type: Option<&'static str>,
+    pub(crate) max_length: Option<usize>,
+    pub(crate) value_generated: Option<ValueGenerated>,
+    pub(crate) is_concurrency_token: bool,
+}
+
+impl PropertyDefinition {
+    /// A property of type `T`.
+    pub fn new<T: PropertyValue>(name: &'static str) -> Self {
+        Self {
+            name,
+            db_type: T::DB_TYPE,
+            type_is_nullable: T::IS_NULLABLE,
+            is_key: false,
+            is_required: false,
+            column: None,
+            column_type: None,
+            max_length: None,
+            value_generated: None,
+            is_concurrency_token: false,
+        }
+    }
+
+    /// `[Key]`
+    pub fn key(mut self) -> Self {
+        self.is_key = true;
+        self
+    }
+
+    /// `[Required]`
+    pub fn required(mut self) -> Self {
+        self.is_required = true;
+        self
+    }
+
+    /// `[Column(name)]`
+    pub fn column(mut self, name: &'static str) -> Self {
+        self.column = Some(name);
+        self
+    }
+
+    /// `[Column(TypeName = name)]`
+    pub fn column_type(mut self, name: &'static str) -> Self {
+        self.column_type = Some(name);
+        self
+    }
+
+    /// `[MaxLength(length)]`
+    pub fn max_length(mut self, length: usize) -> Self {
+        self.max_length = Some(length);
+        self
+    }
+
+    /// `[DatabaseGenerated(...)]`
+    pub fn value_generated(mut self, value: ValueGenerated) -> Self {
+        self.value_generated = Some(value);
+        self
+    }
+
+    /// `[ConcurrencyCheck]`
+    pub fn concurrency_check(mut self) -> Self {
+        self.is_concurrency_token = true;
+        self
+    }
+
+    /// `[Timestamp]`: a concurrency token that the database changes on every
+    /// write.
+    pub fn timestamp(self) -> Self {
+        self.concurrency_check().value_generated(ValueGenerated::OnAddOrUpdate)
+    }
+}
