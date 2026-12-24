@@ -47,47 +47,67 @@ enum Phase {
     Headers(Option<Instant>),
     /// For the application, which has no time limit.
     Busy,
-    /// For the client to take the end of a response.
+    /// For the client to take the end of a response. Limited by
+    /// [`State::stalled`].
     Sending,
 }
 
+struct State {
+    phase: Phase,
+    /// When a client that takes nothing of the response is given up on.
+    /// Set while a write waits.
+    stalled: Option<Instant>,
+}
+
 struct Timeouts {
-    phase: Mutex<Phase>,
+    state: Mutex<State>,
     keep_alive: Duration,
     headers: Duration,
 }
 
 impl Timeouts {
     fn idle(&self) {
-        *self.phase.lock() = Phase::Idle(Instant::now().checked_add(self.keep_alive));
+        self.state.lock().phase = Phase::Idle(Instant::now().checked_add(self.keep_alive));
     }
 
     /// Everything written has been handed to the socket.
     fn flushed(&self) {
-        if matches!(*self.phase.lock(), Phase::Sending) {
+        if matches!(self.state.lock().phase, Phase::Sending) {
             self.idle();
         }
     }
 
     fn received(&self) {
-        let mut phase = self.phase.lock();
-        if matches!(*phase, Phase::Idle(_)) {
-            *phase = Phase::Headers(Instant::now().checked_add(self.headers));
+        let mut state = self.state.lock();
+        if matches!(state.phase, Phase::Idle(_)) {
+            state.phase = Phase::Headers(Instant::now().checked_add(self.headers));
         }
     }
 
     fn busy(&self) {
-        *self.phase.lock() = Phase::Busy;
+        self.state.lock().phase = Phase::Busy;
     }
 
     fn sending(&self) {
-        *self.phase.lock() = Phase::Sending;
+        self.state.lock().phase = Phase::Sending;
     }
 
     fn deadline(&self) -> Option<Instant> {
-        match *self.phase.lock() {
+        let state = self.state.lock();
+        let phase = match state.phase {
             Phase::Idle(deadline) | Phase::Headers(deadline) => deadline,
             Phase::Busy | Phase::Sending => None,
+        };
+        phase.into_iter().chain(state.stalled).min()
+    }
+
+    /// The socket took some of the response, or has no room for it.
+    fn wrote(&self, progress: bool) {
+        let mut state = self.state.lock();
+        if progress {
+            state.stalled = None;
+        } else if state.stalled.is_none() {
+            state.stalled = Instant::now().checked_add(self.keep_alive);
         }
     }
 }
@@ -96,7 +116,7 @@ impl Timeouts {
 pub(crate) async fn serve(stream: TcpStream, info: ConnectionInfo, shared: Arc<Shared>) {
     let limits = &shared.limits;
     let timeouts = Arc::new(Timeouts {
-        phase: Mutex::new(Phase::Busy),
+        state: Mutex::new(State { phase: Phase::Busy, stalled: None }),
         keep_alive: limits.keep_alive_timeout,
         headers: limits.request_headers_timeout,
     });
@@ -172,7 +192,9 @@ impl Read for TimedIo {
 
 impl Write for TimedIo {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.io).poll_write(cx, buf)
+        let result = Pin::new(&mut self.io).poll_write(cx, buf);
+        self.timeouts.wrote(result.is_ready());
+        result
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -197,7 +219,9 @@ impl Write for TimedIo {
         cx: &mut Context<'_>,
         bufs: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+        let result = Pin::new(&mut self.io).poll_write_vectored(cx, bufs);
+        self.timeouts.wrote(result.is_ready());
+        result
     }
 }
 

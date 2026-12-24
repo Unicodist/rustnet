@@ -496,22 +496,34 @@ async fn the_connection_decides_the_scheme() {
 }
 
 #[tokio::test]
-async fn slow_clients_get_the_whole_response() {
-    const SIZE: usize = 32 * 1024 * 1024;
+async fn slow_clients_get_the_whole_response_and_stuck_ones_are_dropped() {
+    const SIZE: usize = 48 * 1024 * 1024;
     let mut builder = builder();
     builder.web_host().configure_kestrel(|options| {
-        options.limits.keep_alive_timeout = Duration::from_millis(200);
-        options.limits.request_headers_timeout = Duration::from_millis(200);
+        options.limits.keep_alive_timeout = Duration::from_millis(600);
+        options.limits.request_headers_timeout = Duration::from_millis(600);
     });
     let app = builder.build().unwrap();
     app.map_get("/", || Results::bytes(vec![b'x'; SIZE], "text/plain"));
     let url = start(&app).await;
-    let mut stream = connect(&url).await;
-    stream.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").await.unwrap();
-    sleep(Duration::from_millis(800)).await;
-    let text = read_to_close(&mut stream).await;
-    let body = text.split_once("\r\n\r\n").unwrap().1;
-    assert_eq!(body.len(), SIZE);
+
+    let started = Instant::now();
+    let mut slow = connect(&url).await;
+    slow.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").await.unwrap();
+    read_until(&mut slow, "\r\n\r\n").await;
+    let mut part = vec![0; SIZE / 16];
+    for _ in 0..16 {
+        sleep(Duration::from_millis(75)).await;
+        slow.read_exact(&mut part).await.unwrap();
+    }
+    assert!(started.elapsed() > Duration::from_millis(1100), "longer than the timeout");
+
+    let mut stuck = connect(&url).await;
+    stuck.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").await.unwrap();
+    sleep(Duration::from_millis(1500)).await;
+    let mut rest = Vec::new();
+    let _ = timeout(Duration::from_secs(10), stuck.read_to_end(&mut rest)).await.expect("closed");
+    assert!(rest.len() < SIZE);
 }
 
 #[tokio::test]

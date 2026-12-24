@@ -752,6 +752,16 @@ impl HttpResponse {
     /// `StartAsync()`: runs the `OnStarting` callbacks and fixes the status
     /// code and headers. Does nothing if the response has started.
     pub async fn start_async(&self) -> Result<()> {
+        self.start(false).await
+    }
+
+    /// Starts a response that will have no body. Fails before it starts,
+    /// while an error can still be sent, if it declares a length.
+    pub(crate) async fn start_empty(&self) -> Result<()> {
+        self.start(true).await
+    }
+
+    async fn start(&self, empty: bool) -> Result<()> {
         loop {
             // The callbacks may register more, and must run unlocked.
             let callback = {
@@ -762,6 +772,9 @@ impl HttpResponse {
                 match response.on_starting.pop() {
                     Some(callback) => callback,
                     None => {
+                        if empty {
+                            response.check_length()?;
+                        }
                         response.started = true;
                         response.declared_length = content_length(&response.headers);
                         return Ok(());

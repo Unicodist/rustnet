@@ -448,9 +448,24 @@ async fn content_length_must_be_met_and_json_can_be_appended_to() {
                 }
                 return Ok(());
             }
+            if context.request().path() == "/fixed" {
+                let response = response.clone();
+                context.response().on_starting(move || async move { response.set_content_length(None) })?;
+            }
+            if context.request().path() == "/broken" {
+                let response = response.clone();
+                return context.response().on_starting(move || async move { response.set_content_length(Some(5)) });
+            }
+            if context.request().path() == "/text" {
+                response.write_async("a").await?;
+                return Results::text("b").execute_async(context.clone()).await;
+            }
             response.set_content_length(Some(5))
         });
     });
+    assert_eq!(app.get("/fixed").await, "200");
+    assert_eq!(app.get("/broken").await, "500");
+    assert_eq!(app.get("/text").await, "200 ab");
     assert_eq!(app.get("/lines").await, "200 0\n1");
     assert_eq!(app.get("/short").await, "500");
     let (parts, _) = app.send("HEAD", "/short").await;

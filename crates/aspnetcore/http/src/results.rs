@@ -161,10 +161,12 @@ impl IResult for HttpResult {
                 response.write_content(self.content_type.as_deref().unwrap_or(json::CONTENT_TYPE), body, true).await
             }
             Content::Bytes(body) => {
-                if let Some(content_type) = &self.content_type {
-                    response.set_content_type(content_type)?;
+                if !response.has_started() {
+                    if let Some(content_type) = &self.content_type {
+                        response.set_content_type(content_type)?;
+                    }
+                    response.set_content_length(Some(body.len() as u64))?;
                 }
-                response.set_content_length(Some(body.len() as u64))?;
                 response.write_bytes_async(body).await
             }
             Content::Stream(stream) => {

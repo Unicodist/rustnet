@@ -66,7 +66,8 @@ pub struct KestrelServerLimits {
     pub max_request_line_size: usize,
     /// `MaxConcurrentConnections`: no limit. Connections above it are closed.
     pub max_concurrent_connections: Option<usize>,
-    /// `KeepAliveTimeout`: closes a connection idle for 130 seconds.
+    /// `KeepAliveTimeout`: closes a connection idle for 130 seconds, or
+    /// whose client takes nothing of a waiting response for that long.
     pub keep_alive_timeout: Duration,
     /// `RequestHeadersTimeout`: closes a connection that takes over 30
     /// seconds to send the headers of a request.

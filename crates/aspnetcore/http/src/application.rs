@@ -156,17 +156,14 @@ impl Run {
         let task = CatchUnwind(Err(Some(pipeline)), self.context.clone());
         let mut result = task.await;
         let response = self.context.response();
-        if result.is_ok() {
-            result = self.context.lock_response().check_length();
-        }
         if result.is_ok() && !response.has_started() {
             // Runs the OnStarting callbacks of a response nobody wrote to.
             let response = response.clone();
-            let start: HttpTask = Box::pin(async move { response.start_async().await });
+            let start: HttpTask = Box::pin(async move { response.start_empty().await });
             result = CatchUnwind(Ok(start), self.context.clone()).await;
-            if result.is_ok() {
-                result = self.context.lock_response().check_length();
-            }
+        }
+        if result.is_ok() {
+            result = self.context.lock_response().check_length();
         }
         if let Err(exception) = result {
             self.handle(&exception);
