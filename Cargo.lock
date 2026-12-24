@@ -2170,6 +2170,8 @@ version = "0.1.0"
 dependencies = [
  "itoa",
  "rustnet-collections",
+ "rustnet-collections-concurrent",
+ "rustnet-collections-immutable",
  "rustnet-system",
  "rustnet-uri",
  "serde",

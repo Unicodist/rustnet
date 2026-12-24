@@ -251,7 +251,7 @@ impl<'o> Serializer<'o> {
             is_first: true,
             is_variant,
             is_raw: false,
-            names: Names::Own,
+            names: Names::Keys,
             kept_names,
             used_names: UsedNames::default(),
         })
@@ -419,10 +419,15 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
         self.compound('[', true)
     }
 
+    /// serde writes a struct with a `#[serde(flatten)]` field as a map without
+    /// a length. A dictionary gives its length, unless it is a filtered
+    /// iterator. Those can't be told apart by their keys, as all the fields of
+    /// a struct may be skipped.
     fn serialize_map(self, len: Option<usize>) -> Result<Compound<'a, 'o>> {
         let mut map = self.compound('{', false)?;
         if len.is_none() {
-            map.names = Names::UnknownLength;
+            map.names = Names::Flattened;
+            map.serializer.keeps_names = true;
         }
         Ok(map)
     }
@@ -436,7 +441,7 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
                 is_first: true,
                 is_variant: false,
                 is_raw: true,
-                names: Names::Own,
+                names: Names::Keys,
                 kept_names,
                 used_names: UsedNames::default(),
             });
@@ -456,18 +461,15 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
     }
 }
 
-/// What the `str` keys of a map are, which the options treat as names or as
-/// the keys of a dictionary. Dictionaries have other types of keys.
+/// What the keys of a map are.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Names {
-    /// Keys, as far as is known.
-    Own,
-    /// The same, but the map didn't say how long it is. serde writes structs
-    /// with a `#[serde(flatten)]` field that way, and filtered iterators.
-    UnknownLength,
-    /// The names of fields. All other keys are extension data.
+    /// The keys of a dictionary.
+    Keys,
+    /// The names of fields and extension data.
     Flattened,
-    /// The tag of an enum, or the variant of an enum in it.
+    /// `str`s are the tag of an enum and the variant of an enum in it, all
+    /// others the keys of a dictionary.
     Tagged,
 }
 
@@ -536,14 +538,13 @@ impl Compound<'_, '_> {
     }
 
     fn key<K: Serialize + ?Sized>(&mut self, key: &K) -> Result<()> {
-        let is_str = is_str::<K>();
-        if is_str && self.names == Names::UnknownLength {
-            self.names = Names::Flattened;
-            self.serializer.keeps_names = true;
-        }
-        // As in .NET, the policy isn't for extension data.
-        let is_name = self.names == Names::Flattened || is_str && self.names == Names::Tagged;
-        let policy = self.serializer.options.dictionary_key_policy.as_ref().filter(|_| !is_name);
+        let is_key = match self.names {
+            Names::Keys => true,
+            // As in .NET, the policy isn't for extension data.
+            Names::Flattened => false,
+            Names::Tagged => !is_str::<K>(),
+        };
+        let policy = self.serializer.options.dictionary_key_policy.as_ref().filter(|_| is_key);
         key.serialize(KeySerializer { serializer: self.serializer, policy })
     }
 
@@ -631,7 +632,7 @@ impl ser::SerializeMap for Compound<'_, '_> {
     }
 
     fn serialize_entry<K: Serialize + ?Sized, V: Serialize + ?Sized>(&mut self, key: &K, value: &V) -> Result<()> {
-        if self.is_first && self.names == Names::Own && is_str::<K>() && is_str::<V>() {
+        if self.is_first && self.names == Names::Keys && is_str::<K>() && is_str::<V>() {
             self.names = Names::Tagged;
             self.serializer.keeps_names = true;
         }
@@ -763,7 +764,8 @@ impl ser::Serializer for KeySerializer<'_, '_> {
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(self, name: &'static str, value: &T) -> Result<()> {
         // The text of a date, a Guid or a Decimal is not a name.
-        let policy = self.policy.filter(|_| name != VALUE && name != DEFAULT_VALUE);
+        // From one of serde's copies in memory, a Decimal comes as a NUMBER.
+        let policy = self.policy.filter(|_| ![VALUE, DEFAULT_VALUE, NUMBER].contains(&name));
         value.serialize(KeySerializer { policy, ..self })
     }
 

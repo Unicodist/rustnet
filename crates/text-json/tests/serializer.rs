@@ -1,7 +1,9 @@
 //! `JsonSerializer` with structs, enums and options. The expected JSON is
 //! what .NET 10 writes for the same types.
 
-use rustnet_collections::{Dictionary, List, SortedDictionary, Stack};
+use rustnet_collections::{Dictionary, List, SortedDictionary, SortedList, Stack};
+use rustnet_collections_concurrent::ConcurrentDictionary;
+use rustnet_collections_immutable::{ImmutableDictionary, ImmutableSortedDictionary};
 use rustnet_system::{
     DateOnly, DateTime, DateTimeKind, DateTimeOffset, DayOfWeek, Decimal, ExceptionKind, Guid, TimeOnly, TimeSpan,
     Version, decimal,
@@ -671,6 +673,30 @@ fn tagged_and_flattened_types_can_be_read_back() {
     );
 }
 
+#[test]
+fn extension_data_without_other_fields() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct User {
+        first_name: String,
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Problem {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<i32>,
+        #[serde(flatten)]
+        extensions: BTreeMap<String, User>,
+    }
+    let options = JsonSerializerOptions {
+        dictionary_key_policy: Some(JsonNamingPolicy::SnakeCaseLower),
+        ..JsonSerializerOptions::web()
+    };
+    let extensions = BTreeMap::from([("theUser".to_owned(), User { first_name: "Ada".into() })]);
+    let problem = Problem { status: None, extensions };
+    let json = write(&problem, &options);
+    assert_eq!(json, r#"{"theUser":{"first_name":"Ada"}}"#);
+    assert_eq!(read::<Problem>(&json, &options), problem);
+}
+
 /// The variant of a flattened enum looks like a field.
 #[test]
 fn flattened_enums_keep_their_variant() {
@@ -680,6 +706,7 @@ fn flattened_enums_keep_their_variant() {
         Count(i32),
         Range(i32, i32),
         At { some_place: i32 },
+        Prices { by_amount: BTreeMap<Decimal, i32> },
     }
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     struct Job {
@@ -694,7 +721,7 @@ fn flattened_enums_keep_their_variant() {
     }
     let options = JsonSerializerOptions {
         default_ignore_condition: JsonIgnoreCondition::WhenWritingDefault,
-        dictionary_key_policy: Some(JsonNamingPolicy::SnakeCaseLower),
+        dictionary_key_policy: Some(JsonNamingPolicy::custom(|name| format!("x{name}"))),
         ..JsonSerializerOptions::web()
     };
     for (state, expected) in [
@@ -702,7 +729,8 @@ fn flattened_enums_keep_their_variant() {
         (|| State::Count(0), r#""Count":0"#),
         (|| State::Range(0, 1), r#""Range":[0,1]"#),
         (|| State::At { some_place: 1 }, r#""At":{"some_place":1}"#),
-    ] as [(fn() -> State, &str); 4]
+        (|| State::Prices { by_amount: [(decimal!(1.5), 1)].into() }, r#""Prices":{"by_amount":{"1.5":1}}"#),
+    ] as [(fn() -> State, &str); 5]
     {
         let json = write(Job { state: state(), job_id: 1 }, &options);
         assert_eq!(json, format!(r#"{{{expected},"job_id":1}}"#));
@@ -713,18 +741,12 @@ fn flattened_enums_keep_their_variant() {
     }
 }
 
-/// Dictionaries that look a little like tagged enums or flattened structs.
+/// A dictionary that looks a little like a tagged enum.
 #[test]
 fn maps_written_by_hand() {
     #[derive(Serialize)]
     struct User {
         first_name: &'static str,
-    }
-    struct Filtered(BTreeMap<String, User>);
-    impl Serialize for Filtered {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.collect_map(self.0.iter().filter(|(key, _)| *key != "a"))
-        }
     }
     struct Response(User);
     impl Serialize for Response {
@@ -743,8 +765,6 @@ fn maps_written_by_hand() {
         ..JsonSerializerOptions::web()
     };
     let user = || User { first_name: "Ada" };
-    let filtered = Filtered([("a".to_owned(), user()), ("someUser".to_owned(), user())].into());
-    assert_eq!(write(filtered, &options), r#"{"some_user":{"firstName":"Ada"}}"#);
     assert_eq!(
         write(Response(user()), &options),
         r#"{"the_data":{"firstName":"Ada"},"the_text":"a","the_error":null}"#
@@ -869,4 +889,24 @@ fn stacks_are_written_from_the_top() {
     let options = JsonSerializerOptions::default();
     assert_eq!(write(&stack, &options), "[3,2,1]");
     assert_eq!(read::<Stack<i32>>("[1,2,3]", &options).peek().unwrap(), &3);
+}
+
+/// A map that doesn't give its length would be taken for a flattened struct.
+#[test]
+fn every_dictionary_gets_the_key_policy() {
+    fn check<D: FromIterator<(String, i32)> + Serialize>() {
+        let options = JsonSerializerOptions {
+            dictionary_key_policy: Some(JsonNamingPolicy::SnakeCaseLower),
+            ..Default::default()
+        };
+        let dictionary: D = [("someKey".to_owned(), 1)].into_iter().collect();
+        assert_eq!(write(dictionary, &options), r#"{"some_key":1}"#, "{}", std::any::type_name::<D>());
+    }
+    check::<Dictionary<String, i32>>();
+    check::<SortedDictionary<String, i32>>();
+    check::<SortedList<String, i32>>();
+    check::<ConcurrentDictionary<String, i32>>();
+    check::<ImmutableDictionary<String, i32>>();
+    check::<ImmutableSortedDictionary<String, i32>>();
+    check::<std::collections::HashMap<String, i32>>();
 }

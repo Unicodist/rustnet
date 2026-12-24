@@ -65,14 +65,15 @@
 //! - `#[serde(skip_serializing_if = "...")]` for [`JsonIgnoreCondition`] in a
 //!   struct with a flattened field.
 //!
-//! Put a flattened dictionary after the other fields, or its values are
-//! written before it is known that they belong to such a struct.
-//!
 //! The same goes for reading `#[serde(untagged)]` enums, but they can't be
 //! told from structs when writing and do get the names of the policy. With
-//! `rename_all_fields` both sides agree. In a `Serialize` written by hand, a
-//! struct or map whose first value is a `str` looks like a tagged enum: pass
-//! `&name` instead of `name` for a `name: &str`.
+//! `rename_all_fields` both sides agree.
+//!
+//! Two things in a `Serialize` written by hand look like these types. A struct
+//! or map whose first value is a `str` looks like a tagged enum: pass `&name`
+//! instead of `name` for a `name: &str`. A map without a length, such as
+//! `collect_map` of a filtered iterator, looks like a flattened struct: pass
+//! the length to `serialize_map`.
 //!
 //! ## Differences from .NET
 //!
