@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rustnet_entity_framework_core::metadata::Model;
 use rustnet_entity_framework_core::storage::{
-    DatabaseFuture, IDatabase, IDatabaseProvider, IDbContextTransaction, Query, SaveResult, UpdateEntry,
+    DatabaseFuture, IDatabase, IDatabaseProvider, IDbContextTransaction, KeyPropagator, Query, SaveResult, UpdateEntry,
 };
 use rustnet_entity_framework_core::{CoreOptions, DbValue};
 use rustnet_system::Result;
@@ -17,7 +17,7 @@ use crate::connection::{RelationalConnection, SavepointScope, TransactionScope};
 use crate::metadata::RelationalModel;
 use crate::query::QueryTranslator;
 use crate::storage::{BatchKind, DbCommand, IRelationalProvider, TransactionId};
-use crate::update::{UpdateSqlGenerator, consume, sort_entries};
+use crate::update::{UpdateSqlGenerator, batches, consume};
 
 /// `RelationalOptionsExtension`: the options that all SQL databases have.
 #[derive(Debug, Clone, Default)]
@@ -143,8 +143,9 @@ impl RelationalDatabase {
 
     /// `BatchExecutor.Execute`
     async fn save_changes(&self, entries: &[UpdateEntry], token: &CancellationToken) -> Result<SaveResult> {
-        let order = sort_entries(entries);
-        if order.is_empty() {
+        let batches = batches(entries, self.max_batch_size);
+        let count = batches.iter().map(Vec::len).sum();
+        if count == 0 {
             return Ok(SaveResult::default());
         }
         let connection = &self.connection;
@@ -154,7 +155,7 @@ impl RelationalDatabase {
         let mut transaction = connection.current_transaction().map(|t| t.id());
         let scope = match transaction {
             Some(id) => SaveScope::Savepoint(SavepointScope::create(connection, id, token).await?),
-            None if order.len() == 1 => SaveScope::Statement,
+            None if count == 1 => SaveScope::Statement,
             None => {
                 let scope = TransactionScope::begin(connection.clone(), token).await?;
                 transaction = Some(scope.id);
@@ -164,14 +165,18 @@ impl RelationalDatabase {
 
         let mut generated_values = Vec::new();
         let mut generator = UpdateSqlGenerator::new(&self.model, self.provider().sql_generation_helper());
-        for positions in order.chunks(self.max_batch_size) {
-            let commands = positions.iter().map(|i| generator.command(&entries[*i])).collect();
+        let mut keys = KeyPropagator::new(entries);
+        for positions in &batches {
+            let commands = positions.iter().map(|i| Ok(generator.command(&entries[*i], &keys.current_values(*i)?)));
+            let commands = commands.collect::<Result<_>>()?;
             let result = connection.execute(commands, BatchKind::Update, transaction, token).await;
+            let consumed = generated_values.len();
             consume(entries, positions, result, &mut generated_values)?;
+            generated_values[consumed..].iter().for_each(|g| keys.add_generated(g));
         }
 
         scope.complete(token).await?;
-        Ok(SaveResult { rows_affected: order.len(), generated_values })
+        Ok(SaveResult { rows_affected: count, generated_values })
     }
 
     /// `HasTables()`

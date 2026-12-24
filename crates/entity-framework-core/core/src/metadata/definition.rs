@@ -1,7 +1,7 @@
 //! What `#[derive(Entity)]` knows about a type, before conventions and
 //! `on_model_creating`.
 
-use crate::metadata::ValueGenerated;
+use crate::metadata::{NavigationDefinition, ValueGenerated};
 use crate::value::{DbType, PropertyValue};
 
 /// The description of an entity type by its attributes. `#[derive(Entity)]`
@@ -14,12 +14,13 @@ pub struct EntityDefinition {
     pub(crate) schema: Option<&'static str>,
     pub(crate) is_keyless: bool,
     pub(crate) properties: Vec<PropertyDefinition>,
+    pub(crate) navigations: Vec<NavigationDefinition>,
 }
 
 impl EntityDefinition {
     /// A type with its name and its properties, in the order of their indexes.
     pub fn new(name: &'static str, properties: Vec<PropertyDefinition>) -> Self {
-        Self { name, table: None, schema: None, is_keyless: false, properties }
+        Self { name, table: None, schema: None, is_keyless: false, properties, navigations: Vec::new() }
     }
 
     /// `[Table(name)]`
@@ -31,6 +32,12 @@ impl EntityDefinition {
     /// `[Table(Schema = name)]`
     pub fn schema(mut self, name: &'static str) -> Self {
         self.schema = Some(name);
+        self
+    }
+
+    /// The navigations, in the order of their indexes.
+    pub fn navigations(mut self, navigations: Vec<NavigationDefinition>) -> Self {
+        self.navigations = navigations;
         self
     }
 

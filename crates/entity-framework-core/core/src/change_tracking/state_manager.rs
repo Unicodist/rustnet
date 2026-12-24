@@ -8,11 +8,13 @@ use hashbrown::HashMap;
 use rustnet_system::{Exception, ExceptionKind, Guid, Result};
 
 use crate::change_tracking::EntityState;
+use crate::change_tracking::relationships::{GraphStates, Inherited, Links, Relationships};
 use crate::entity::{EntityCell, address_of};
 use crate::errors::{identity_conflict, key_read_only};
-use crate::metadata::{EntityType, Property};
+use crate::metadata::{EntityType, Model, Property};
+use crate::ordering::sort_entries;
 use crate::property_set::PropertySet;
-use crate::storage::{GeneratedValues, IDatabase, SaveResult, UpdateEntry};
+use crate::storage::{GeneratedValues, IDatabase, KeyPropagator, SaveResult, UpdateEntry, not_returned};
 use crate::value::{DbType, DbValue};
 
 /// A primary key; most have one property and don't need a list.
@@ -27,7 +29,7 @@ impl Key {
         if values.len() == 1 { Self::One(values.remove(0)) } else { Self::Many(values) }
     }
 
-    fn of(entity_type: &EntityType, values: &[DbValue]) -> Self {
+    pub(crate) fn of(entity_type: &EntityType, values: &[DbValue]) -> Self {
         match entity_type.key[..] {
             [index] => Self::One(values[index].clone()),
             _ => Self::Many(entity_type.key_values(values)),
@@ -39,7 +41,7 @@ impl Key {
         entity_type.key.iter().map(|i| &values[*i]).eq(self.values())
     }
 
-    fn values(&self) -> &[DbValue] {
+    pub(crate) fn values(&self) -> &[DbValue] {
         match self {
             Self::One(value) => std::slice::from_ref(value),
             Self::Many(values) => values,
@@ -54,20 +56,28 @@ pub(crate) struct Entry {
     pub(crate) state: EntityState,
     pub(crate) original: Vec<DbValue>,
     pub(crate) modified: PropertySet,
-    /// Values of key properties that the database will replace. The entity
-    /// itself keeps the default value.
-    temporary: Vec<(usize, DbValue)>,
+    /// Values of key and foreign key properties that the database will replace.
+    /// The entity itself keeps the default value.
+    pub(super) temporary: Vec<(usize, DbValue)>,
     /// Values of an added entity that the database generated in a save that
     /// isn't accepted yet. If that save is repeated, it generates new ones.
     not_accepted: Vec<(usize, DbValue)>,
-    key: Key,
+    pub(super) key: Key,
     /// The entry with the same key when one is deleted and the other isn't.
-    shared: Option<u64>,
+    pub(super) shared: Option<u64>,
+    pub(crate) links: Links,
 }
 
 impl Entry {
     pub(crate) fn temporary_value(&self, property: usize) -> Option<&DbValue> {
         self.temporary.iter().find(|(i, _)| *i == property).map(|(_, v)| v)
+    }
+
+    /// The value of the entity, or the temporary one if it isn't set.
+    pub(super) fn current_value(&self, property: usize) -> Result<DbValue> {
+        let value = self.entity.value(property)?;
+        let is_unset = self.entity_type.properties[property].is_unset(&value);
+        Ok(self.temporary_value(property).filter(|_| is_unset).cloned().unwrap_or(value))
     }
 
     pub(crate) fn current_values(&self) -> Result<Vec<DbValue>> {
@@ -95,18 +105,21 @@ impl Entry {
 
 pub(crate) struct StateManager {
     /// By id; ids grow, so this is the order in which tracking started.
-    entries: BTreeMap<u64, Entry>,
-    by_address: HashMap<usize, u64>,
+    pub(super) entries: BTreeMap<u64, Entry>,
+    pub(super) by_address: HashMap<usize, u64>,
     /// By entity type and key. When two entries share a key, this has the one
     /// that isn't deleted.
-    identity_map: HashMap<(usize, Key), u64>,
+    pub(super) identity_map: HashMap<(usize, Key), u64>,
+    pub(super) relationships: Relationships,
     /// The entries that the database is writing at the moment, and whether
     /// changes were looked for meanwhile.
-    saving: HashMap<u64, bool>,
+    pub(super) saving: HashMap<u64, bool>,
     next_id: u64,
     /// How many temporary values there were, by entity type and property.
     temporary_values: HashMap<(usize, usize), u64>,
-    sensitive: bool,
+    pub(super) model: Arc<Model>,
+    database: Arc<dyn IDatabase>,
+    pub(super) sensitive: bool,
 }
 
 /// How [`StateManager::set_state`] treats the current values.
@@ -119,14 +132,17 @@ pub(crate) enum CurrentValues {
 }
 
 impl StateManager {
-    pub(crate) fn new(sensitive: bool) -> Self {
+    pub(crate) fn new(model: Arc<Model>, database: Arc<dyn IDatabase>, sensitive: bool) -> Self {
         Self {
             entries: BTreeMap::new(),
             by_address: HashMap::new(),
             identity_map: HashMap::new(),
+            relationships: Relationships::default(),
             saving: HashMap::new(),
             next_id: 1,
             temporary_values: HashMap::new(),
+            model,
+            database,
             sensitive,
         }
     }
@@ -163,38 +179,38 @@ impl StateManager {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.entries.clear();
+        self.release_entities();
         self.by_address.clear();
         self.identity_map.clear();
     }
 
     /// `DbContext.Add`, `Attach` and `Update`: tracks the entity in `target`
-    /// state, or as `Added` if its generated key isn't set.
+    /// state, or as `Added` if its generated key isn't set. The same goes for
+    /// the entities that it refers to and that aren't tracked yet.
     pub(crate) fn attach(
         &mut self,
         entity: Arc<dyn EntityCell>,
         entity_type: &Arc<EntityType>,
         target: EntityState,
-        database: &dyn IDatabase,
     ) -> Result<()> {
-        let mut target = target;
-        if self.state_of(address_of(&entity)) == EntityState::Detached && target != EntityState::Added {
-            for property in entity_type.key_properties().filter(|p| p.value_generated.for_add()) {
-                if property.is_unset(&entity.value(property.index)?) {
-                    target = EntityState::Added;
-                }
-            }
+        if self.by_address.contains_key(&address_of(&entity)) {
+            return self.set_state(entity, entity_type, target, CurrentValues::Accept);
         }
-        self.set_state(entity, entity_type, target, CurrentValues::Accept, database)
+        if !entity_type.has_relationships() {
+            let state = self.state_in_graph(&entity, entity_type, GraphStates::all(target))?;
+            return self.start_tracking(entity, entity_type, state, &Inherited::new()).map(drop);
+        }
+        let mut ids = Vec::new();
+        if let Err(error) = self.track_graph(entity, entity_type, GraphStates::all(target), None, &mut ids) {
+            ids.into_iter().for_each(|id| self.remove_entry(id));
+            let _ = self.flush_links();
+            return Err(error);
+        }
+        self.detect_relationships(ids, 0)
     }
 
     /// `DbContext.Remove`: an entity that was only added is forgotten.
-    pub(crate) fn remove(
-        &mut self,
-        entity: Arc<dyn EntityCell>,
-        entity_type: &Arc<EntityType>,
-        database: &dyn IDatabase,
-    ) -> Result<()> {
+    pub(crate) fn remove(&mut self, entity: Arc<dyn EntityCell>, entity_type: &Arc<EntityType>) -> Result<()> {
         let initial = self.state_of(address_of(&entity));
         if initial == EntityState::Detached {
             for property in entity_type.key_properties().filter(|p| p.value_generated.for_add()) {
@@ -206,10 +222,10 @@ impl StateManager {
                     )));
                 }
             }
-            self.set_state(entity.clone(), entity_type, EntityState::Unchanged, CurrentValues::Accept, database)?;
+            self.attach(entity.clone(), entity_type, EntityState::Unchanged)?;
         }
         let target = if initial == EntityState::Added { EntityState::Detached } else { EntityState::Deleted };
-        self.set_state(entity, entity_type, target, CurrentValues::Reject, database)
+        self.set_state(entity, entity_type, target, CurrentValues::Reject)
     }
 
     /// `InternalEntityEntry.SetEntityState`
@@ -219,19 +235,33 @@ impl StateManager {
         entity_type: &Arc<EntityType>,
         state: EntityState,
         current: CurrentValues,
-        database: &dyn IDatabase,
     ) -> Result<()> {
         let address = address_of(&entity);
         let Some(&id) = self.by_address.get(&address) else {
             return match state {
                 EntityState::Detached => Ok(()),
-                _ => self.start_tracking(entity, entity_type, state, database),
+                _ => self.track_one(entity, entity_type, state),
             };
         };
         self.check_not_saving(address)?;
+        let is_undone = state == EntityState::Unchanged && current == CurrentValues::Reject;
+        let is_removed = matches!(state, EntityState::Detached | EntityState::Deleted);
+        if entity_type.has_relationships() && (is_removed || is_undone) {
+            // What the application has done to the relationships counts first:
+            // it can have moved the dependents to another principal.
+            let ids = if is_removed { self.with_dependents(id) } else { vec![id] };
+            if let Some(dependent) = ids.iter().find(|id| self.saving.contains_key(*id)) {
+                return Err(being_saved(&self.entries[dependent].entity_type));
+            }
+            self.detect(ids)?;
+            // That can have removed the entity.
+            if !self.entries.contains_key(&id) {
+                return Ok(());
+            }
+        }
         if state == EntityState::Detached {
-            self.detach(address);
-            return Ok(());
+            self.detach_with_dependents(id)?;
+            return self.flush_links();
         }
 
         if self.entries[&id].state == EntityState::Added {
@@ -264,7 +294,8 @@ impl StateManager {
             entry.modified = entity_type.updatable.clone();
         }
         if old == state {
-            return Ok(());
+            entry.links.is_cascaded = false;
+            return self.flush_links();
         }
         match state {
             EntityState::Unchanged => {
@@ -273,6 +304,7 @@ impl StateManager {
                     (CurrentValues::Accept, _) | (_, EntityState::Added) => entry.original = entry.values_with_key()?,
                     (CurrentValues::Reject, EntityState::Modified) => {
                         entry.entity.set_values(&mut entry.original.iter().enumerate())?;
+                        entry.temporary.clear();
                     }
                     _ => {}
                 }
@@ -291,16 +323,47 @@ impl StateManager {
                 self.remove_entry(other);
             }
         }
-        Ok(())
+        if !entity_type.has_relationships() {
+            return Ok(());
+        }
+        if state == EntityState::Deleted {
+            let entry = self.entries.get_mut(&id).expect("by_address refers to entries");
+            entry.links.is_cascaded = false;
+            let key = entry.key.clone();
+            let outcome = self.cascade(entity_type, &key, false);
+            return self.flush_links().and(outcome);
+        }
+        if is_undone || old == EntityState::Deleted {
+            return self.restore_relationships(id);
+        }
+        self.flush_links()
     }
 
-    fn start_tracking(
+    /// `EntityEntry.State = state` for an entity that isn't tracked yet. The
+    /// ones that it refers to get the states that they get when they are found.
+    fn track_one(
         &mut self,
         entity: Arc<dyn EntityCell>,
         entity_type: &Arc<EntityType>,
         state: EntityState,
-        database: &dyn IDatabase,
     ) -> Result<()> {
+        if !entity_type.has_relationships() {
+            return self.start_tracking(entity, entity_type, state, &Inherited::new()).map(drop);
+        }
+        let empty = Links::new(entity_type);
+        let navigations = entity.changed_navigations(empty.navigations())?;
+        let inherited = self.inherited_key(entity_type, &navigations, None);
+        let id = self.start_tracking(entity, entity_type, state, &inherited)?;
+        self.detect_relationships(vec![id], 0)
+    }
+
+    pub(super) fn start_tracking(
+        &mut self,
+        entity: Arc<dyn EntityCell>,
+        entity_type: &Arc<EntityType>,
+        state: EntityState,
+        inherited: &Inherited,
+    ) -> Result<u64> {
         if entity_type.is_keyless() {
             // CoreStrings.KeylessTypeTracked
             return Err(Exception::invalid_operation(format!(
@@ -314,9 +377,21 @@ impl StateManager {
         let mut generated = Vec::new();
         for property in entity_type.key_properties() {
             let index = property.index;
-            if state == EntityState::Added && property.value_generated.for_add() && property.is_unset(&original[index])
+            let from_principal = inherited.iter().find(|(i, ..)| state == EntityState::Added && *i == index);
+            if let Some((_, value, is_temporary)) = from_principal {
+                let current = std::mem::replace(&mut original[index], value.clone());
+                let shown = if *is_temporary { property.unset_value() } else { value.clone() };
+                if current != shown {
+                    generated.push((index, shown));
+                }
+                if *is_temporary {
+                    temporary.push((index, value.clone()));
+                }
+            } else if state == EntityState::Added
+                && property.value_generated.for_add()
+                && property.is_unset(&original[index])
             {
-                let (value, is_temporary) = self.generate(entity_type, property, database)?;
+                let (value, is_temporary) = self.generate(entity_type, property)?;
                 original[index] = value.clone();
                 if is_temporary { &mut temporary } else { &mut generated }.push((index, value));
             } else if original[index].is_null() {
@@ -330,7 +405,7 @@ impl StateManager {
         }
         let modified =
             if state == EntityState::Modified { entity_type.updatable.clone() } else { PropertySet::default() };
-        self.insert(Entry {
+        Ok(self.insert(Entry {
             entity,
             entity_type: entity_type.clone(),
             state,
@@ -340,17 +415,19 @@ impl StateManager {
             not_accepted: Vec::new(),
             key,
             shared: None,
-        });
-        Ok(())
+            links: Links::new(entity_type),
+        }))
     }
 
     /// Tracks a row that was read from the database, unless its key is
     /// tracked already: `new_entity` isn't called then, and the tracked
-    /// instance keeps its values.
+    /// instance keeps its values. Adds the ids of new entries that
+    /// [`link_rows`](Self::link_rows) must link to `ids`.
     pub(crate) fn track_row(
         &mut self,
         entity_type: &Arc<EntityType>,
         row: Vec<DbValue>,
+        ids: &mut Vec<u64>,
         new_entity: impl FnOnce(&[DbValue]) -> Result<Arc<dyn EntityCell>>,
     ) -> Result<Arc<dyn EntityCell>> {
         // A view can have rows without a key, which would all be one entity.
@@ -362,7 +439,7 @@ impl StateManager {
             return Ok(self.entries[id].entity.clone());
         }
         let entity = new_entity(&row)?;
-        self.insert(Entry {
+        let id = self.insert(Entry {
             entity: entity.clone(),
             entity_type: entity_type.clone(),
             state: EntityState::Unchanged,
@@ -372,7 +449,11 @@ impl StateManager {
             not_accepted: Vec::new(),
             key,
             shared: None,
+            links: Links::new(entity_type),
         });
+        if entity_type.has_relationships() {
+            ids.push(id);
+        }
         Ok(entity)
     }
 
@@ -396,7 +477,7 @@ impl StateManager {
     }
 
     /// Adds an entry whose identity is checked.
-    fn insert(&mut self, mut entry: Entry) {
+    fn insert(&mut self, mut entry: Entry) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         self.by_address.insert(address_of(&entry.entity), id);
@@ -415,17 +496,13 @@ impl StateManager {
             self.identity_map.insert(slot, id);
         }
         self.entries.insert(id, entry);
+        id
     }
 
     /// The value for a key property that isn't set, and whether it is
     /// temporary.
-    fn generate(
-        &mut self,
-        entity_type: &EntityType,
-        property: &Property,
-        database: &dyn IDatabase,
-    ) -> Result<(DbValue, bool)> {
-        if let Some(value) = database.generate_value(entity_type, property)? {
+    fn generate(&mut self, entity_type: &EntityType, property: &Property) -> Result<(DbValue, bool)> {
+        if let Some(value) = self.database.generate_value(entity_type, property)? {
             return Ok((value, false));
         }
         if property.db_type == DbType::Guid {
@@ -457,13 +534,16 @@ impl StateManager {
         Ok((value, true))
     }
 
-    pub(crate) fn detach(&mut self, entity: usize) {
-        if let Some(&id) = self.by_address.get(&entity) {
-            self.remove_entry(id);
-        }
+    /// The row of an entity is gone, and so are those that were deleted with
+    /// it.
+    pub(crate) fn detach(&mut self, entity: usize) -> Result<()> {
+        let Some(&id) = self.by_address.get(&entity) else { return Ok(()) };
+        self.detach_with_dependents(id)?;
+        self.flush_links()
     }
 
-    fn remove_entry(&mut self, id: u64) {
+    pub(super) fn remove_entry(&mut self, id: u64) {
+        self.leave_relationships(id);
         let Some(entry) = self.entries.remove(&id) else { return };
         self.by_address.remove(&address_of(&entry.entity));
         let slot = (entry.entity_type.index, entry.key);
@@ -476,17 +556,46 @@ impl StateManager {
     }
 
     /// `ChangeDetector.DetectChanges`: compares every entity with its original
-    /// values.
+    /// values, and its navigations with what they were.
     pub(crate) fn detect_changes(&mut self) -> Result<()> {
         self.saving.values_mut().for_each(|detected| *detected = true);
         let mut added = Vec::new();
+        let mut related = Vec::new();
         for (id, entry) in &mut self.entries {
             match entry.state {
                 EntityState::Added => added.push(*id),
                 _ => detect_entry_changes(entry)?,
             }
+            if entry.entity_type.has_relationships() {
+                related.push(*id);
+            }
         }
-        added.into_iter().try_for_each(|id| self.detect_key_change(id))
+        added.into_iter().try_for_each(|id| self.detect_key_change(id))?;
+        // Relationships of entities that are being saved can't change; what is
+        // different is found after the save.
+        if related.is_empty() || !self.saving.is_empty() {
+            return Ok(());
+        }
+        let count = related.len();
+        self.detect_relationships(related, count)
+    }
+
+    /// Looks for changes of some entries.
+    fn detect(&mut self, ids: Vec<u64>) -> Result<()> {
+        for id in &ids {
+            if let Some(detected) = self.saving.get_mut(id) {
+                *detected = true;
+            }
+            match self.entries.get_mut(id) {
+                Some(entry) if entry.state == EntityState::Added => self.detect_key_change(*id)?,
+                Some(entry) => detect_entry_changes(entry)?,
+                None => {}
+            }
+        }
+        let is_related = |id: &u64| self.entries[id].entity_type.has_relationships() && !self.saving.contains_key(id);
+        let related: Vec<_> = ids.into_iter().filter(is_related).collect();
+        let count = related.len();
+        if count == 0 { Ok(()) } else { self.detect_relationships(related, count) }
     }
 
     /// `CurrentValues.SetValues`: changes the entity, unless that would give
@@ -528,19 +637,18 @@ impl StateManager {
 
     /// `EntityEntry.DetectChanges`
     pub(crate) fn detect_changes_of(&mut self, entity: usize) -> Result<()> {
-        if let Some(detected) = self.by_address.get(&entity).and_then(|id| self.saving.get_mut(id)) {
-            *detected = true;
-        }
-        match self.by_address.get(&entity) {
-            Some(&id) if self.entries[&id].state == EntityState::Added => self.detect_key_change(id),
-            Some(id) => detect_entry_changes(self.entries.get_mut(id).expect("by_address refers to entries")),
-            None => Ok(()),
-        }
+        self.by_address.get(&entity).copied().map_or(Ok(()), |id| self.detect(vec![id]))
+    }
+
+    /// The application has put back values of an entity, so its foreign keys
+    /// can refer to other entities.
+    pub(crate) fn restored(&mut self, entity: usize) -> Result<()> {
+        self.by_address.get(&entity).copied().map_or(Ok(()), |id| self.restore_relationships(id))
     }
 
     /// The key of an added entity can still change, because it isn't stored
     /// yet. That also replaces a temporary value.
-    fn detect_key_change(&mut self, id: u64) -> Result<()> {
+    pub(super) fn detect_key_change(&mut self, id: u64) -> Result<()> {
         let key = self.key_with(id, |_| None)?;
         self.set_key(id, key)
     }
@@ -584,11 +692,17 @@ impl StateManager {
     }
 
     fn set_key(&mut self, id: u64, key: Key) -> Result<()> {
-        if self.check_new_key(id, &key)? {
-            self.leave_key(id);
-            self.enter_key(id, key);
+        if !self.check_new_key(id, &key)? {
+            return Ok(());
         }
-        Ok(())
+        let followers = self.followers(id);
+        let old = self.entries[&id].key.clone();
+        for (_, dependent) in &followers {
+            self.entries[dependent].entity.check_writable()?;
+        }
+        self.leave_key(id);
+        self.enter_key(id, key);
+        self.follow_key(id, &old, &followers)
     }
 
     /// Takes an entry out of the identity map; [`enter_key`](Self::enter_key)
@@ -609,8 +723,8 @@ impl StateManager {
     fn enter_key(&mut self, id: u64, key: Key) {
         let entry = self.entries.get_mut(&id).expect("called with ids of entries");
         entry.temporary.retain(|(index, value)| {
-            let position = entry.entity_type.key.iter().position(|i| i == index).expect("temporary values are keys");
-            key.values()[position] == *value
+            let position = entry.entity_type.key.iter().position(|i| i == index);
+            position.is_none_or(|p| key.values()[p] == *value)
         });
         for (position, index) in entry.entity_type.key.iter().enumerate() {
             entry.original[*index] = key.values()[position].clone();
@@ -625,27 +739,36 @@ impl StateManager {
     /// `GetEntriesToSave`. The entries count as being saved until
     /// [`end_save`](Self::end_save).
     pub(crate) fn entries_to_save(&mut self) -> Result<Vec<UpdateEntry>> {
-        // Read every entity once: it can change at any time, and the key, the
-        // values that are written and the new baseline must agree.
-        let mut changed = Vec::new();
-        for (id, entry) in &self.entries {
-            changed.push(match entry.state {
-                EntityState::Unchanged => continue,
-                // A deleted entity is identified by what was read; its
-                // current values don't matter.
-                EntityState::Deleted => (*id, entry.original.clone()),
-                EntityState::Added => (*id, entry.current_values()?),
-                _ => (*id, entry.values_with_key()?),
-            });
-        }
-        for (id, current) in &changed {
-            // Usually detected already, unless that is turned off.
-            let entry = &self.entries[id];
-            if !entry.key.is_of(&entry.entity_type, current) {
-                let key = Key::of(&entry.entity_type, current);
-                self.set_key(*id, key)?;
+        self.cascade_all()?;
+        self.check_required_relationships()?;
+        let changed = loop {
+            // Read every entity once: it can change at any time, and the key,
+            // the values that are written and the new baseline must agree.
+            let mut changed = Vec::new();
+            for (id, entry) in &self.entries {
+                changed.push(match entry.state {
+                    EntityState::Unchanged => continue,
+                    // A deleted entity is identified by what was read; its
+                    // current values don't matter.
+                    EntityState::Deleted => (*id, entry.original.clone()),
+                    EntityState::Added => (*id, entry.current_values()?),
+                    _ => (*id, entry.values_with_key()?),
+                });
             }
-        }
+            let mut has_new_keys = false;
+            for (id, current) in &changed {
+                // Usually detected already, unless that is turned off.
+                let Some(entry) = self.entries.get(id) else { continue };
+                if !entry.key.is_of(&entry.entity_type, current) {
+                    has_new_keys = true;
+                    self.set_key(*id, Key::of(&entry.entity_type, current))?;
+                }
+            }
+            // The foreign keys that refer to a new key have changed with it.
+            if !has_new_keys {
+                break changed;
+            }
+        };
 
         let mut entries = Vec::with_capacity(changed.len());
         for (id, current) in changed {
@@ -664,13 +787,18 @@ impl StateManager {
                 temporary: temporary.chain(not_accepted).collect(),
                 replaced: entry.shared.map(|other| self.entries[&other].original.clone()),
                 current,
+                principals: Vec::new(),
             };
-            if entry.entity_type.properties.iter().any(|p| update.is_store_generated(p)) {
+            entries.push(update);
+        }
+        let entries = sort_entries(entries)?;
+        for update in &entries {
+            let has_generated = || update.entity_type.properties.iter().any(|p| update.is_store_generated(p));
+            if !update.principals.is_empty() || has_generated() {
                 // Find out now, and not when the row is written, that the
                 // generated values can't be copied to the entity.
-                entry.entity.check_writable()?;
+                self.entries[&update.id].entity.check_writable()?;
             }
-            entries.push(update);
         }
         self.saving.reserve(entries.len());
         for update in &entries {
@@ -707,11 +835,23 @@ impl StateManager {
         result: SaveResult,
         accept_all_changes: bool,
     ) -> Result<()> {
-        // An entry is missing if `ChangeTracker.Clear()` was called meanwhile.
         let mut outcome = Ok(());
+        let mut generated = result.generated_values;
+        let mut propagator = KeyPropagator::new(&saved);
+        generated.retain(|g| g.entry < saved.len());
+        generated.iter().for_each(|g| propagator.add_generated(g));
+        for (position, update) in saved.iter().enumerate().filter(|(_, u)| !u.principals.is_empty()) {
+            let values = update.principals.iter().map(|v| Ok((v.property, propagator.principal_value(update, v)?)));
+            match values.collect() {
+                Ok(values) => generated.push(GeneratedValues { entry: position, values }),
+                Err(error) => outcome = Err(error),
+            }
+        }
+
+        // An entry is missing if `ChangeTracker.Clear()` was called meanwhile.
         let mut lost = Vec::new();
-        for GeneratedValues { entry: position, mut values } in result.generated_values {
-            let Some(update) = saved.get_mut(position) else { continue };
+        for GeneratedValues { entry: position, mut values } in generated {
+            let update = &mut saved[position];
             let Some(entry) = self.entries.get_mut(&update.id) else { continue };
             if let Err(error) = copy_generated(entry, update, &mut values) {
                 outcome = Err(Exception::invalid_operation(format!(
@@ -723,6 +863,9 @@ impl StateManager {
                 lost.push(update.id);
                 continue;
             }
+            entry
+                .temporary
+                .retain(|(i, _)| entry.entity_type.key_set.contains(*i) || values.iter().all(|(index, _)| index != i));
             for (index, value) in values {
                 // It is part of the new baseline too.
                 update.modified.insert(index);
@@ -742,7 +885,7 @@ impl StateManager {
                 }
             }
         }
-        lost.into_iter().for_each(|id| self.remove_entry(id));
+        lost.into_iter().for_each(|id| self.lose_entry(id));
 
         let new_keys: Vec<_> = saved
             .iter()
@@ -750,14 +893,17 @@ impl StateManager {
                 let is_new = |entry: &Entry| !entry.key.is_of(&update.entity_type, &update.current);
                 update.state == EntityState::Added && self.entries.get(&update.id).is_some_and(is_new)
             })
-            .map(|update| (update.id, Key::of(&update.entity_type, &update.current)))
+            .map(|update| {
+                let key = Key::of(&update.entity_type, &update.current);
+                (update.id, key, self.entries[&update.id].key.clone(), self.followers(update.id))
+            })
             .collect();
         // A new key can be one that another of these entries still has, so
         // they all give up their old ones first.
-        for (id, _) in &new_keys {
+        for (id, ..) in &new_keys {
             self.leave_key(*id);
         }
-        for (id, key) in new_keys {
+        for (id, key, old, followers) in new_keys {
             let entity_type = self.entries[&id].entity_type.clone();
             let occupant = self.identity_map.get(&(entity_type.index, key.clone()));
             if occupant.is_some_and(|other| self.entries[other].state != EntityState::Deleted) {
@@ -769,21 +915,23 @@ impl StateManager {
                 ))
                 .with_inner(conflict));
                 self.remove_entry(id);
+                self.follow_values(&followers);
                 continue;
             }
             self.enter_key(id, key);
+            if let Err(error) = self.follow_key(id, &old, &followers) {
+                outcome = Err(error);
+            }
         }
         if !accept_all_changes {
+            let _ = self.flush_links();
             return outcome;
         }
 
         for update in saved {
             let Some(entry) = self.entries.get_mut(&update.id) else { continue };
             if let Some((index, _)) = entry.temporary.first() {
-                outcome = Err(Exception::invalid_operation(format!(
-                    "The database didn't return the value it generated for the property '{}.{}'.",
-                    update.entity_type.name, update.entity_type.properties[*index].name
-                )));
+                outcome = Err(not_returned(&update.entity_type, *index));
                 continue;
             }
             // What was written is the new baseline, and nothing else: the
@@ -815,7 +963,19 @@ impl StateManager {
                 self.remove_entry(other);
             }
         }
+        // The rows are written, so a borrowed entity is no reason to fail: its
+        // navigations change when changes are looked for next.
+        let _ = self.flush_links();
         outcome
+    }
+
+    /// Stops tracking an entity whose values are not known anymore.
+    fn lose_entry(&mut self, id: u64) {
+        if self.entries.contains_key(&id) {
+            let followers = self.followers(id);
+            self.remove_entry(id);
+            self.follow_values(&followers);
+        }
     }
 
     /// `ChangeTracker.AcceptAllChanges()`
@@ -857,7 +1017,7 @@ impl StateManager {
                 _ => {}
             }
         }
-        Ok(())
+        self.flush_links()
     }
 }
 
@@ -869,7 +1029,7 @@ fn copy_generated(entry: &Entry, update: &UpdateEntry, values: &mut [(usize, DbV
         entity_type.normalize(*index, value)?;
         // A value that the application has set since the save started stays.
         // It is a change that the next save writes.
-        if !entity_type.updatable.contains(*index) || entry.entity.value(*index)? == update.current[*index] {
+        if !entity_type.updatable.contains(*index) || entry.current_value(*index)? == update.current[*index] {
             copied.push((*index, &*value));
         }
     }
@@ -883,7 +1043,7 @@ fn null_key(entity_type: &EntityType, property: &Property) -> Exception {
     ))
 }
 
-fn being_saved(entity_type: &EntityType) -> Exception {
+pub(super) fn being_saved(entity_type: &EntityType) -> Exception {
     Exception::invalid_operation(format!(
         "The state of an entity of type '{}' can't change while it is being saved. Wait until 'save_changes_async' has \
          finished.",

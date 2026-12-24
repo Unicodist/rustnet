@@ -2,13 +2,19 @@
 
 use std::any::TypeId;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use rustnet_system::{Exception, Result};
 
-use crate::entity::{Entity, MemberSelection};
-use crate::metadata::{EntityDefinition, EntityType, Model, Property, PropertyDefinition, ValueGenerated};
+use crate::entity::{Entity, MemberSelection, Tracked};
+use crate::metadata::relationships::{self, Relationship, RelationshipDraft};
+use crate::metadata::{
+    CollectionNavigationBuilder, DeleteBehavior, EntityDefinition, EntityType, ForeignKey, Model, Navigation, Property,
+    PropertyDefinition, ReferenceNavigationBuilder, ValueGenerated,
+};
+use crate::navigation::{AnyTracked, Collection, NavigationExpression, Reference};
 use crate::query::MemberExpression;
-use crate::value::{DbType, PropertyValue};
+use crate::value::{DbType, DbValue, PropertyValue};
 
 /// `ModelBuilder`: configures the entity types of a context. The context's
 /// `on_model_creating` gets it after the attributes of the types are applied,
@@ -44,13 +50,15 @@ use crate::value::{DbType, PropertyValue};
 #[derive(Debug, Default)]
 pub struct ModelBuilder {
     entities: Vec<EntityDraft>,
+    pub(super) relationships: Vec<RelationshipDraft>,
 }
 
 #[derive(Debug)]
-struct EntityDraft {
-    type_id: TypeId,
+pub(super) struct EntityDraft {
+    pub(super) type_id: TypeId,
+    create: fn(&[DbValue]) -> Result<AnyTracked>,
     full_name: &'static str,
-    definition: EntityDefinition,
+    pub(super) definition: EntityDefinition,
     /// The name of the context's `DbSet`.
     set_name: Option<&'static str>,
     table: Option<String>,
@@ -80,8 +88,8 @@ impl ModelBuilder {
     /// `Entity<T>()`: adds `T` to the model if it isn't part of it yet, and
     /// returns its configuration.
     pub fn entity<T: Entity>(&mut self) -> EntityTypeBuilder<'_, T> {
-        let draft = self.draft::<T>();
-        EntityTypeBuilder { draft, _entity: PhantomData }
+        let index = self.entity_index::<T>();
+        EntityTypeBuilder { model: self, index, _entity: PhantomData }
     }
 
     /// `Entity<T>(entity => ...)`
@@ -92,51 +100,144 @@ impl ModelBuilder {
 
     /// Adds the type of a `DbSet`, which gives the table its name.
     pub(crate) fn add_set<T: Entity>(&mut self, set_name: &'static str) {
-        let draft = self.draft::<T>();
-        draft.set_name.get_or_insert(set_name);
+        let index = self.entity_index::<T>();
+        self.entities[index].set_name.get_or_insert(set_name);
     }
 
-    fn draft<T: Entity>(&mut self) -> &mut EntityDraft {
+    /// The position of the type, which is added with the types that its
+    /// navigations refer to.
+    pub(super) fn entity_index<T: Entity>(&mut self) -> usize {
         let type_id = TypeId::of::<T>();
-        let index = self.entities.iter().position(|e| e.type_id == type_id).unwrap_or_else(|| {
-            let definition = T::definition();
-            self.entities.push(EntityDraft {
-                type_id,
-                full_name: std::any::type_name::<T>(),
-                set_name: None,
-                table: None,
-                schema: None,
-                is_view: false,
-                key: None,
-                properties: vec![PropertyDraft::default(); definition.properties.len()],
-                definition,
-            });
-            self.entities.len() - 1
+        if let Some(index) = self.entities.iter().position(|e| e.type_id == type_id) {
+            return index;
+        }
+        let definition = T::definition();
+        let targets: Vec<_> = definition.navigations.iter().map(|n| n.add_target).collect();
+        self.entities.push(EntityDraft {
+            type_id,
+            create: |values| Ok(AnyTracked(Tracked::new(T::from_values(values)?).as_cell())),
+            full_name: std::any::type_name::<T>(),
+            set_name: None,
+            table: None,
+            schema: None,
+            is_view: false,
+            key: None,
+            properties: vec![PropertyDraft::default(); definition.properties.len()],
+            definition,
         });
-        &mut self.entities[index]
+        let index = self.entities.len() - 1;
+        targets.into_iter().for_each(|add| add(self));
+        index
     }
 
     /// `FinalizeModel()`: applies the conventions, checks the configuration
     /// and returns the model.
-    pub fn finalize_model(self) -> Result<Model> {
-        let entity_types =
-            self.entities.into_iter().enumerate().map(|(i, e)| e.finish(i)).collect::<Result<Vec<_>>>()?;
-        Ok(Model::new(entity_types))
+    pub fn finalize_model(mut self) -> Result<Model> {
+        let keys = self.entities.iter().map(EntityDraft::find_key).collect::<Result<Vec<_>>>()?;
+        let relationships = relationships::discover(&self.entities, &keys, self.relationships)?;
+        let mut is_foreign_key: Vec<_> =
+            self.entities.iter().map(|e| vec![false; e.definition.properties.len()]).collect();
+        for relationship in &relationships {
+            let entity = relationship.dependent.entity();
+            for property in &relationship.properties {
+                is_foreign_key[entity][*property] = true;
+            }
+            configure_nullability(&mut self.entities[entity], &keys[entity], relationship)?;
+        }
+        let mut entity_types = Vec::with_capacity(self.entities.len());
+        let drafts = self.entities.into_iter().zip(keys).zip(is_foreign_key);
+        let mut navigations = Vec::with_capacity(drafts.len());
+        for (index, ((draft, key), is_foreign_key)) in drafts.enumerate() {
+            navigations.push(draft.definition.navigations.clone());
+            entity_types.push(draft.finish(index, key, &is_foreign_key)?);
+        }
+        let foreign_keys = relationships.into_iter().enumerate().map(|(index, relationship)| {
+            let dependent = &mut entity_types[relationship.dependent.entity()];
+            let is_required = !relationship.properties.iter().any(|p| dependent.properties[*p].is_nullable);
+            let default_behavior = if is_required { DeleteBehavior::Cascade } else { DeleteBehavior::ClientSetNull };
+            let position = dependent.foreign_keys.len();
+            let principal = relationship.principal.entity();
+            let foreign_key = Arc::new(ForeignKey {
+                index,
+                position,
+                dependent: relationship.dependent.entity(),
+                principal,
+                properties: relationship.properties,
+                principal_properties: entity_types[principal].key.clone(),
+                is_unique: relationship.is_unique,
+                is_required,
+                delete_behavior: relationship.delete_behavior.unwrap_or(default_behavior),
+                dependent_navigation: relationship.dependent.navigation(),
+                principal_navigation: relationship.principal.navigation(),
+                constraint_name: relationship.constraint_name,
+            });
+            entity_types[foreign_key.dependent].foreign_keys.push(foreign_key.clone());
+            entity_types[principal].referencing_foreign_keys.push(foreign_key.clone());
+            foreign_key
+        });
+        let foreign_keys: Vec<_> = foreign_keys.collect();
+        for (entity, definitions) in navigations.into_iter().enumerate() {
+            let finished = definitions.into_iter().enumerate().map(|(index, definition)| {
+                let find = |is_on_dependent: bool| {
+                    foreign_keys.iter().find(|fk| {
+                        let (type_index, navigation) = match is_on_dependent {
+                            true => (fk.dependent, fk.dependent_navigation),
+                            false => (fk.principal, fk.principal_navigation),
+                        };
+                        (type_index, navigation) == (entity, Some(index))
+                    })
+                };
+                let is_on_dependent = find(true).is_some();
+                let foreign_key = find(is_on_dependent).expect("every navigation has a relationship").clone();
+                Navigation {
+                    name: definition.name,
+                    index,
+                    is_collection: definition.is_collection,
+                    is_on_dependent,
+                    foreign_key,
+                }
+            });
+            entity_types[entity].navigations = finished.collect();
+        }
+        Ok(Model::new(entity_types, foreign_keys))
     }
 }
 
+/// `IsRequired` of a relationship is about its properties.
+fn configure_nullability(entity: &mut EntityDraft, key: &[usize], relationship: &Relationship) -> Result<()> {
+    let Some(is_required) = relationship.is_required else { return Ok(()) };
+    let definitions = &entity.definition.properties;
+    let can_be_null = |p: &&usize| definitions[**p].type_is_nullable && !key.contains(p);
+    if !is_required && !relationship.properties.iter().any(|p| can_be_null(&p)) {
+        // CoreStrings.ForeignKeyCannotBeOptional
+        let names: Vec<_> = relationship.properties.iter().map(|p| format!("'{}'", definitions[*p].name)).collect();
+        return Err(Exception::invalid_operation(format!(
+            "The foreign key {{{}}} on entity type '{}' cannot be marked as optional because it does not contain any \
+             property of a nullable type which is not part of a key. Any foreign key can be marked as required, but only \
+             foreign keys with at least one property of a nullable type can be marked as optional.",
+            names.join(", "),
+            entity.definition.name
+        )));
+    }
+    let nullable: Vec<_> = relationship.properties.iter().filter(can_be_null).copied().collect();
+    for property in nullable {
+        entity.properties[property].is_required = Some(is_required);
+    }
+    Ok(())
+}
+
 impl EntityDraft {
-    fn finish(self, index: usize) -> Result<EntityType> {
+    fn finish(self, index: usize, key: Vec<usize>, is_foreign_key: &[bool]) -> Result<EntityType> {
         let name = self.definition.name;
-        let key = self.find_key()?;
         let mut properties = Vec::with_capacity(self.properties.len());
         for (index, (definition, draft)) in self.definition.properties.iter().zip(self.properties).enumerate() {
-            properties.push(draft.finish(name, index, definition, &key)?);
+            properties.push(draft.finish(name, index, definition, &key, is_foreign_key[index])?);
         }
         Ok(EntityType {
             name,
             full_name: self.full_name,
             type_id: self.type_id,
+            create: self.create,
             index,
             table_name: self
                 .table
@@ -152,6 +253,9 @@ impl EntityDraft {
                 .collect(),
             properties,
             key,
+            foreign_keys: Vec::new(),
+            referencing_foreign_keys: Vec::new(),
+            navigations: Vec::new(),
         })
     }
 
@@ -193,7 +297,14 @@ impl EntityDraft {
 }
 
 impl PropertyDraft {
-    fn finish(self, entity: &str, index: usize, definition: &PropertyDefinition, key: &[usize]) -> Result<Property> {
+    fn finish(
+        self,
+        entity: &str,
+        index: usize,
+        definition: &PropertyDefinition,
+        key: &[usize],
+        is_foreign_key: bool,
+    ) -> Result<Property> {
         let is_key = key.contains(&index);
         let name = definition.name;
         if self.is_required == Some(false) {
@@ -214,7 +325,9 @@ impl PropertyDraft {
             }
         }
         // ValueGenerationConvention: integers and Guids that are the whole key.
+        // A foreign key gets the value of the entity it refers to.
         let generated_by_convention = is_key
+            && !is_foreign_key
             && key.len() == 1
             && (definition.db_type == DbType::Guid
                 || (definition.db_type.is_integer() && definition.db_type != DbType::Byte));
@@ -227,6 +340,7 @@ impl PropertyDraft {
             type_is_nullable: definition.type_is_nullable,
             is_nullable: definition.type_is_nullable && !is_required && !is_key,
             is_key,
+            is_foreign_key,
             value_generated: self.value_generated.or(definition.value_generated).unwrap_or(default_generation),
             is_concurrency_token: self.is_concurrency_token.unwrap_or(definition.is_concurrency_token),
             max_length: self.max_length.or(definition.max_length),
@@ -239,44 +353,49 @@ impl PropertyDraft {
 /// `EntityTypeBuilder<T>`: configures one entity type.
 #[derive(Debug)]
 pub struct EntityTypeBuilder<'a, T> {
-    draft: &'a mut EntityDraft,
+    model: &'a mut ModelBuilder,
+    index: usize,
     _entity: PhantomData<fn() -> T>,
 }
 
 impl<T: Entity> EntityTypeBuilder<'_, T> {
+    fn draft(&mut self) -> &mut EntityDraft {
+        &mut self.model.entities[self.index]
+    }
+
     /// `HasKey(b => b.Id)`: sets the primary key. Return a tuple for a
     /// composite key: `|l| (l.order_id, l.line_number)`.
     pub fn has_key<S: MemberSelection<T>>(&mut self, key: impl FnOnce(T::Properties) -> S) -> &mut Self {
-        self.draft.key = Some(key(T::properties()).indexes());
+        self.draft().key = Some(key(T::properties()).indexes());
         self
     }
 
     /// `HasNoKey()`: the entities can be queried, but not tracked or saved.
     /// For views and tables without a key.
     pub fn has_no_key(&mut self) -> &mut Self {
-        self.draft.key = Some(Vec::new());
+        self.draft().key = Some(Vec::new());
         self
     }
 
     /// `ToView(name)`: the entities are read from a view. They can't be saved,
     /// and `ensure_created_async` doesn't create the view.
     pub fn to_view(&mut self, name: impl Into<String>) -> &mut Self {
-        self.draft.is_view = true;
-        self.draft.table = Some(name.into());
+        self.draft().is_view = true;
+        self.draft().table = Some(name.into());
         self
     }
 
     /// `ToTable(name)`. Without it, the table has the name of the context's
     /// `DbSet` field, or that of the type if there is none.
     pub fn to_table(&mut self, name: impl Into<String>) -> &mut Self {
-        self.draft.is_view = false;
-        self.draft.table = Some(name.into());
+        self.draft().is_view = false;
+        self.draft().table = Some(name.into());
         self
     }
 
     /// `ToTable(name, schema)`
     pub fn to_table_with_schema(&mut self, name: impl Into<String>, schema: impl Into<String>) -> &mut Self {
-        self.draft.schema = Some(schema.into());
+        self.draft().schema = Some(schema.into());
         self.to_table(name)
     }
 
@@ -285,8 +404,69 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
         &mut self,
         property: impl FnOnce(T::Properties) -> MemberExpression<T, P>,
     ) -> PropertyBuilder<'_, P> {
-        let draft = &mut self.draft.properties[property(T::properties()).index()];
+        let draft = &mut self.draft().properties[property(T::properties()).index()];
         PropertyBuilder { draft, _property: PhantomData }
+    }
+
+    /// `HasOne(p => p.Blog)`: configures the relationship of a
+    /// [`Reference`]. Conventions and attributes are enough for most:
+    /// a [`Reference<Blog>`](Reference) named `blog` uses the property
+    /// `blog_id`, and the [`Collection`] of the other type is found by its type.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::metadata::DeleteBehavior;
+    /// use rustnet_entity_framework_core::{Collection, Entity, ModelBuilder, Reference};
+    ///
+    /// #[derive(Entity)]
+    /// struct Person {
+    ///     id: i32,
+    ///     written: Collection<Article>,
+    ///     reviewed: Collection<Article>,
+    /// }
+    ///
+    /// #[derive(Entity)]
+    /// struct Article {
+    ///     id: i32,
+    ///     author_id: i32,
+    ///     author: Reference<Person>,
+    ///     reviewed_by: Option<i32>,
+    ///     reviewer: Reference<Person>,
+    /// }
+    ///
+    /// let mut model = ModelBuilder::new();
+    /// model.entity_with::<Article>(|article| {
+    ///     article.has_one(|a| a.author).with_many(|p| p.written);
+    ///     article
+    ///         .has_one(|a| a.reviewer)
+    ///         .with_many(|p| p.reviewed)
+    ///         .has_foreign_key(|a| a.reviewed_by)
+    ///         .on_delete(DeleteBehavior::SetNull);
+    /// });
+    /// let model = model.finalize_model()?;
+    /// assert_eq!(model.foreign_keys().len(), 2);
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn has_one<P: Entity>(
+        &mut self,
+        navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, Reference<P>>,
+    ) -> ReferenceNavigationBuilder<'_, T, P> {
+        let navigation = navigation(T::properties()).index();
+        ReferenceNavigationBuilder::new(self.model, self.index, Some(navigation))
+    }
+
+    /// `HasOne<P>()`: a relationship to `P` without a navigation in this type.
+    pub fn has_one_of<P: Entity>(&mut self) -> ReferenceNavigationBuilder<'_, T, P> {
+        ReferenceNavigationBuilder::new(self.model, self.index, None)
+    }
+
+    /// `HasMany(b => b.Posts)`: configures the relationship of a
+    /// [`Collection`].
+    pub fn has_many<D: Entity>(
+        &mut self,
+        navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, Collection<D>>,
+    ) -> CollectionNavigationBuilder<'_, T, D> {
+        let navigation = navigation(T::properties()).index();
+        CollectionNavigationBuilder::new(self.model, self.index, Some(navigation))
     }
 }
 

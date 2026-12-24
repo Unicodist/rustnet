@@ -1,5 +1,5 @@
 //! Entity Framework Core with a SQLite database: the SQL in the log, a
-//! transaction, and an error of the database.
+//! relationship, a transaction, and an error of the database.
 //!
 //! ```csharp
 //! var services = new ServiceCollection();
@@ -17,6 +17,16 @@ struct Blog {
     blog_id: i32,
     url: String,
     created: DateTime,
+    posts: Collection<Post>,
+}
+
+/// `class Post { ... public int BlogId { get; set; } public Blog Blog { get; set; } }`
+#[derive(Debug, Entity, Default)]
+struct Post {
+    post_id: i32,
+    title: String,
+    blog_id: i32,
+    blog: Reference<Blog>,
 }
 
 /// `class BloggingContext : DbContext`
@@ -24,6 +34,7 @@ struct Blog {
 struct BloggingContext {
     context: DbContext,
     blogs: DbSet<Blog>,
+    posts: DbSet<Post>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -44,24 +55,38 @@ async fn main() -> Result<()> {
     println!("{}", db.database().generate_create_script()?);
 
     let transaction = db.database().begin_transaction_async().await?;
-    let blog = Blog { url: "https://a.example".into(), created: DateTime::now(), ..Default::default() };
+    let posts = ["Hello", "Goodbye"].map(|title| Post { title: title.into(), ..Default::default() }).into();
+    let blog = Blog { url: "https://a.example".into(), created: DateTime::now(), posts, ..Default::default() };
     let blog = db.blogs.add(blog)?.entity();
-    db.save_changes_async().await?; // INSERT ... RETURNING "blog_id"
+    db.save_changes_async().await?; // INSERT ... RETURNING "blog_id", then the posts
     blog.write().url = "https://b.example".into();
     db.save_changes_async().await?; // UPDATE of one column
     transaction.commit_async().await?; // without this, both are rolled back
 
     let other_scope = provider.create_scope();
     let other = other_scope.service_provider().get_required_service::<BloggingContext>()?;
-    for blog in &other.blogs.order_by(|b| b.url).to_list_async().await? {
-        println!("{:?}", blog.read());
+    // other.Blogs.Include(b => b.Posts).OrderBy(b => b.Url)
+    for blog in &other.blogs.include(|b| b.posts).order_by(|b| b.url).to_list_async().await? {
+        println!("{} has {} posts:", blog.read().url, blog.read().posts.len());
+        for post in &blog.read().posts {
+            println!("- {}", post.read().title);
+        }
     }
+
+    // Moves a post to a new blog, and deletes the old blog with its other post.
+    let moved = other.posts.first_where_async(|p| p.title.eq("Hello")).await?;
+    let new_blog = other.blogs.add(Blog { url: "https://c.example".into(), ..Default::default() })?.entity();
+    moved.write().blog = (&new_blog).into();
+    let old_blog = other.blogs.find_async(blog.read().blog_id).await?.expect("saved above");
+    other.blogs.remove(&old_blog)?;
+    other.save_changes_async().await?;
+    println!("{} post is left, in blog {}", other.posts.count_async().await?, moved.read().blog_id);
 
     // The key exists already. This context hasn't read the blog, so only the
     // database can tell.
     let third_scope = provider.create_scope();
     let third = third_scope.service_provider().get_required_service::<BloggingContext>()?;
-    third.blogs.add(Blog { blog_id: blog.read().blog_id, ..Default::default() })?;
+    third.blogs.add(Blog { blog_id: new_blog.read().blog_id, ..Default::default() })?;
     if let Err(ex) = third.save_changes_async().await {
         let inner = ex.inner_exception().expect("the error of the database");
         println!("{} (error {:?})", inner.message(), inner.sqlite_error_code());
