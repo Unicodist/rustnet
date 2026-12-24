@@ -129,9 +129,10 @@ impl NpgsqlConnection {
     async fn open_for(&self, token: &CancellationToken, note: impl FnOnce(&mut State)) -> Result<()> {
         {
             let mut state = self.inner.state.lock();
-            // A lost one stays while somebody uses it, for example for a
-            // transaction. Statements fail with the reason then.
-            if state.lease().is_some() || state.users > 0 && state.lease.is_some() {
+            // A lost one stays until its transaction is rolled back.
+            // Statements fail with the reason then.
+            let is_kept = |lease: &Arc<Lease>| lease.session.is_open() || lease.session.has_lost_transaction();
+            if state.lease.as_ref().is_some_and(is_kept) {
                 note(&mut state);
                 return Ok(());
             }

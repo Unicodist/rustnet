@@ -54,7 +54,7 @@ impl RelationalModel {
             }
             let mut columns: HashMap<String, &Property> = HashMap::new();
             for property in entity_type.properties() {
-                if let Some(other) = columns.insert(normalize(provider.column_name(property)), property) {
+                if let Some(other) = columns.insert(normalize(provider.column_name(entity_type, property)), property) {
                     // RelationalStrings.DuplicateColumnNameSameHierarchy
                     let name = entity_type.name();
                     return Err(Exception::invalid_operation(format!(
@@ -63,7 +63,7 @@ impl RelationalModel {
                          different columns.",
                         other.name(),
                         property.name(),
-                        provider.column_name(property),
+                        provider.column_name(entity_type, property),
                         entity_type.table_name()
                     )));
                 }
@@ -97,8 +97,11 @@ impl Table {
     fn new(entity_type: &Arc<EntityType>, provider: &dyn IRelationalProvider) -> Self {
         let sql = provider.sql_generation_helper();
         let delimited_name = sql.delimit_table(entity_type.table_name(), entity_type.schema());
-        let columns: Vec<_> =
-            entity_type.properties().iter().map(|p| sql.delimit_identifier(provider.column_name(p))).collect();
+        let columns: Vec<_> = entity_type
+            .properties()
+            .iter()
+            .map(|p| sql.delimit_identifier(provider.column_name(entity_type, p)))
+            .collect();
         let mut select_by_key = format!("SELECT {}\nFROM {delimited_name}\nWHERE ", columns.join(", "));
         for (i, property) in entity_type.key_properties().enumerate() {
             if i > 0 {
@@ -147,7 +150,7 @@ impl Table {
             .filter(|p| !provider.is_system_column(p))
             .map(|property| {
                 let store_type = property.column_type().map_or_else(|| provider.store_type(property), str::to_owned);
-                let nullability = if property.is_nullable() { "NULL" } else { "NOT NULL" };
+                let nullability = if provider.is_column_nullable(property) { "NULL" } else { "NOT NULL" };
                 let mut line = format!("    {} {store_type} {nullability}", self.columns[property.index()]);
                 if is_inline && property.is_primary_key() {
                     line.push_str(&format!(" CONSTRAINT {constraint} PRIMARY KEY"));

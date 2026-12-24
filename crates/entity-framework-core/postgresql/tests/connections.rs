@@ -392,6 +392,35 @@ async fn lost_connections() -> Result<()> {
     Ok(())
 }
 
+/// A context that keeps its connection open gets a new one, but not in the
+/// middle of a transaction.
+#[tokio::test]
+async fn an_open_connection_that_is_lost_is_replaced() -> Result<()> {
+    let Some((database, options)) = create(|_| {}).await? else { return Ok(()) };
+    let db = Db::new(options)?;
+    db.database().open_connection_async().await?;
+    for ends_with_commit in [true, false] {
+        database.execute(KILL).await;
+        wait_for_pids(&database, <[i32]>::is_empty).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(db.database().can_connect_async().await?);
+        assert_eq!(db.blogs.count_async().await?, 0);
+        // A transaction before it doesn't matter.
+        let transaction = db.database().begin_transaction_async().await?;
+        db.blogs.count_async().await?;
+        if ends_with_commit { transaction.commit_async().await? } else { transaction.rollback_async().await? }
+    }
+    let transaction = db.database().begin_transaction_async().await?;
+    db.blogs.count_async().await?;
+    database.execute(KILL).await;
+    for _ in 0..2 {
+        assert!(db.blogs.count_async().await.is_err());
+    }
+    drop(transaction);
+    assert_eq!(db.blogs.count_async().await?, 0);
+    Ok(())
+}
+
 /// A connection belongs to the runtime that opened it.
 #[test]
 fn every_runtime_has_its_own_connections() {

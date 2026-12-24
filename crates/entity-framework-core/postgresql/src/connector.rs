@@ -148,8 +148,8 @@ impl Target {
             answer => return Err(protocol_exception(format!("the answer {answer} to the request for SSL"))),
         }
         let Stream::Tcp(tcp) = stream else { return Ok(stream) };
-        let host = self.settings.host.trim_start_matches('[').trim_end_matches(']');
-        let name = ServerName::try_from(host.to_owned())
+        let host = &self.settings.host;
+        let name = ServerName::try_from(host.clone())
             .map_err(|_| Exception::argument("connection_string", format!("The host name '{host}' is invalid.")))?;
         let stream = TlsConnector::from(config.clone()).connect(name, tcp).await.map_err(|e| {
             npgsql_exception("Exception while performing SSL handshake").with_inner(Exception::io(e.to_string()))

@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use rustnet_entity_framework_core::metadata::Property;
+use rustnet_entity_framework_core::metadata::{EntityType, Property};
 use rustnet_entity_framework_core::query::{BinaryOperator, Method};
-use rustnet_entity_framework_core::storage::DatabaseFuture;
+use rustnet_entity_framework_core::storage::{Aggregate, DatabaseFuture};
 use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
@@ -280,8 +280,14 @@ pub trait IRelationalProvider: Send + Sync {
     }
 
     /// `GetColumnName()`: the column that a property is stored in.
-    fn column_name<'a>(&self, property: &'a Property) -> &'a str {
+    fn column_name<'a>(&self, entity_type: &EntityType, property: &'a Property) -> &'a str {
+        let _ = entity_type;
         property.column_name()
+    }
+
+    /// Whether the column of a property is created as `NULL`.
+    fn is_column_nullable(&self, property: &Property) -> bool {
+        property.is_nullable()
     }
 
     /// Whether every table has the column without declaring it, such as the
@@ -342,6 +348,18 @@ pub trait IRelationalProvider: Send + Sync {
         None
     }
 
+    /// The SQL for an aggregate of values with this type, or `None` for the
+    /// function of standard SQL.
+    fn translate_aggregate(
+        &self,
+        aggregate: Aggregate,
+        db_type: DbType,
+        value: &SqlExpression,
+    ) -> Option<SqlExpression> {
+        let _ = (aggregate, db_type, value);
+        None
+    }
+
     /// Whether a calculation without a result is null, and not an error or
     /// `NaN`: a division by zero, or infinity minus infinity.
     fn is_undefined_null(&self) -> bool {
@@ -399,14 +417,22 @@ pub trait IRelationalProvider: Send + Sync {
 
     /// `RelationalDatabaseCreator.Exists()`: whether the database exists. The
     /// connection may be open already.
-    fn exists<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken)
-    -> DatabaseFuture<'a, bool>;
+    fn exists<'a>(
+        &'a self,
+        connection: &'a dyn DbConnection,
+        timeout: Duration,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, bool>;
 
     /// `RelationalDatabaseCreator.Create()`: creates an empty database. The
     /// connection isn't open, because there was nothing to connect to. Returns
     /// false if somebody else has created it meanwhile.
-    fn create<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken)
-    -> DatabaseFuture<'a, bool>;
+    fn create<'a>(
+        &'a self,
+        connection: &'a dyn DbConnection,
+        timeout: Duration,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, bool>;
 
     /// Prepares a database that has no tables yet, before the first are
     /// created. Not called in a transaction of the application. `timeout` is

@@ -104,6 +104,9 @@ pub(crate) struct Session {
     pub(crate) id: u64,
     jobs: mpsc::UnboundedSender<Job>,
     status: Arc<Status>,
+    /// Whether a transaction was started, and neither committed nor rolled
+    /// back.
+    has_transaction: AtomicBool,
     pub(crate) opened: Instant,
 }
 
@@ -126,7 +129,7 @@ impl Session {
             clock: 0,
         };
         tokio::spawn(task.run(receiver));
-        Self { id, jobs, status, opened: Instant::now() }
+        Self { id, jobs, status, has_transaction: AtomicBool::new(false), opened: Instant::now() }
     }
 
     /// Whether the connection can still be used, as far as is known.
@@ -136,18 +139,37 @@ impl Session {
 
     pub(crate) async fn execute(&self, batch: Arc<DbBatch>, cancellation: Arc<Cancellation>) -> DbBatchResult {
         let kind = batch.kind;
+        let is_commit = batch.commands.iter().any(|c| &*c.text == COMMIT);
+        match kind {
+            BatchKind::BeginTransaction => self.has_transaction.store(true, Ordering::Release),
+            BatchKind::Rollback => self.has_transaction.store(false, Ordering::Release),
+            _ => {}
+        }
         let (reply, result) = oneshot::channel();
         // If the task is gone, so is `reply`, and `result` fails.
         let _ = self.jobs.send(Job::Run { batch, cancellation, reply: Some(reply) });
-        result.await.unwrap_or_else(|_| match kind {
+        let result = result.await.unwrap_or_else(|_| match kind {
             // The transaction has ended with the connection.
             BatchKind::Rollback => DbBatchResult::default(),
             _ => DbBatchResult::failed(self.status.error()),
-        })
+        });
+        if is_commit && result.error.is_none() || kind == BatchKind::BeginTransaction && result.error.is_some() {
+            self.has_transaction.store(false, Ordering::Release);
+        }
+        result
     }
 
     pub(crate) fn post(&self, batch: DbBatch) {
+        if batch.kind == BatchKind::Rollback {
+            self.has_transaction.store(false, Ordering::Release);
+        }
         let _ = self.jobs.send(Job::Run { batch: Arc::new(batch), cancellation: Arc::default(), reply: None });
+    }
+
+    /// Whether the connection is lost with a transaction that nobody has
+    /// rolled back yet.
+    pub(crate) fn has_lost_transaction(&self) -> bool {
+        !self.is_open() && self.has_transaction.load(Ordering::Acquire)
     }
 
     /// Rolls back what isn't committed. Returns false if the task has ended.

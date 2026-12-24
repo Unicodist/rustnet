@@ -177,8 +177,14 @@ impl NpgsqlConnectionStringBuilder {
             return Err(Exception::not_supported("Connecting to one of several hosts isn't supported."));
         }
         if !self.host.starts_with('/') {
-            // `host:port`, but not an IPv6 address.
-            if let Some((host, port)) = self.host.split_once(':').filter(|(_, port)| !port.contains(':')) {
+            // `[::1]:port`, `host:port`, but not an IPv6 address alone.
+            if let Some((host, rest)) = self.host.strip_prefix('[').and_then(|host| host.split_once(']')) {
+                if !rest.is_empty() {
+                    let port = rest.strip_prefix(':').and_then(|port| port.parse().ok());
+                    self.port = port.ok_or_else(|| invalid_value("Host", &self.host))?;
+                }
+                self.host = host.to_owned();
+            } else if let Some((host, port)) = self.host.split_once(':').filter(|(_, port)| !port.contains(':')) {
                 self.port = port.parse().map_err(|_| invalid_value("Host", &self.host))?;
                 self.host = host.to_owned();
             }
@@ -412,7 +418,7 @@ mod tests {
         for text in ["Hots=h", "Port=x", "Port=99999", "SSL Mode=On", "Pooling=1", "Timeout=-1", "Host"] {
             assert!(parse(text).is_err(), "{text}");
         }
-        for text in ["", "Host=a,b", "Host=a:b", "Host=a;Max Pool Size=0", "Host=a;Min Pool Size=101"] {
+        for text in ["", "Host=a,b", "Host=a:b", "Host=[::1]x", "Host=a;Max Pool Size=0", "Host=a;Min Pool Size=101"] {
             assert!(parse(text).unwrap().resolve().is_err(), "{text}");
         }
     }
@@ -423,6 +429,10 @@ mod tests {
         assert_eq!((builder.host.as_str(), builder.port, builder.database()), ("db", 5433, "u"));
         let builder = parse("Host=::1;Username=u;Database=d").unwrap().resolve().unwrap();
         assert_eq!((builder.host.as_str(), builder.port, builder.database()), ("::1", 5432, "d"));
+        for (text, port) in [("Host=[::1]", 5432), ("Host=[::1]:5433", 5433)] {
+            let builder = parse(text).unwrap().resolve().unwrap();
+            assert_eq!((builder.host.as_str(), builder.port), ("::1", port));
+        }
         let builder = parse("Host=/var/run:x").unwrap().resolve().unwrap();
         assert_eq!((builder.host.as_str(), builder.port), ("/var/run:x", 5432));
         assert!(!builder.username().is_empty());

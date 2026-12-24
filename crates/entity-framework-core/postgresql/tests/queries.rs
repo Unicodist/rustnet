@@ -482,6 +482,8 @@ async fn aggregates() -> Result<()> {
         assert_eq!(nothing.sum_async(|i| i.tax).await?, 0);
         assert_eq!(db.items.max_async(|i| i.cost).await?, decimal!(64.625));
         assert_eq!(db.items.average_async(|i| i.cost).await?.round_digits(10)?, (costs / 48).round_digits(10)?);
+        assert_eq!(db.items.max_async(|i| i.code).await?, f.items.iter().map(|i| i.code).max().unwrap());
+        assert_eq!(db.items.min_async(|i| i.code).await?, f.items.iter().map(|i| i.code).min().unwrap());
         assert_eq!(db.items.max_async(|i| i.big).await?, u64::MAX);
         assert!((db.items.average_async(|i| i.rating).await?.unwrap() - average).abs() < 1e-9);
         assert_eq!(db.items.average_async(|i| i.id).await?, 24.5);
@@ -659,9 +661,18 @@ async fn sql() -> Result<()> {
             (b.url.like_with_escape("a", '!'), r#""b"."url" LIKE $1 ESCAPE $2"#),
             (b.is_active.eq(b.rating.gt(1)), r#""b"."is_active" = (("b"."rating" > $1) IS TRUE)"#),
             (b.url.trim().eq("a"), r#"btrim("b"."url", E' \t\n\x0B\f\r') = $1"#),
-            (b.created.year().eq(1), r#"CAST(date_part('year', "b"."created" AT TIME ZONE 'UTC') AS integer) = $1"#),
-            (b.local.year().eq(1), r#"CAST(date_part('year', "b"."local") AS integer) = $1"#),
-            (b.local.second().eq(1), r#"CAST(floor(date_part('second', "b"."local")) AS integer) = $1"#),
+            (
+                b.created.year().eq(1),
+                r#"CASE "b"."created" AT TIME ZONE 'UTC' WHEN '-infinity' THEN 1 WHEN 'infinity' THEN 9999 ELSE CAST(date_part('year', "b"."created" AT TIME ZONE 'UTC') AS integer) END = $1"#,
+            ),
+            (
+                b.local.year().eq(1),
+                r#"CASE "b"."local" WHEN '-infinity' THEN 1 WHEN 'infinity' THEN 9999 ELSE CAST(date_part('year', "b"."local") AS integer) END = $1"#,
+            ),
+            (
+                b.local.second().eq(1),
+                r#"CASE "b"."local" WHEN '-infinity' THEN 0 WHEN 'infinity' THEN 59 ELSE CAST(floor(date_part('second', "b"."local")) AS integer) END = $1"#,
+            ),
             (
                 b.id.cast::<f64>().cast::<i32>().eq(1),
                 r#"CAST(trunc(CAST("b"."id" AS double precision)) AS integer) = $1"#,
@@ -784,5 +795,57 @@ async fn starts_with_can_use_an_index() -> Result<()> {
     let plan: String =
         raw.query(&format!("EXPLAIN {text}"), &[]).await.unwrap().iter().map(|r| r.get::<_, String>(0)).collect();
     assert!(plan.contains("names"), "{plan}");
+    Ok(())
+}
+
+/// The smallest and the largest values, which the server stores as infinity or
+/// can't calculate with in their own type.
+#[tokio::test]
+async fn limits() -> Result<()> {
+    #[derive(Debug, Entity, Default, Clone)]
+    struct Limit {
+        id: i32,
+        level: i16,
+        at: DateTime,
+        maybe: Option<DateTimeOffset>,
+        day: DateOnly,
+    }
+    #[derive(DbContext)]
+    struct Limits {
+        context: DbContext,
+        limits: DbSet<Limit>,
+    }
+    let Some(database) = TempDatabase::create().await else { return Ok(()) };
+    let smallest = Limit { level: i16::MIN, maybe: Some(DateTimeOffset::MIN_VALUE), ..Default::default() };
+    let largest = Limit {
+        level: i16::MAX,
+        at: DateTime::MAX_VALUE,
+        maybe: Some(DateTimeOffset::MAX_VALUE),
+        day: DateOnly::MAX_VALUE,
+        ..Default::default()
+    };
+    let usual = Limit { at: DateTime::new(2025, 3, 4)?.specify_kind(DateTimeKind::Utc), ..Default::default() };
+    for db in [
+        Limits::new(DbContextOptionsBuilder::new().use_in_memory_database("limits").options())?,
+        Limits::new(database.options())?,
+    ] {
+        db.database().ensure_created_async().await?;
+        db.limits.add_range([smallest.clone(), largest.clone(), usual.clone()])?;
+        db.save_changes_async().await?;
+        let ids = |query: Queryable<Limit>| async move {
+            let rows = query.order_by(|l| l.id).to_list_async().await?;
+            Ok::<_, rustnet_system::Exception>(rows.iter().map(|l| l.read().id).collect::<Vec<_>>())
+        };
+        let limits = &db.limits;
+        assert_eq!(ids(limits.where_(|l| l.at.year().eq(2025))).await?, [3]);
+        assert_eq!(ids(limits.where_(|l| l.at.month().ne(3))).await?, [1, 2]);
+        assert_eq!(ids(limits.where_(|l| l.at.year().eq(9999).and(l.at.day().eq(31)))).await?, [2]);
+        assert_eq!(ids(limits.where_(|l| l.at.hour().eq(23).and(l.at.second().eq(59)))).await?, [2]);
+        assert_eq!(ids(limits.where_(|l| l.maybe.year().eq(1))).await?, [1]);
+        assert_eq!(ids(limits.where_(|l| l.maybe.year().ne(1))).await?, [2, 3]);
+        assert_eq!(ids(limits.where_(|l| l.day.year().eq(1))).await?, [1, 3]);
+        assert_eq!(ids(limits.where_(|l| (-l.level).gt(5))).await?, [1]);
+        assert_eq!(ids(limits.where_(|l| (l.level - 1).lt(-32768))).await?, [1]);
+    }
     Ok(())
 }

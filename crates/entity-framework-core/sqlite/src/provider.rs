@@ -202,6 +202,7 @@ impl IRelationalProvider for SqliteProvider {
     fn exists<'a>(
         &'a self,
         connection: &'a dyn DbConnection,
+        _timeout: Duration,
         _token: &'a CancellationToken,
     ) -> DatabaseFuture<'a, bool> {
         Box::pin(async move {
@@ -233,7 +234,12 @@ impl IRelationalProvider for SqliteProvider {
     }
 
     /// Opening the connection has created the file.
-    fn create<'a>(&'a self, _: &'a dyn DbConnection, _: &'a CancellationToken) -> DatabaseFuture<'a, bool> {
+    fn create<'a>(
+        &'a self,
+        _: &'a dyn DbConnection,
+        _: Duration,
+        _: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, bool> {
         Box::pin(async { Ok(true) })
     }
 

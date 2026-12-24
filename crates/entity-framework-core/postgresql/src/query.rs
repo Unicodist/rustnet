@@ -1,6 +1,7 @@
 //! `NpgsqlStringMethodTranslator`, `NpgsqlDateTimeMemberTranslator` and others.
 
 use rustnet_entity_framework_core::query::{BinaryOperator, Method};
+use rustnet_entity_framework_core::storage::Aggregate;
 use rustnet_entity_framework_core::{DbType, DbValue};
 use rustnet_entity_framework_core_relational::storage::MethodArgument;
 use rustnet_entity_framework_core_relational::{Precedence, SqlExpression};
@@ -53,6 +54,21 @@ pub(crate) fn translate_binary(
         DbType::UInt64 if operator == BinaryOperator::Divide => Some(function("DIV", [left, right])),
         _ => None,
     }
+}
+
+/// There is no `min(uuid)`. The texts have the same order.
+pub(crate) fn translate_aggregate(
+    aggregate: Aggregate,
+    db_type: DbType,
+    value: &SqlExpression,
+) -> Option<SqlExpression> {
+    let name = match (db_type, aggregate) {
+        (DbType::Guid, Aggregate::Min) => "MIN",
+        (DbType::Guid, Aggregate::Max) => "MAX",
+        _ => return None,
+    };
+    let text = value.clone().cast("text").binary("COLLATE", raw("\"C\""), Precedence::Multiplicative);
+    Some(function(name, [text]).cast("uuid"))
 }
 
 /// `CAST` rounds, but C# drops the fraction.
@@ -127,13 +143,15 @@ pub(crate) fn translate_method(method: Method, arguments: &[MethodArgument<'_>])
 
 /// The parts of a date or time.
 fn translate_member(method: Method, argument: &MethodArgument<'_>) -> Option<SqlExpression> {
-    let part = match method {
-        Method::Year => "'year'",
-        Method::Month => "'month'",
-        Method::Day => "'day'",
-        Method::Hour => "'hour'",
-        Method::Minute => "'minute'",
-        Method::Second => "'second'",
+    // With the parts of the smallest and the largest date, which are stored as
+    // infinity.
+    let (part, smallest, largest) = match method {
+        Method::Year => ("'year'", "1", "9999"),
+        Method::Month => ("'month'", "1", "12"),
+        Method::Day => ("'day'", "1", "31"),
+        Method::Hour => ("'hour'", "0", "23"),
+        Method::Minute => ("'minute'", "0", "59"),
+        Method::Second => ("'second'", "0", "59"),
         _ => return None,
     };
     let has_zone = match argument.db_type {
@@ -146,10 +164,14 @@ fn translate_member(method: Method, argument: &MethodArgument<'_>) -> Option<Sql
     } else {
         argument.sql.clone()
     };
-    let part = function("date_part", [raw(part), value]);
+    let part = function("date_part", [raw(part), value.clone()]);
     // Seconds have a fraction.
     let part = if method == Method::Second { function("floor", [part]) } else { part };
-    Some(part.cast("integer"))
+    let part = part.cast("integer");
+    if argument.db_type == DbType::Time {
+        return Some(part);
+    }
+    Some(value.case([(raw("'-infinity'"), raw(smallest)), (raw("'infinity'"), raw(largest))], part))
 }
 
 /// Whether a column type is `timestamp without time zone`, which can also be

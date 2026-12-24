@@ -119,6 +119,22 @@ impl SqlExpression {
         self
     }
 
+    /// `CASE self WHEN value THEN result ... ELSE other END`
+    pub fn case(self, results: impl IntoIterator<Item = (Self, Self)>, other: Self) -> Self {
+        let mut parts = vec![Part::Text("CASE ".into())];
+        parts.extend(self.parts);
+        for (value, result) in results {
+            parts.push(Part::Text(" WHEN ".into()));
+            parts.extend(value.parts);
+            parts.push(Part::Text(" THEN ".into()));
+            parts.extend(result.parts);
+        }
+        parts.push(Part::Text(" ELSE ".into()));
+        parts.extend(other.parts);
+        parts.push(Part::Text(" END".into()));
+        Self { parts, precedence: Precedence::Primary }
+    }
+
     pub(crate) fn negate(self) -> Self {
         let mut parts = vec![Part::Text("-".into())];
         parts.extend(self.operand(Precedence::Primary, true));

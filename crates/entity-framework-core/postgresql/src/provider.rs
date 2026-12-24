@@ -3,9 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustnet_entity_framework_core::metadata::Property;
+use rustnet_entity_framework_core::metadata::{EntityType, Property, ValueGenerated};
 use rustnet_entity_framework_core::query::{BinaryOperator, Method};
-use rustnet_entity_framework_core::storage::DatabaseFuture;
+use rustnet_entity_framework_core::storage::{Aggregate, DatabaseFuture};
 use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
 use rustnet_entity_framework_core_relational::SqlExpression;
 use rustnet_entity_framework_core_relational::metadata::{RelationalModel, Table};
@@ -66,7 +66,8 @@ fn is_xmin(property: &Property) -> bool {
 }
 
 fn is_generated_integer(property: &Property) -> bool {
-    property.value_generated().for_add() && property.db_type().is_integer() && !is_xmin(property)
+    // One that also changes with updates needs a trigger.
+    property.value_generated() == ValueGenerated::OnAdd && property.db_type().is_integer()
 }
 
 /// The type of a column that counts by itself.
@@ -115,8 +116,13 @@ impl IRelationalProvider for NpgsqlProvider {
         }
     }
 
-    fn column_name<'a>(&self, property: &'a Property) -> &'a str {
-        if is_xmin(property) { "xmin" } else { property.column_name() }
+    fn column_name<'a>(&self, entity_type: &EntityType, property: &'a Property) -> &'a str {
+        // Views have no system columns.
+        if is_xmin(property) && !entity_type.is_view() { "xmin" } else { property.column_name() }
+    }
+
+    fn is_column_nullable(&self, property: &Property) -> bool {
+        property.is_nullable() && !is_generated_integer(property)
     }
 
     fn is_system_column(&self, property: &Property) -> bool {
@@ -154,6 +160,15 @@ impl IRelationalProvider for NpgsqlProvider {
         right: &SqlExpression,
     ) -> Option<SqlExpression> {
         query::translate_binary(operator, db_type, self.type_name(db_type), left, right)
+    }
+
+    fn translate_aggregate(
+        &self,
+        aggregate: Aggregate,
+        db_type: DbType,
+        value: &SqlExpression,
+    ) -> Option<SqlExpression> {
+        query::translate_aggregate(aggregate, db_type, value)
     }
 
     fn translate_cast(&self, operand: &SqlExpression, from: DbType, to: DbType) -> Option<SqlExpression> {
@@ -249,6 +264,7 @@ impl IRelationalProvider for NpgsqlProvider {
     fn exists<'a>(
         &'a self,
         connection: &'a dyn DbConnection,
+        timeout: Duration,
         token: &'a CancellationToken,
     ) -> DatabaseFuture<'a, bool> {
         Box::pin(async move {
@@ -263,7 +279,7 @@ impl IRelationalProvider for NpgsqlProvider {
                     let _opened = Opened(connection);
                     // The connection can come from the pool, and be lost
                     // without knowing it.
-                    run(connection, DbCommand::new("SELECT 1;"), connection.default_timeout(), token).await
+                    run(connection, DbCommand::new("SELECT 1;"), timeout, token).await
                 };
                 return match result.await {
                     Ok(_) => Ok(true),
@@ -282,6 +298,7 @@ impl IRelationalProvider for NpgsqlProvider {
     fn create<'a>(
         &'a self,
         connection: &'a dyn DbConnection,
+        timeout: Duration,
         token: &'a CancellationToken,
     ) -> DatabaseFuture<'a, bool> {
         Box::pin(async move {
@@ -290,7 +307,7 @@ impl IRelationalProvider for NpgsqlProvider {
             admin.open(token).await?;
             let _opened = Opened(&admin);
             let command = DbCommand::new(format!("CREATE DATABASE {name};"));
-            let is_new = match run(&admin, command, connection.default_timeout(), token).await {
+            let is_new = match run(&admin, command, timeout, token).await {
                 Err(error)
                     if matches!(
                         error.sql_state(),

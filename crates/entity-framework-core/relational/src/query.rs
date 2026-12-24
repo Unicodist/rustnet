@@ -243,6 +243,9 @@ impl<'a> QueryTranslator<'a> {
             return Err(self.not_ordered("aggregate", db_type));
         }
         let value = self.value(selector, alias)?;
+        if let Some(sql) = self.provider.translate_aggregate(aggregate, db_type, &value) {
+            return Ok(sql);
+        }
         Ok(match aggregate {
             Aggregate::Min => SqlExpression::function("MIN", [value]),
             Aggregate::Max => SqlExpression::function("MAX", [value]),
@@ -416,8 +419,17 @@ impl<'a> QueryTranslator<'a> {
             }
             ExpressionNode::Constant(value, _) => SqlExpression::parameter(value.clone()),
             ExpressionNode::Unary(UnaryOperator::Negate, operand) => {
-                self.check_calculation(operand.db_type(self.entity_type))?;
-                self.value(operand, alias)?.negate()
+                let from = operand.db_type(self.entity_type);
+                let to = match from {
+                    DbType::SByte | DbType::Byte | DbType::Int16 | DbType::UInt16 => DbType::Int32,
+                    other => other,
+                };
+                self.check_calculation(from)?;
+                let value = self.value(operand, alias)?;
+                // C# calculates with `int`, so the smallest `short` has an
+                // opposite.
+                let (from, to) = (self.provider.type_name(from), self.provider.type_name(to));
+                if from == to { value.negate() } else { value.cast(to).negate() }
             }
             ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => {
                 SqlExpression::function("COALESCE", [self.value(left, alias)?, self.value(right, alias)?])

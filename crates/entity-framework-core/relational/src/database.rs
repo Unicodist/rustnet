@@ -216,11 +216,13 @@ impl RelationalDatabase {
     }
 
     async fn exists(&self, token: &CancellationToken) -> Result<bool> {
-        self.provider().exists(&*self.connection.db, token).await
+        self.provider().exists(&*self.connection.db, self.connection.command_timeout, token).await
     }
 
     async fn ensure_created(&self, token: &CancellationToken) -> Result<bool> {
-        let is_new = !self.exists(token).await? && self.provider().create(&*self.connection.db, token).await?;
+        let connection = &self.connection;
+        let is_new = !self.exists(token).await?
+            && self.provider().create(&*connection.db, connection.command_timeout, token).await?;
         // Keeps a database in memory alive between the steps.
         let _lease = self.connection.open(token).await?;
         let created = self.create_tables(token).await?;
