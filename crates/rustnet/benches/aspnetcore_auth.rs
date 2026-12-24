@@ -73,8 +73,8 @@ fn requests(c: &mut Criterion) {
                 runtime.block_on(async {
                     stream.write_all(request.as_bytes()).await.unwrap();
                     let mut size = 0;
-                    // The end of the chunked body.
-                    while !buffer[..size].ends_with(b"0\r\n\r\n") {
+                    // The end of the body, with a declared length or in chunks.
+                    while !buffer[..size].ends_with(b"World!") && !buffer[..size].ends_with(b"0\r\n\r\n") {
                         size += stream.read(&mut buffer[size..]).await.unwrap();
                     }
                     assert!(buffer.starts_with(b"HTTP/1.1 200"));

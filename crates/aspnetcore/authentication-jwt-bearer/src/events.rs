@@ -24,7 +24,7 @@ type Event<C> = Option<Arc<dyn Fn(C) -> AuthenticationFuture<'static, ()> + Send
 /// // Browsers can't set headers on WebSocket requests.
 /// options.events.on_message_received(|context| async move {
 ///     let request = context.http_context().request();
-///     if request.path().starts_with_segments("/live") {
+///     if request.path().starts_with_segments("/live").is_some() {
 ///         if let Some(token) = request.query().get("access_token") {
 ///             context.set_token(token);
 ///         }
