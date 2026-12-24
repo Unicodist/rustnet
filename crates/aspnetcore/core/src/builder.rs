@@ -3,6 +3,7 @@
 use crate::WebApplication;
 use crate::application::Parts;
 use crate::web_host_service::{GenericWebHostService, Pipeline};
+use rustnet_aspnetcore_authentication::{AuthenticationBuilder, AuthenticationServiceCollectionExtensions};
 use rustnet_aspnetcore_http::IServer;
 use rustnet_aspnetcore_routing::RouteHandlerOptions;
 use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerOptions};
@@ -88,6 +89,12 @@ impl WebApplicationBuilder {
     /// providers and filters.
     pub fn logging(&mut self) -> LoggingBuilder<'_> {
         self.host.logging()
+    }
+
+    /// `Authentication`: adds the authentication services, and schemes with
+    /// the builder it returns, such as `add_jwt_bearer()`.
+    pub fn authentication(&mut self) -> AuthenticationBuilder<'_> {
+        self.host.services.add_authentication()
     }
 
     /// `Build()`: builds the application. Fails if a configuration source

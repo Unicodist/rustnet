@@ -13,6 +13,8 @@
 //! | `PathString`, `QueryString`, `HostString` | [`PathString`], [`QueryString`], [`HostString`] |
 //! | `HttpRequest.Body` | [`RequestBody`] |
 //! | `Endpoint`, `EndpointMetadataCollection` | [`Endpoint`], [`EndpointMetadataCollection`] |
+//! | `HttpContext.User`, `ClaimsPrincipal` | [`HttpContext::user`], [`ClaimsPrincipal`] |
+//! | `[Authorize]`, `[AllowAnonymous]` | [`AuthorizeAttribute`], [`AllowAnonymousAttribute`] |
 //! | `IResult`, `Results` | [`IResult`], [`Results`], [`Json`] |
 //! | `ProblemDetails`, `HttpValidationProblemDetails`, `AddProblemDetails`, `IProblemDetailsService`, `IProblemDetailsWriter` | [`ProblemDetails`], [`HttpValidationProblemDetails`], [`ProblemDetailsServiceCollectionExtensions`], [`IProblemDetailsService`], [`IProblemDetailsWriter`] |
 //! | `ReasonPhrases` | [`ReasonPhrases`] |
@@ -62,7 +64,9 @@ pub use collections::{QueryCollection, RouteValueDictionary};
 pub use context::{
     ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary, RequestServicesScope,
 };
-pub use endpoint::{Endpoint, EndpointMetadataCollection};
+pub use endpoint::{AllowAnonymousAttribute, AuthorizeAttribute, Endpoint, EndpointMetadataCollection};
+#[doc(hidden)]
+pub use endpoint::{AuthorizationInvoked, add_authorization_policy_type};
 pub use error::{BadHttpRequestExceptionExt, bad_http_request_exception};
 pub use headers::HeaderDictionary;
 /// The request method, `HttpMethods` in .NET.
@@ -74,5 +78,6 @@ pub use problem_details::{
     accepted_media_types,
 };
 pub use results::{HttpResult, IResult, Json, Results};
+pub use rustnet_security_claims::{Claim, ClaimTypes, ClaimValueTypes, ClaimsIdentity, ClaimsPrincipal};
 pub use server::IServer;
 pub use status_codes::{ReasonPhrases, StatusCodes};

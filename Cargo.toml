@@ -12,6 +12,8 @@ members = [
     "crates/net-http",
     "crates/net-http-json",
     "crates/linq-async",
+    "crates/security-claims",
+    "crates/identity-model",
     "crates/extensions/dependency-injection-abstractions",
     "crates/extensions/dependency-injection",
     "crates/extensions/dependency-injection-macros",
@@ -46,6 +48,9 @@ members = [
     "crates/aspnetcore/kestrel",
     "crates/aspnetcore/diagnostics",
     "crates/aspnetcore/core",
+    "crates/aspnetcore/authentication",
+    "crates/aspnetcore/authorization",
+    "crates/aspnetcore/authentication-jwt-bearer",
     "crates/rustnet",
     "crates/cli",
 ]
@@ -113,3 +118,8 @@ rustnet-aspnetcore-routing = { path = "crates/aspnetcore/routing", version = "0.
 rustnet-aspnetcore-server-kestrel = { path = "crates/aspnetcore/kestrel", version = "0.1.0" }
 rustnet-aspnetcore-diagnostics = { path = "crates/aspnetcore/diagnostics", version = "0.1.0" }
 rustnet-aspnetcore = { path = "crates/aspnetcore/core", version = "0.1.0" }
+rustnet-aspnetcore-authentication = { path = "crates/aspnetcore/authentication", version = "0.1.0" }
+rustnet-aspnetcore-authorization = { path = "crates/aspnetcore/authorization", version = "0.1.0" }
+rustnet-aspnetcore-authentication-jwt-bearer = { path = "crates/aspnetcore/authentication-jwt-bearer", version = "0.1.0" }
+rustnet-security-claims = { path = "crates/security-claims", version = "0.1.0" }
+rustnet-identity-model = { path = "crates/identity-model", version = "0.1.0" }
