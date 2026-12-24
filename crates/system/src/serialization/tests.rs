@@ -261,6 +261,33 @@ fn csv_and_toml() {
     assert_eq!(read("amount = 1.5\nday = 5"), expected);
     assert_eq!(read("amount = \"1.5\"\nday = \"friday\""), expected);
     assert_eq!(read("amount = 2\nday = 5").amount, decimal!(2));
+
+    // serde buffers the values of flattened and untagged types.
+    #[derive(Deserialize)]
+    struct Flattened {
+        #[serde(flatten)]
+        price: Price,
+    }
+    #[derive(Deserialize)]
+    struct Price {
+        amount: Decimal,
+        limit: Limit,
+    }
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(untagged)]
+    enum Limit {
+        Amount(Decimal),
+        Flag(bool),
+    }
+    for (limit, expected) in [
+        ("2", Limit::Amount(decimal!(2))),
+        ("0.5", Limit::Amount(decimal!(0.5))),
+        ("\"0.5\"", Limit::Amount(decimal!(0.5))),
+        ("true", Limit::Flag(true)),
+    ] {
+        let read: Flattened = toml::from_str(&format!("amount = 1.5\nlimit = {limit}")).unwrap();
+        assert_eq!((read.price.amount, read.price.limit), (decimal!(1.5), expected));
+    }
 }
 
 #[test]

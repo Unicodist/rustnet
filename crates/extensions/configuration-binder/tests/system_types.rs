@@ -99,6 +99,18 @@ fn uris() {
     assert_eq!(options, Api { base: uri(""), proxy: None, fallback: Some(uri("")), retries: 3 });
     config(&[("Base", "https://example.com"), ("Fallback", "/v2")]).bind(&mut options).unwrap();
     assert_eq!((options.base, options.fallback), (uri("https://example.com"), Some(uri("/v2"))));
+
+    // The same inside other types.
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct ProxyUri(Uri);
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Wrapped {
+        proxy: Option<ProxyUri>,
+        boxed: Option<Box<Uri>>,
+        other: Option<ProxyUri>,
+    }
+    let wrapped: Wrapped = config(&[("Proxy", ""), ("Boxed", ""), ("Other", "/v2")]).deserialize().unwrap();
+    assert_eq!(wrapped, Wrapped { proxy: None, boxed: None, other: Some(ProxyUri(uri("/v2"))) });
 }
 
 #[test]

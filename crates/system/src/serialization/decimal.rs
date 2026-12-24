@@ -4,13 +4,14 @@
 //! digits and the trailing zeros of `1.50`. `serde_json`'s raw values carry
 //! the text of the number instead.
 
-use super::{conversion_error, is_json, is_json_key};
+use super::{conversion_error, is_json, is_json_key, is_parameter};
 use crate::globalization::NumberStyles;
 use crate::{Decimal, INumberBase, Result};
 #[cfg(feature = "json")]
 use serde::de::MapAccess;
 use serde::de::{self, Deserialize, Deserializer, Visitor};
 use serde::ser::{Serialize, Serializer};
+use std::any::type_name;
 use std::fmt;
 
 /// Writes a JSON number with all the digits of the value, like
@@ -45,12 +46,25 @@ impl<'de> Deserialize<'de> for Decimal {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if is_json::<D::Error>() {
             json::read(deserializer)
+        } else if is_buffered::<D>() {
+            deserializer.deserialize_any(DecimalVisitor)
         } else {
             // Formats that guess types (YAML, CSV) then pass on the text, and
             // those with real numbers (TOML) still call the number visitors.
             deserializer.deserialize_str(DecimalVisitor)
         }
     }
+}
+
+/// Whether `D` holds a value that has been read already: what serde keeps for
+/// flattened, untagged and internally tagged types, or something like
+/// `serde_yaml::Value`. They know if it is a number and don't give it as a
+/// string.
+fn is_buffered<D>() -> bool {
+    let name = type_name::<D>();
+    name.contains("::ContentDeserializer<")
+        || name.contains("::ContentRefDeserializer<")
+        || name.ends_with("::value::Value")
 }
 
 /// Reads a sign, digits with a decimal point and an exponent, without white
@@ -77,8 +91,10 @@ impl<'de> Visitor<'de> for DecimalVisitor {
         if is_json::<E>() {
             return read_number(s);
         }
-        // Without thousands separators, as .NET's configuration binder.
-        Decimal::parse_styles(s, NumberStyles::FLOAT).map_err(|_| conversion_error("Decimal"))
+        // Without thousands separators but with exponents in .NET's
+        // configuration binder; the other way around in ASP.NET Core.
+        let styles = if is_parameter::<E>() { NumberStyles::NUMBER } else { NumberStyles::FLOAT };
+        Decimal::parse_styles(s, styles).map_err(|_| conversion_error("Decimal"))
     }
 
     fn visit_i64<E: de::Error>(self, value: i64) -> Result<Decimal, E> {

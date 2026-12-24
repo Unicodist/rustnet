@@ -2,8 +2,7 @@
 //! the way .NET's `TryParse`-based parameter binding does.
 
 use crate::{StatusCodes, bad_http_request_exception};
-use rustnet_system::globalization::DateTimeStyles;
-use rustnet_system::{DateTime, DateTimeOffset, Decimal, Exception, IParsable, Result};
+use rustnet_system::{Exception, Result};
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::forward_to_deserialize_any;
 use std::borrow::Cow;
@@ -67,6 +66,9 @@ impl ValueSource {
 }
 
 /// A failed binding: the client's fault, or a type that can't bind this way.
+///
+/// rustnet-system knows this type by its path: `DateTime`, `Decimal` and the
+/// like parse with ASP.NET Core's styles if this is the error.
 #[derive(Debug)]
 struct BindError {
     message: String,
@@ -277,32 +279,13 @@ impl<'a> Values<'_, 'a> {
     }
 }
 
-/// The name of `T` if it is one of rustnet's own types (`DateTime`), which
-/// the binder treats specially. By name, because the visitors' value types
+/// The name of `T` if it is one of rustnet's own types (`DateTime`), for
+/// the error message. By name, because the visitors' value types
 /// aren't `'static`.
 fn system_type<T>() -> Option<&'static str> {
     let name = std::any::type_name::<T>();
     let name = name.strip_prefix("rustnet_system::").or_else(|| name.strip_prefix("rustnet_uri::"))?;
     name.rsplit("::").next()
-}
-
-/// Reads `text` with the styles .NET binds parameters with, and gives the
-/// value back in a form that only reads one way. `None` if it isn't valid.
-///
-/// A `DateTime` with an offset becomes UTC, a `DateTimeOffset` without one
-/// is UTC whatever the server's time zone, and a `Decimal` may have
-/// thousands separators but no exponent.
-fn with_parameter_styles<'t>(type_name: &str, text: Cow<'t, str>) -> Option<Cow<'t, str>> {
-    let white_space = DateTimeStyles::ALLOW_WHITE_SPACES;
-    let formatted = match type_name {
-        "DateTime" => DateTime::parse_styles(&text, white_space | DateTimeStyles::ADJUST_TO_UNIVERSAL)
-            .and_then(|value| value.to_string_format("o")),
-        "DateTimeOffset" => DateTimeOffset::parse_styles(&text, white_space | DateTimeStyles::ASSUME_UNIVERSAL)
-            .and_then(|value| value.to_string_format("o")),
-        "Decimal" => Decimal::parse(&text).map(|value| value.to_string()),
-        _ => return Some(text),
-    };
-    formatted.ok().map(Cow::Owned)
 }
 
 macro_rules! parse_values {
@@ -323,9 +306,7 @@ impl<'de> de::Deserializer<'de> for Values<'_, '_> {
         let Some(name) = system_type::<V::Value>() else {
             return visitor.visit_str(&self.text());
         };
-        with_parameter_styles(name, self.text())
-            .ok_or_else(|| self.failed(name))
-            .and_then(|text| visitor.visit_str(&text).map_err(|_: BindError| self.failed(name)))
+        visitor.visit_str(&self.text()).map_err(|_: BindError| self.failed(name))
     }
 
     parse_values! {
@@ -667,7 +648,10 @@ mod tests {
     /// The expected values are what .NET 10 binds.
     #[test]
     fn system_types() {
-        use rustnet_system::{DateOnly, DateTimeKind, DayOfWeek, Guid, TimeOnly, TimeSpan, Version, decimal};
+        use rustnet_system::{
+            DateOnly, DateTime, DateTimeKind, DateTimeOffset, DayOfWeek, Decimal, Guid, TimeOnly, TimeSpan, Version,
+            decimal,
+        };
         use rustnet_uri::Uri;
 
         fn bind<T: DeserializeOwned>(text: &str) -> Result<T> {
@@ -709,6 +693,28 @@ mod tests {
         }
         let query: Query = from_pairs(ValueSource::Query, vec![("day", "2026-12-24"), ("day", "2026-12-25")]).unwrap();
         assert_eq!(query.day.len(), 2);
+
+        // serde buffers the values of flattened types.
+        #[derive(Deserialize)]
+        struct Range {
+            from: DateTimeOffset,
+            at: DateTime,
+            min: Decimal,
+        }
+        #[derive(Deserialize)]
+        struct Flattened {
+            #[serde(flatten)]
+            range: Range,
+        }
+        let bind_flattened = |min| {
+            let pairs = vec![("from", "2026-12-24T10:32"), ("at", "2026-12-24T10:32+05:45"), ("min", min)];
+            from_pairs::<Flattened>(ValueSource::Query, pairs)
+        };
+        let range = bind_flattened("1,234.50").unwrap().range;
+        assert_eq!((range.from.utc_date_time(), range.from.total_offset_minutes()), (utc(10, 32), 0));
+        assert_eq!((range.at, range.at.kind()), (utc(4, 47), DateTimeKind::Utc));
+        assert_eq!(range.min, decimal!(1234.50));
+        assert!(bind_flattened("1e3").is_err());
 
         for (error, name) in [
             (bind::<Guid>("x").unwrap_err(), "Guid"),

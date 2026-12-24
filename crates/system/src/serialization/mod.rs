@@ -42,6 +42,16 @@ fn is_json_key<S: Serializer>() -> bool {
     is_json::<S::Error>() && typeid::of::<S::SerializeStruct>() == typeid::of::<Impossible<S::Ok, S::Error>>()
 }
 
+/// Whether `E` is the error of ASP.NET Core's parameter binding (route
+/// values, queries and headers), which parses with styles of its own. By the
+/// error, because serde passes it on where it buffers values, as for
+/// `#[serde(flatten)]`. The tests of `rustnet-aspnetcore-http` would notice
+/// if the name changed.
+#[inline]
+fn is_parameter<E>() -> bool {
+    type_name::<E>() == "rustnet_aspnetcore_http::values::BindError"
+}
+
 /// The message of .NET's `JsonException`. It leaves the value out, which may
 /// be a secret in a configuration.
 pub fn conversion_error<E: de::Error>(type_name: &str) -> E {
@@ -60,6 +70,12 @@ trait JsonString: Sized {
 
     /// `Parse`, for text that isn't JSON.
     fn read_text(s: &str) -> Result<Self>;
+
+    /// Reads a route, query or header value with the styles of
+    /// `ParameterBindingMethodCache.cs`.
+    fn read_parameter(s: &str) -> Result<Self> {
+        Self::read_text(s)
+    }
 }
 
 struct StringVisitor<T>(PhantomData<T>);
@@ -72,7 +88,13 @@ impl<T: JsonString> Visitor<'_> for StringVisitor<T> {
     }
 
     fn visit_str<E: de::Error>(self, s: &str) -> Result<T, E> {
-        let value = if is_json::<E>() { T::read_json(s) } else { T::read_text(s).ok() };
+        let value = if is_json::<E>() {
+            T::read_json(s)
+        } else if is_parameter::<E>() {
+            T::read_parameter(s).ok()
+        } else {
+            T::read_text(s).ok()
+        };
         value.ok_or_else(|| conversion_error(T::NAME))
     }
 }
@@ -132,6 +154,11 @@ impl JsonString for DateTime {
             None => DateTime::parse_styles(s, DateTimeStyles::ROUNDTRIP_KIND),
         }
     }
+
+    /// A value with an offset becomes UTC.
+    fn read_parameter(s: &str) -> Result<Self> {
+        DateTime::parse_styles(s, DateTimeStyles::ALLOW_WHITE_SPACES | DateTimeStyles::ADJUST_TO_UNIVERSAL)
+    }
 }
 
 impl JsonString for DateTimeOffset {
@@ -150,6 +177,11 @@ impl JsonString for DateTimeOffset {
             Some(value) => Ok(value),
             None => DateTimeOffset::parse(s),
         }
+    }
+
+    /// A value without an offset is UTC, whatever the server's time zone.
+    fn read_parameter(s: &str) -> Result<Self> {
+        DateTimeOffset::parse_styles(s, DateTimeStyles::ALLOW_WHITE_SPACES | DateTimeStyles::ASSUME_UNIVERSAL)
     }
 }
 

@@ -26,7 +26,8 @@ impl Serialize for DayOfWeek {
     }
 }
 
-/// Reads the number or the name of a day, in any case.
+/// Reads the number or the name of a day, in any case. A text format with
+/// enum values of its own, such as RON, has to hold a string.
 ///
 /// Needs the `serde` feature.
 impl<'de> Deserialize<'de> for DayOfWeek {
