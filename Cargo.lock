@@ -2104,6 +2104,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-text-regular-expressions"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "rustnet-system",
+]
+
+[[package]]
 name = "rustnet-threading"
 version = "0.1.0"
 dependencies = [
