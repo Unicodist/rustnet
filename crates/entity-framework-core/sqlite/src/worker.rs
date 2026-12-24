@@ -278,8 +278,9 @@ fn run_batch(
             BatchKind::Rollback => DbBatchResult::default(),
             _ => DbBatchResult::failed(transaction_completed()),
         };
-    } else if batch.transaction.is_none() && is_in_transaction && batch.kind != BatchKind::Query {
-        // Of another context, which can roll it back.
+    } else if batch.transaction.is_none() && is_in_transaction {
+        // Of another context, which can roll it back. Reading fails too, as
+        // in .NET: it would see what may never be committed.
         return DbBatchResult::failed(Exception::invalid_operation(
             "Execute requires the command to have a transaction object when the connection assigned to the command is \
              in a pending local transaction. The Transaction property of the command has not been initialized.",

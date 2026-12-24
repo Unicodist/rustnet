@@ -69,8 +69,8 @@ pub enum BatchKind {
     Query,
     /// They change something.
     Update,
-    /// The first statement starts the [transaction](DbBatch::transaction).
-    /// The others change something in it, and can end it.
+    /// The statements start the [transaction](DbBatch::transaction), and may
+    /// also use and end it.
     BeginTransaction,
     /// The one statement rolls the [transaction](DbBatch::transaction) back.
     /// If it is no longer active, there is nothing to do: that is no error,
@@ -88,8 +88,8 @@ pub struct DbBatch {
     pub kind: BatchKind,
     /// The transaction they are part of. When it is no longer active, for
     /// example because the database rolled it back after an error, the driver
-    /// must fail instead of running them. Without one, an update must fail if
-    /// a transaction is active: another context, which shares the connection,
+    /// must fail instead of running them. Without one, it must fail if a
+    /// transaction is active: another context, which shares the connection,
     /// could roll it back.
     pub transaction: Option<TransactionId>,
     /// `CommandTimeout` of each statement. Zero means no limit.

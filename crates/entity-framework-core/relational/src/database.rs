@@ -213,7 +213,11 @@ impl RelationalDatabase {
         }
         // It would end with the database.
         if let Some(transaction) = self.connection.current_transaction() {
-            transaction.rollback(token).await?;
+            let result = transaction.rollback(token).await;
+            // An error can also mean that it had ended before.
+            if self.connection.current_transaction().is_some() {
+                result?;
+            }
         }
         self.provider().delete(&*self.connection.db, self.connection.command_timeout, token).await?;
         Ok(true)

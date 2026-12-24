@@ -237,7 +237,7 @@ impl IRelationalProvider for SqliteProvider {
             // A database in memory is gone now, unless another connection
             // shares it. Those who keep this one open get a new one.
             let _opened = Opened::open(connection, token).await?;
-            drop_everything(connection, timeout, token).await
+            drop_everything(connection, self.settings()?.foreign_keys.unwrap_or(true), timeout, token).await
         })
     }
 }
@@ -258,22 +258,34 @@ impl Drop for Opened<'_> {
     }
 }
 
-/// Rolls a transaction back when it is dropped, if it hasn't ended.
-struct RollbackOnDrop<'a>(&'a dyn DbConnection, TransactionId);
+/// When it is dropped, rolls a transaction back if it hasn't ended, and turns
+/// foreign keys on again.
+struct Restore<'a> {
+    connection: &'a dyn DbConnection,
+    transaction: TransactionId,
+    foreign_keys: bool,
+}
 
-impl Drop for RollbackOnDrop<'_> {
+impl Drop for Restore<'_> {
     fn drop(&mut self) {
-        self.0.post(DbBatch {
-            commands: vec![DbCommand::new("ROLLBACK;")],
-            kind: BatchKind::Rollback,
-            transaction: Some(self.1),
-            timeout: Duration::ZERO,
-        });
+        let post = |text: &str, kind, transaction| {
+            let commands = vec![DbCommand::new(text)];
+            self.connection.post(DbBatch { commands, kind, transaction, timeout: Duration::ZERO });
+        };
+        post("ROLLBACK;", BatchKind::Rollback, Some(self.transaction));
+        if self.foreign_keys {
+            post("PRAGMA foreign_keys = 1;", BatchKind::Update, None);
+        }
     }
 }
 
 /// Empties a database in memory.
-async fn drop_everything(connection: &dyn DbConnection, timeout: Duration, token: &CancellationToken) -> Result<()> {
+async fn drop_everything(
+    connection: &dyn DbConnection,
+    foreign_keys: bool,
+    timeout: Duration,
+    token: &CancellationToken,
+) -> Result<()> {
     // Virtual tables first, because they drop the tables they consist of.
     let command = DbCommand {
         columns: Arc::new([DbType::String, DbType::String]),
@@ -286,8 +298,9 @@ async fn drop_everything(connection: &dyn DbConnection, timeout: Duration, token
     if rows.is_empty() {
         return Ok(());
     }
-    // Foreign keys are checked at the end, when no table is left.
-    let mut commands = vec![DbCommand::new("BEGIN IMMEDIATE;"), DbCommand::new("PRAGMA defer_foreign_keys = 1;")];
+    // With foreign keys, a table would be emptied first, which can refer to
+    // one that is gone. They can't be turned off in a transaction.
+    let mut commands = vec![DbCommand::new("PRAGMA foreign_keys = 0;"), DbCommand::new("BEGIN IMMEDIATE;")];
     for row in rows {
         if let [DbValue::String(kind), DbValue::String(name)] = &row[..] {
             let name = SqliteSqlGenerationHelper.delimit_identifier(name);
@@ -296,7 +309,7 @@ async fn drop_everything(connection: &dyn DbConnection, timeout: Duration, token
     }
     commands.push(DbCommand::new("COMMIT;"));
     let id = TransactionId::next();
-    let _rollback = RollbackOnDrop(connection, id);
+    let _restore = Restore { connection, transaction: id, foreign_keys };
     let batch = DbBatch { commands, kind: BatchKind::BeginTransaction, transaction: Some(id), timeout };
     connection.execute(Arc::new(batch), token).await.error.map_or(Ok(()), Err)
 }

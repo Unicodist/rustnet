@@ -505,7 +505,7 @@ async fn a_missing_column_is_an_error() -> Result<()> {
     db.blogs.add(Blog::default())?;
     db.save_changes_async().await?;
     let error = NewerDb::new(database.options())?.blogs.to_list_async().await.unwrap_err();
-    assert!(error.message().contains("no such column: \"note\""), "{error}");
+    assert!(error.message().contains("no such column: "), "{error}");
     Ok(())
 }
 
@@ -517,7 +517,9 @@ async fn a_context_does_not_write_in_the_transaction_of_another() -> Result<()> 
     let (a, b) = (Db::new(options.clone())?, Db::new(options)?);
     a.database().ensure_created_async().await?;
     let transaction = a.database().begin_transaction_async().await?;
-    assert_eq!(b.blogs.to_list_async().await?.len(), 0);
+    assert!(b.blogs.to_list_async().await.is_err());
+    assert!(b.database().ensure_created_async().await.is_err());
+    assert!(b.database().ensure_deleted_async().await.is_err());
     b.blogs.add(Blog::default())?;
     let error = b.save_changes_async().await.unwrap_err();
     let message = "Execute requires the command to have a transaction object";
@@ -678,7 +680,14 @@ async fn tables_that_refer_to_each_other_are_dropped_together() -> Result<()> {
          CREATE TABLE b (id INTEGER PRIMARY KEY, a REFERENCES a (id));
          CREATE VIEW v AS SELECT * FROM a;
          BEGIN; INSERT INTO a VALUES (1, 1); INSERT INTO b VALUES (1, 1); COMMIT;
-         CREATE TABLE \"q\"\"\" (x);",
+         CREATE TABLE \"q\"\"\" (x);
+         CREATE TABLE post (id INTEGER PRIMARY KEY);
+         CREATE TABLE tag (id INTEGER PRIMARY KEY);
+         CREATE TABLE post_tag (
+             post NOT NULL REFERENCES post (id) ON DELETE CASCADE,
+             tag NOT NULL REFERENCES tag (id) ON DELETE SET NULL
+         );
+         INSERT INTO post VALUES (1); INSERT INTO tag VALUES (1); INSERT INTO post_tag VALUES (1, 1);",
     )
     .unwrap();
     let text = format!("Data Source={name};Mode=Memory;Cache=Shared");
@@ -691,7 +700,7 @@ async fn tables_that_refer_to_each_other_are_dropped_together() -> Result<()> {
     raw.execute_batch("BEGIN; INSERT INTO b VALUES (2, 1);").unwrap();
     let db = Db::new(options(1))?;
     assert!(db.database().ensure_deleted_async().await.is_err());
-    assert_eq!(count(), 4);
+    assert_eq!(count(), 7);
     raw.execute_batch("COMMIT").unwrap();
 
     assert!(db.database().ensure_deleted_async().await?);

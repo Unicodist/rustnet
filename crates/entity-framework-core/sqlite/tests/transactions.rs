@@ -347,6 +347,19 @@ async fn a_context_goes_on_after_a_commit_that_was_dropped() -> Result<()> {
     db.blogs.add(blog("b"))?;
     db.save_changes_async().await?;
     assert_eq!(database.count("blogs"), 2);
+
+    // Deleting the database doesn't mind either.
+    let transaction = db.database().begin_transaction_async().await?;
+    db.blogs.add(blog("c"))?;
+    db.save_changes_async().await?;
+    {
+        let mut commit = std::pin::pin!(transaction.commit_async());
+        std::future::poll_fn(|cx| Poll::Ready(commit.as_mut().poll(cx).is_ready())).await;
+        while database.count("blogs") == 2 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    assert!(db.database().ensure_deleted_async().await?);
     Ok(())
 }
 
