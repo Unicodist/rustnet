@@ -53,7 +53,7 @@ pub use status_code_pages::{
     StatusCodePagesOptions, StatusCodeReExecuteFeature,
 };
 
-use rustnet_aspnetcore_http::{ApplicationBuilder, HttpContext, StatusCodes};
+use rustnet_aspnetcore_http::{ApplicationBuilder, BadHttpRequestExceptionExt, HttpContext, StatusCodes};
 use rustnet_aspnetcore_routing::{EndpointDataSource, EndpointRoutingApplicationBuilderExtensions};
 use rustnet_extensions_dependency_injection_abstractions::{IServiceProvider, ServiceProviderExt};
 use rustnet_extensions_logging_abstractions::{ILogger, ILoggerFactory, NullLogger, log_debug};
@@ -89,7 +89,11 @@ fn routing_branch(app: &ApplicationBuilder) -> ApplicationBuilder {
 /// Whether `error` only says that the client disconnected. Then there is
 /// nobody to answer: it is logged, and the response becomes a 499.
 fn client_left(context: &HttpContext, error: &Exception, logger: &dyn ILogger) -> Result<bool> {
-    let canceled = error.is(&ExceptionKind::OperationCanceledException) || error.is(&ExceptionKind::IOException);
+    // A body that ends early is a `BadHttpRequestException`, in .NET a kind of
+    // `IOException`.
+    let canceled = error.is(&ExceptionKind::OperationCanceledException)
+        || error.is(&ExceptionKind::IOException)
+        || error.bad_request_status_code().is_some();
     if !canceled || !context.request_aborted().is_cancellation_requested() {
         return Ok(false);
     }

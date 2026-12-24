@@ -345,32 +345,48 @@ async fn failures_after_the_start_are_passed_on() {
 
 #[tokio::test]
 async fn a_client_that_left_is_not_an_error() {
-    let app = TestApp::with_problem_details();
-    let status = Arc::new(AtomicU32::new(0));
-    let seen = status.clone();
-    app.use_(move |context, next| {
-        let seen = seen.clone();
-        async move {
-            let result = next.invoke(context.clone()).await;
-            seen.store(context.response().status_code().into(), Ordering::SeqCst);
-            result
+    // What reading fails with: a canceled token, a socket, or a body that
+    // ended early.
+    let errors: [fn() -> Exception; 3] = [
+        Exception::operation_canceled,
+        || Exception::of_kind(ExceptionKind::IOException, "reset"),
+        || bad_http_request_exception("Unexpected end of request content.", 400),
+    ];
+    for error in errors {
+        for developer in [false, true] {
+            let app = TestApp::with_problem_details();
+            let status = Arc::new(AtomicU32::new(0));
+            let seen = status.clone();
+            app.use_(move |context, next| {
+                let seen = seen.clone();
+                async move {
+                    let result = next.invoke(context.clone()).await;
+                    seen.store(context.response().status_code().into(), Ordering::SeqCst);
+                    result
+                }
+            });
+            if developer {
+                app.use_developer_exception_page();
+            } else {
+                app.use_exception_handler();
+            }
+            app.map_get("/wait", move |token: CancellationToken| async move {
+                while !token.is_cancellation_requested() {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                Err::<(), _>(error())
+            });
+            let app = app.start();
+            let request = http::Request::builder().uri("/wait").body(RequestBody::empty()).unwrap();
+            let mut running = Box::pin(app.app.process_request(request, Arc::default(), 1));
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(20), &mut running).await.is_err());
+            drop(running);
+            app.app.wait_for_detached_requests().await;
+            assert_eq!(status.load(Ordering::SeqCst), 499);
+            let name = if developer { "DeveloperExceptionPageMiddleware" } else { "ExceptionHandlerMiddleware" };
+            assert_eq!(app.take_log(), [format!("{name}[4]")]);
         }
-    });
-    app.use_exception_handler();
-    app.map_get("/wait", |token: CancellationToken| async move {
-        while !token.is_cancellation_requested() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
-        token.throw_if_cancellation_requested()
-    });
-    let app = app.start();
-    let request = http::Request::builder().uri("/wait").body(RequestBody::empty()).unwrap();
-    let mut running = Box::pin(app.app.process_request(request, Arc::default(), 1));
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(20), &mut running).await.is_err());
-    drop(running);
-    app.app.wait_for_detached_requests().await;
-    assert_eq!(status.load(Ordering::SeqCst), 499);
-    assert_eq!(app.take_log(), ["ExceptionHandlerMiddleware[4]"]);
+    }
 }
 
 #[derive(Injectable)]
@@ -424,7 +440,7 @@ async fn status_code_pages_fill_empty_error_responses() {
     let app = TestApp::new();
     app.use_status_code_pages();
     app.map_get("/own", || Results::not_found_with("mine"));
-    app.map_get("/skipped", || Results::not_found()).with_metadata(SkipStatusCodePages);
+    app.map_get("/skipped", Results::not_found).with_metadata(SkipStatusCodePages);
     app.map_get("/disabled", |context: HttpContext| {
         context.features().get::<StatusCodePagesFeature>().unwrap().set_enabled(false);
         Results::not_found()
