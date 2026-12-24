@@ -103,6 +103,7 @@ pub struct EntityType {
     pub(crate) index: usize,
     pub(crate) table_name: String,
     pub(crate) schema: Option<String>,
+    pub(crate) is_view: bool,
     pub(crate) properties: Vec<Property>,
     pub(crate) key: Vec<usize>,
     pub(crate) key_set: PropertySet,
@@ -126,9 +127,15 @@ impl EntityType {
         self.index
     }
 
-    /// `GetTableName()`
+    /// `GetTableName()`, or `GetViewName()` for a [view](Self::is_view).
     pub fn table_name(&self) -> &str {
         &self.table_name
+    }
+
+    /// Whether the entities are read from a view that isn't created with the
+    /// tables: `to_view` was called. They can't be saved.
+    pub fn is_view(&self) -> bool {
+        self.is_view
     }
 
     /// `GetSchema()`
@@ -147,7 +154,14 @@ impl EntityType {
         self.properties.iter().find(|p| p.name == name)
     }
 
-    /// `FindPrimaryKey().Properties`
+    /// `FindPrimaryKey() == null`: whether the type has no key, so that its
+    /// entities can be read but not tracked.
+    pub fn is_keyless(&self) -> bool {
+        self.key.is_empty()
+    }
+
+    /// `FindPrimaryKey().Properties`. Empty for a [keyless](Self::is_keyless)
+    /// type.
     pub fn key_properties(&self) -> impl ExactSizeIterator<Item = &Property> + Clone {
         self.key.iter().map(|i| &self.properties[*i])
     }

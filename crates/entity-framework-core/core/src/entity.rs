@@ -2,7 +2,6 @@
 
 use std::any::Any;
 use std::fmt;
-use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +10,7 @@ use rustnet_system::{Exception, Result};
 
 use crate::metadata::EntityDefinition;
 use crate::property_set::PropertySet;
+use crate::query::MemberExpression;
 use crate::value::{DbValue, PropertyValue};
 
 /// A type that maps to a table: a plain struct with `#[derive(Entity)]`.
@@ -36,10 +36,18 @@ use crate::value::{DbValue, PropertyValue};
 /// | `[Column("blog_url", TypeName = "varchar(200)")]` | `#[column("blog_url", type_name = "varchar(200)")]` |
 /// | `[Required]` | `#[required]`, on an `Option` that must have a value when it is saved |
 /// | `[MaxLength(200)]` | `#[max_length(200)]` |
+/// | `[Keyless]` | `#[keyless]` on the struct: its rows can only be read |
 /// | `[NotMapped]` | `#[not_mapped]`; the field gets its `Default` when an entity is read |
 /// | `[DatabaseGenerated(DatabaseGeneratedOption.Identity)]` | `#[database_generated(identity)]`, `(computed)` or `(none)` |
 /// | `[ConcurrencyCheck]` | `#[concurrency_check]` |
 /// | `[Timestamp]` | `#[timestamp]` |
+///
+/// ```compile_fail
+/// # use rustnet_entity_framework_core::Entity;
+/// #[derive(Entity)]
+/// #[keyless]
+/// struct Total { #[key] id: i32 } // error: a `#[keyless]` entity can't have a key
+/// ```
 ///
 /// A property named `id` or `{type}_id` is the key when no field has `#[key]`.
 #[diagnostic::on_unimplemented(
@@ -70,46 +78,6 @@ pub trait Entity: Sized + Send + Sync + 'static {
     fn from_values(values: &[DbValue]) -> Result<Self>;
 }
 
-/// `System.Linq.Expressions.MemberExpression`: names the property `T` of the
-/// entity `E`. `#[derive(Entity)]` makes one for every property, so
-/// `|b| b.url` can say which property is meant.
-pub struct MemberExpression<E, T> {
-    index: usize,
-    name: &'static str,
-    _types: PhantomData<fn(&E) -> T>,
-}
-
-impl<E, T> MemberExpression<E, T> {
-    /// For implementations of [`Entity`]: the property at `index`.
-    pub const fn new(index: usize, name: &'static str) -> Self {
-        Self { index, name, _types: PhantomData }
-    }
-
-    /// The position of the property in the entity.
-    pub fn index(&self) -> usize {
-        self.index
-    }
-
-    /// The name of the property.
-    pub fn name(&self) -> &'static str {
-        self.name
-    }
-}
-
-impl<E, T> Clone for MemberExpression<E, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<E, T> Copy for MemberExpression<E, T> {}
-
-impl<E, T> fmt::Debug for MemberExpression<E, T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "MemberExpression({})", self.name)
-    }
-}
-
 /// One member or a tuple of them: what `|o| (o.order_id, o.product_id)`
 /// returns.
 pub trait MemberSelection<E> {
@@ -119,7 +87,7 @@ pub trait MemberSelection<E> {
 
 impl<E, T> MemberSelection<E> for MemberExpression<E, T> {
     fn indexes(&self) -> Vec<usize> {
-        vec![self.index]
+        vec![self.index()]
     }
 }
 
@@ -129,7 +97,7 @@ macro_rules! tuple_selection {
             #[allow(non_snake_case)]
             fn indexes(&self) -> Vec<usize> {
                 let ($($name,)+) = self;
-                vec![$($name.index),+]
+                vec![$($name.index()),+]
             }
         }
     };

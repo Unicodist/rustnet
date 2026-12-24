@@ -301,6 +301,14 @@ impl StateManager {
         state: EntityState,
         database: &dyn IDatabase,
     ) -> Result<()> {
+        if entity_type.is_keyless() {
+            // CoreStrings.KeylessTypeTracked
+            return Err(Exception::invalid_operation(format!(
+                "Unable to track an instance of type '{}' because it does not have a primary key. Only entity types \
+                 with a primary key may be tracked.",
+                entity_type.name
+            )));
+        }
         let mut original = entity.values(entity_type.properties.len())?;
         let mut temporary = Vec::new();
         let mut generated = Vec::new();
@@ -345,6 +353,10 @@ impl StateManager {
         row: Vec<DbValue>,
         new_entity: impl FnOnce(&[DbValue]) -> Result<Arc<dyn EntityCell>>,
     ) -> Result<Arc<dyn EntityCell>> {
+        // A view can have rows without a key, which would all be one entity.
+        if let Some(property) = entity_type.key_properties().find(|p| row[p.index()].is_null()) {
+            return Err(null_key(entity_type, property));
+        }
         let key = Key::of(entity_type, &row);
         if let Some(id) = self.identity_map.get(&(entity_type.index, key.clone())) {
             return Ok(self.entries[id].entity.clone());

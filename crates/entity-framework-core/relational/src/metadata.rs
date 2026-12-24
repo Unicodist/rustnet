@@ -24,7 +24,7 @@ pub struct Table {
     /// Quoted, by the index of the property.
     pub(crate) columns: Vec<String>,
     pub(crate) column_types: Arc<[DbType]>,
-    pub(crate) select_all: Arc<str>,
+    /// Has no meaning for a keyless type, which nothing is found in by key.
     pub(crate) select_by_key: Arc<str>,
 }
 
@@ -36,7 +36,11 @@ impl RelationalModel {
         let mut tables = Vec::with_capacity(model.entity_types().len());
         for entity_type in model.entity_types() {
             let table = Table::new(entity_type, sql);
-            if let Some(other) = by_name.insert(normalize(&table.delimited_name), entity_type) {
+            // Several types can read from one view, or with `to_view` from the
+            // table of another type.
+            let is_table = !entity_type.is_view();
+            let other = is_table.then(|| by_name.insert(normalize(&table.delimited_name), entity_type)).flatten();
+            if let Some(other) = other {
                 // RelationalStrings.IncompatibleTableNoRelationship
                 return Err(Exception::invalid_operation(format!(
                     "The table '{}' cannot be used for entity type '{}' since it is being used for entity type '{}' and \
@@ -78,9 +82,9 @@ impl RelationalModel {
         &self.tables[entity_type.index()]
     }
 
-    /// The `CREATE TABLE` statements for the whole model.
+    /// The `CREATE TABLE` statements for the whole model, without its views.
     pub(crate) fn create_statements(&self, provider: &dyn IRelationalProvider) -> Vec<String> {
-        self.tables.iter().map(|t| t.create_statement(provider)).collect()
+        self.tables.iter().filter(|t| !t.entity_type.is_view()).map(|t| t.create_statement(provider)).collect()
     }
 }
 
@@ -89,8 +93,7 @@ impl Table {
         let delimited_name = sql.delimit_table(entity_type.table_name(), entity_type.schema());
         let columns: Vec<_> =
             entity_type.properties().iter().map(|p| sql.delimit_identifier(p.column_name())).collect();
-        let select_all = format!("SELECT {}\nFROM {delimited_name}", columns.join(", "));
-        let mut select_by_key = format!("{select_all}\nWHERE ");
+        let mut select_by_key = format!("SELECT {}\nFROM {delimited_name}\nWHERE ", columns.join(", "));
         for (i, property) in entity_type.key_properties().enumerate() {
             if i > 0 {
                 select_by_key.push_str(" AND ");
@@ -102,7 +105,6 @@ impl Table {
         Self {
             entity_type: entity_type.clone(),
             column_types: entity_type.properties().iter().map(Property::db_type).collect(),
-            select_all: (select_all + ";").into(),
             select_by_key: (select_by_key + ";").into(),
             delimited_name,
             columns,
@@ -147,7 +149,7 @@ impl Table {
                 line
             })
             .collect();
-        if !is_inline {
+        if !is_inline && !entity_type.is_keyless() {
             let columns: Vec<_> = key.map(|p| self.columns[p.index()].as_str()).collect();
             lines.push(format!("    CONSTRAINT {constraint} PRIMARY KEY ({})", columns.join(", ")));
         }

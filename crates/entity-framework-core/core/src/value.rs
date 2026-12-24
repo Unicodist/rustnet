@@ -1,5 +1,6 @@
 //! Database values and the Rust types that map to them.
 
+use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
 use rustnet_system::{DateOnly, DateTime, DateTimeOffset, Exception, ExceptionKind, Guid, Result, TimeOnly, TimeSpan};
@@ -267,6 +268,30 @@ impl DbValue {
             Self::Date(v) => *v == DateOnly::default(),
             Self::Time(v) => *v == TimeOnly::default(),
             Self::TimeSpan(v) => *v == TimeSpan::default(),
+        }
+    }
+
+    /// `IComparable.CompareTo`, for sorting values of the same type: null comes
+    /// first, `NaN` before all other numbers, and texts are compared by the
+    /// numbers of their characters.
+    pub fn compare_to(&self, other: &Self) -> Ordering {
+        fn compare_floats(a: f64, b: f64) -> Ordering {
+            a.partial_cmp(&b).unwrap_or_else(|| b.is_nan().cmp(&a.is_nan()))
+        }
+        match (self, other) {
+            (Self::Null, _) | (_, Self::Null) => other.is_null().cmp(&self.is_null()),
+            (Self::Boolean(a), Self::Boolean(b)) => a.cmp(b),
+            (Self::Single(a), Self::Single(b)) => compare_floats((*a).into(), (*b).into()),
+            (Self::Double(a), Self::Double(b)) => compare_floats(*a, *b),
+            (Self::String(a), Self::String(b)) => a.cmp(b),
+            (Self::Binary(a), Self::Binary(b)) => a.cmp(b),
+            (Self::Guid(a), Self::Guid(b)) => a.to_be_bytes().cmp(&b.to_be_bytes()),
+            (Self::DateTime(a), Self::DateTime(b)) => a.ticks().cmp(&b.ticks()),
+            (Self::DateTimeOffset(a), Self::DateTimeOffset(b)) => a.utc_ticks().cmp(&b.utc_ticks()),
+            (Self::Date(a), Self::Date(b)) => a.day_number().cmp(&b.day_number()),
+            (Self::Time(a), Self::Time(b)) => a.ticks().cmp(&b.ticks()),
+            (Self::TimeSpan(a), Self::TimeSpan(b)) => a.ticks().cmp(&b.ticks()),
+            _ => self.as_integer().cmp(&other.as_integer()),
         }
     }
 
