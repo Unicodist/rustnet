@@ -1,1 +1,0 @@
-{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["criterion","parking_lot","rustnet_entity_framework_core_relational","rustnet_extensions_dependency_injection","rustnet_extensions_dependency_injection_abstractions","rustnet_extensions_logging_abstractions"]}
