@@ -77,6 +77,15 @@ async fn timeouts_stop_checks_even_if_they_ignore_the_token() {
         );
     })
     .await;
+    let blocked = check(|checks| {
+        let wait = || {
+            std::thread::sleep(Duration::from_secs(1));
+            HealthCheckResult::healthy()
+        };
+        checks.add(HealthCheckRegistration::with_function("wait", wait).with_timeout(Duration::from_millis(20)));
+    })
+    .await;
+    assert_eq!(blocked.status(), HealthStatus::Unhealthy);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(report.get("polite").unwrap().status, HealthStatus::Degraded, "it answered in time");
     let stuck = report.get("stuck").unwrap();
@@ -253,6 +262,35 @@ async fn publishers_get_reports_by_timing() {
         assert_eq!(names, [expected]);
     }
     assert_eq!(runs.load(Ordering::Relaxed), 2);
+    host.stop_async(CancellationToken::none()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_does_not_end_the_reports() {
+    struct Panics(AtomicU32);
+    impl HealthCheckService for Panics {
+        fn check_health_async_with(
+            &self,
+            _: Option<&HealthCheckPredicate>,
+            _: CancellationToken,
+        ) -> HealthReportFuture {
+            assert!(self.0.fetch_add(1, Ordering::Relaxed) > 0, "the first time");
+            Box::pin(async { Ok(HealthReport::new(Vec::new(), TimeSpan::ZERO)) })
+        }
+    }
+    let (sender, mut reports) = mpsc::unbounded_channel();
+    let host = host(|services| {
+        services.add_singleton_instance::<dyn HealthCheckService>(Arc::new(Panics(AtomicU32::new(0))));
+        services.add_health_checks().add_check("a", HealthCheckResult::healthy);
+        services.configure::<HealthCheckPublisherOptions>(|options| {
+            options.delay = TimeSpan::ZERO;
+            options.period = TimeSpan::from_hms(0, 0, 1);
+        });
+        services.add_singleton_instance::<dyn IHealthCheckPublisher>(Arc::new(Channel(sender)));
+    })
+    .unwrap();
+    host.start_async(CancellationToken::none()).await.unwrap();
+    assert!(timeout(Duration::from_secs(10), reports.recv()).await.unwrap().is_some());
     host.stop_async(CancellationToken::none()).await.unwrap();
 }
 

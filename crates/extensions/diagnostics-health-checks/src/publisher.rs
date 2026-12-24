@@ -202,7 +202,10 @@ impl Schedule {
                 && check.period().unwrap_or(options.period) == period
                 && options.predicate.as_ref().is_none_or(|predicate| predicate(check))
         });
-        let report = match self.service.check_health_async_with(Some(&predicate), token.clone()).await {
+        let (service, checks_token) = (self.service.clone(), token.clone());
+        // On a task of its own, where a panic is an error too.
+        let checks = async move { service.check_health_async_with(Some(&predicate), checks_token).await };
+        let report = match Task::run(checks).await {
             Ok(report) => Arc::new(report),
             Err(error) => {
                 if !stopping_token.is_cancellation_requested() {

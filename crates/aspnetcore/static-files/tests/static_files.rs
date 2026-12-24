@@ -377,6 +377,32 @@ async fn files_from_other_providers() {
     assert_eq!(app.get("/locked.txt").await.status, 500);
 }
 
+/// Replaces the file after the first time it is looked up.
+struct Replaced(PhysicalFileProvider, std::sync::Once);
+
+impl IFileProvider for Replaced {
+    fn get_file_info(&self, subpath: &str) -> Arc<dyn IFileInfo> {
+        let file = self.0.get_file_info(subpath);
+        self.1.call_once(|| fs::write(file.physical_path().unwrap(), "<p>a longer page").unwrap());
+        file
+    }
+    fn get_directory_contents(&self, subpath: &str) -> Arc<dyn IDirectoryContents> {
+        self.0.get_directory_contents(subpath)
+    }
+}
+
+#[tokio::test]
+async fn a_file_replaced_meanwhile_is_sent_whole() {
+    let root = web_root();
+    let files = Replaced(PhysicalFileProvider::new(root.0.path()).unwrap(), std::sync::Once::new());
+    let app = app(|app| {
+        app.use_static_files_with(StaticFileOptions { file_provider: Some(Arc::new(files)), ..Default::default() });
+    });
+    let first = app.get("/index.html").await;
+    assert_eq!((first.text(), first.header("content-length")), ("<p>a longer page", "16"));
+    assert_eq!(app.get("/index.html").await.header("etag"), first.header("etag"));
+}
+
 #[tokio::test]
 async fn send_file() {
     let app = app(|app| {

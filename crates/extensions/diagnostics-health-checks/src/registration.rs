@@ -55,12 +55,25 @@ impl HealthCheckRegistration {
         Self::with_factory(name, move |_| Ok(instance.clone()))
     }
 
-    /// Runs a function that returns a result.
+    /// Runs a function that returns a result. It may block: it runs on a
+    /// thread for that, which a check that times out leaves behind.
     pub fn with_function<F>(name: impl Into<String>, check: F) -> Self
     where
         F: Fn() -> HealthCheckResult + Send + Sync + 'static,
     {
-        Self::from_check(name, move |_, _, _| Ok(Box::pin(std::future::ready(Ok(check())))))
+        let check = Arc::new(check);
+        Self::from_check(name, move |_, _, _| {
+            let check = check.clone();
+            Ok(Box::pin(async move {
+                match tokio::task::spawn_blocking(move || check()).await {
+                    Ok(result) => Ok(result),
+                    Err(error) => match error.try_into_panic() {
+                        Ok(panic) => std::panic::resume_unwind(panic),
+                        Err(_) => Err(Exception::operation_canceled()),
+                    },
+                }
+            }))
+        })
     }
 
     /// Runs an `async` function.

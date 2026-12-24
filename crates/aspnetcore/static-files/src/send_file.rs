@@ -3,12 +3,13 @@
 use bytes::Bytes;
 use rustnet_aspnetcore_http::HttpResponse;
 use rustnet_extensions_file_providers::IFileInfo;
-use rustnet_system::{Exception, Result};
+use rustnet_system::{DateTimeOffset, Exception, Result};
 use std::fs::File;
 use std::future::Future;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 /// How much is read at a time. Reads go to the blocking thread pool, but for
 /// what Linux has in memory already (see [`Reader::read_cached`]).
@@ -27,6 +28,7 @@ struct Reader {
     file: Content,
     position: u64,
     remaining: u64,
+    changed: bool,
 }
 
 enum Content {
@@ -35,18 +37,27 @@ enum Content {
 }
 
 impl Reader {
-    fn open(source: Source, start: u64, length: u64) -> Result<Self> {
-        let file = match source {
-            Source::Path(path) => Content::Disk(File::open(path)?),
+    /// `count` bytes from `offset`, or all of them.
+    fn open_range(source: Source, offset: u64, count: Option<u64>) -> Result<Self> {
+        let (file, length) = match source {
+            Source::Path(path) => {
+                let file = File::open(path)?;
+                let length = file.metadata()?.len();
+                (Content::Disk(file), length)
+            }
+            Source::File(file) if file.exists() => (open_stream(&*file, offset)?, file.length()),
             Source::File(file) => {
-                let mut stream = file.create_read_stream()?;
-                if start > 0 {
-                    stream.seek(SeekFrom::Start(start))?;
-                }
-                Content::Stream(Box::new(stream))
+                return Err(Exception::file_not_found(format!("The file {} does not exist.", file.name())));
             }
         };
-        Ok(Self { file, position: start, remaining: length })
+        let available = length.checked_sub(offset);
+        let Some(length) = available.filter(|available| count.is_none_or(|count| count <= *available)) else {
+            return Err(Exception::argument_out_of_range(
+                if available.is_none() { "offset" } else { "count" },
+                format!("The range is outside the file, which has {length} bytes."),
+            ));
+        };
+        Ok(Self { file, position: offset, remaining: count.unwrap_or(length), changed: false })
     }
 
     /// Reads the next piece, which may block. Empty at the end of the file.
@@ -101,6 +112,24 @@ impl Reader {
     }
 }
 
+fn open_stream(file: &dyn IFileInfo, start: u64) -> Result<Content> {
+    let mut stream = file.create_read_stream()?;
+    if start > 0 {
+        stream.seek(SeekFrom::Start(start))?;
+    }
+    Ok(Content::Stream(Box::new(stream)))
+}
+
+/// Whether an open file is the one that `info` describes, not another that
+/// has replaced it since.
+fn is_same(file: &File, info: &dyn IFileInfo) -> Result<bool> {
+    let metadata = file.metadata()?;
+    let modified = metadata.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+    let expected = info.last_modified().ticks() - DateTimeOffset::UNIX_EPOCH.ticks();
+    Ok(metadata.len() == info.length()
+        && modified.is_none_or(|modified| modified.as_nanos() / 100 == expected.max(0) as u128))
+}
+
 /// An open file, whose first piece has been read. Opening it fails before
 /// anything has been sent, while the response can still be an error.
 pub(crate) struct FileContent {
@@ -109,22 +138,38 @@ pub(crate) struct FileContent {
 }
 
 impl FileContent {
-    /// Opens `length` bytes of `file` from `start`.
-    pub async fn open(file: Arc<dyn IFileInfo>, start: u64, length: u64) -> Result<Self> {
-        let source = match file.physical_path() {
+    /// Opens `length` bytes of `info` from `start`.
+    pub async fn open(info: Arc<dyn IFileInfo>, start: u64, length: u64) -> Result<Self> {
+        let source = match info.physical_path() {
             Some(path) => Source::Path(path.to_owned()),
-            None => Source::File(file),
+            None => Source::File(info.clone()),
         };
-        Self::open_source(source, start, length).await
+        Self::open_source(source, move |source| {
+            let (file, changed) = match source {
+                Source::Path(path) => {
+                    let file = File::open(path)?;
+                    let changed = !is_same(&file, &*info)?;
+                    (Content::Disk(file), changed)
+                }
+                Source::File(file) => (open_stream(&*file, start)?, false),
+            };
+            Ok(Reader { file, position: start, remaining: length, changed })
+        })
+        .await
     }
 
-    async fn open_source(source: Source, start: u64, length: u64) -> Result<Self> {
+    /// Whether the file on disk isn't the one that was looked up any more.
+    pub fn has_changed(&self) -> bool {
+        self.reader.changed
+    }
+
+    async fn open_source(source: Source, open: impl FnOnce(Source) -> Result<Reader> + Send + 'static) -> Result<Self> {
         let (reader, first) = if cfg!(target_os = "linux") && matches!(source, Source::Path(_)) {
             // Opened here, as in .NET: it was looked up here a moment ago.
-            Reader::open(source, start, length)?.next().await?
+            open(source)?.next().await?
         } else {
             blocking(move || {
-                let mut reader = Reader::open(source, start, length)?;
+                let mut reader = open(source)?;
                 let first = reader.read()?;
                 Ok((reader, first))
             })
@@ -145,6 +190,9 @@ impl FileContent {
             }
             let chunk;
             (reader, chunk) = reader.next().await?;
+            // Neither a read from memory nor a write that is discarded
+            // (HEAD) waits for anything.
+            tokio::task::yield_now().await;
             ended = chunk.is_empty();
             response.write_bytes_async(chunk).await?;
         }
@@ -225,24 +273,8 @@ impl SendFileResponseExtensions for HttpResponse {
 }
 
 async fn send(response: &HttpResponse, source: Source, offset: u64, count: Option<u64>) -> Result<()> {
-    let (source, length) = blocking(move || {
-        let length = match &source {
-            Source::Path(path) => std::fs::metadata(path)?.len(),
-            Source::File(file) if file.exists() => file.length(),
-            Source::File(file) => {
-                return Err(Exception::file_not_found(format!("The file {} does not exist.", file.name())));
-            }
-        };
-        Ok((source, length))
-    })
-    .await?;
-    let available = length.checked_sub(offset);
-    let Some(length) = available.filter(|available| count.is_none_or(|count| count <= *available)) else {
-        return Err(Exception::argument_out_of_range(
-            if available.is_none() { "offset" } else { "count" },
-            format!("The range is outside the file, which has {length} bytes."),
-        ));
-    };
-    let content = FileContent::open_source(source, offset, count.unwrap_or(length)).await?;
-    content.send(response).await
+    FileContent::open_source(source, move |source| Reader::open_range(source, offset, count))
+        .await?
+        .send(response)
+        .await
 }

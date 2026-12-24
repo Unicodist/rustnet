@@ -227,7 +227,7 @@ impl StaticFiles {
     /// Serves the file the request is for, else runs `next`.
     pub fn invoke(self: &Arc<Self>, context: HttpContext, next: &RequestDelegate) -> HttpTask {
         match self.find(&context) {
-            Some(file) => Box::pin(file.serve(self.clone(), context, next.clone())),
+            Some(file) => file.respond(self.clone(), context, next.clone(), true),
             None => next.invoke(context),
         }
     }
@@ -284,7 +284,20 @@ struct StaticFile {
 }
 
 impl StaticFile {
-    async fn serve(self, files: Arc<StaticFiles>, context: HttpContext, next: RequestDelegate) -> Result<()> {
+    /// A type of its own, since `serve` may start again.
+    fn respond(self, files: Arc<StaticFiles>, context: HttpContext, next: RequestDelegate, retry: bool) -> HttpTask {
+        Box::pin(self.serve(files, context, next, retry))
+    }
+
+    /// With `retry`, looks the file up again if it is replaced meanwhile, so
+    /// that the headers are those of the content.
+    async fn serve(
+        self,
+        files: Arc<StaticFiles>,
+        context: HttpContext,
+        next: RequestDelegate,
+        retry: bool,
+    ) -> Result<()> {
         let length = self.info.length();
         let validators = Validators::new(&*self.info);
         let response = context.response();
@@ -325,6 +338,12 @@ impl StaticFile {
                     Err(error) if error.is(&ExceptionKind::FileNotFoundException) => return next.invoke(context).await,
                     content => content?,
                 };
+                if retry && content.has_changed() {
+                    return match files.find(&context) {
+                        Some(file) => file.respond(files, context, next, false).await,
+                        None => next.invoke(context).await,
+                    };
+                }
                 if status_code == StatusCodes::STATUS_206_PARTIAL_CONTENT {
                     let content_range = format!("bytes {start}-{}/{length}", start + count - 1);
                     log_information!(

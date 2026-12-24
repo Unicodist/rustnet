@@ -37,6 +37,11 @@
 //! requests get 304 and 412 responses, and a single byte range gets 206 or
 //! 416; a request for several ranges gets the whole file.
 //!
+//! In a `WebApplication` routing comes first, and as in .NET it also answers
+//! 405 for a path that only has endpoints for other methods: with
+//! `map_post("/", ...)`, `GET /` is not a request for `index.html`. Call
+//! `app.use_routing()` after `app.use_static_files()` to put files first.
+//!
 //! ## Differences from .NET
 //!
 //! - `If-None-Match` compares weakly, as RFC 9110 says, so a tag that a
