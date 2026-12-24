@@ -8,9 +8,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rustnet-system.workspace = true
+rustnet-system = { workspace = true, features = ["json"] }
 rustnet-threading.workspace = true
 rustnet-net-http.workspace = true
+rustnet-uri = { workspace = true, features = ["serde"] }
 bytes = "1.7"
 futures-core.workspace = true
 serde.workspace = true
@@ -19,5 +20,4 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 serde_path_to_error = "0.1.16"
 
 [dev-dependencies]
-rustnet-uri.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "net", "time"] }

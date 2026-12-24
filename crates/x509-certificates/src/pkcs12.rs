@@ -1,6 +1,7 @@
 //! PKCS#12 (PFX) files, RFC 7292.
 
 use crate::certificate::{X509Certificate2, error};
+use crate::name;
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockCipher, BlockDecrypt, BlockDecryptMut, KeyInit, KeyIvInit};
 use cms::content_info::ContentInfo;
@@ -11,7 +12,7 @@ use hmac::Mac;
 use hmac::digest::core_api::BlockSizeUser;
 use hmac::digest::{Digest, FixedOutputReset};
 use pkcs8::pkcs5::pbes2::{self, Kdf};
-use pkcs8::spki::AlgorithmIdentifierOwned;
+use pkcs8::spki::{AlgorithmIdentifierOwned, AlgorithmIdentifierRef};
 use pkcs12::cert_type::CertBag;
 use pkcs12::kdf::{Pkcs12KeyType, derive_key};
 use pkcs12::mac_data::MacData;
@@ -33,6 +34,7 @@ const SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
 const SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
 const SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2");
 const SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
+const DES_EDE3_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.3.7");
 const RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const EC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
 
@@ -41,6 +43,8 @@ const MAX_ITERATIONS: u32 = 300_000;
 const MAX_TOTAL_ITERATIONS: u32 = 1_000_000;
 const MAX_CERTIFICATES: usize = 200;
 const MAX_KEYS: usize = 200;
+/// Of bags in bags, which each copy what is in them.
+const MAX_DEPTH: usize = 10;
 
 fn invalid(inner: impl std::fmt::Display) -> Exception {
     error(format!("The PKCS#12 data is invalid: {inner}."))
@@ -160,6 +164,7 @@ impl Password<'_> {
         let parameters = parameters.to_der().map_err(invalid)?;
         match algorithm.oid {
             PBES2 => {
+                check_pbes2(&parameters).map_err(invalid)?;
                 let parameters = pbes2::Parameters::from_der(&parameters).map_err(invalid)?;
                 match &parameters.kdf {
                     Kdf::Pbkdf2(kdf) => self.count(kdf.iteration_count)?,
@@ -194,9 +199,9 @@ impl Password<'_> {
 impl Contents {
     fn read(&mut self, bags: &[u8], password: &mut Password<'_>) -> Result<()> {
         // Bags can hold more bags.
-        let mut unread = SafeContents::from_der(bags).map_err(invalid)?;
-        unread.reverse();
-        while let Some(bag) = unread.pop() {
+        let nested = |bags: SafeContents, depth| bags.into_iter().rev().map(move |bag| (bag, depth));
+        let mut unread: Vec<_> = nested(SafeContents::from_der(bags).map_err(invalid)?, 0).collect();
+        while let Some((bag, depth)) = unread.pop() {
             match bag.bag_id {
                 pkcs12::PKCS_12_CERT_BAG_OID => {
                     let value = unwrap::<CertBag>(&bag)?;
@@ -222,7 +227,10 @@ impl Contents {
                     self.keys.push(Bagged { value, local_key_id: local_key_id(&bag) });
                 }
                 pkcs12::PKCS_12_SAFE_CONTENTS_BAG_OID => {
-                    unread.extend(unwrap::<SafeContents>(&bag)?.into_iter().rev());
+                    if depth == MAX_DEPTH {
+                        return Err(invalid("its contents are nested too deeply"));
+                    }
+                    unread.extend(nested(unwrap(&bag)?, depth + 1));
                 }
                 // Secrets and revocation lists.
                 _ => {}
@@ -248,8 +256,9 @@ impl Contents {
             None => return Err(error("The private key in the PKCS#12 data belongs to none of its certificates.")),
         };
         // From issuer to issuer. Two authorities can have signed each other.
+        let names: Vec<_> = parsed.iter().map(|c| (name::format(c.subject()), name::format(c.issuer()))).collect();
         let mut path = vec![first];
-        while let Some(next) = issuer(&parsed, path[path.len() - 1]).filter(|next| !path.contains(next)) {
+        while let Some(next) = issuer(&names, path[path.len() - 1]).filter(|next| !path.contains(next)) {
             path.push(next);
         }
         let mut chain = path.into_iter().map(|i| self.certificates[i].value.clone());
@@ -273,13 +282,51 @@ impl Contents {
     }
 }
 
-/// Who issued certificate `i`, unless it did so itself.
-fn issuer(certificates: &[X509Certificate<'_>], i: usize) -> Option<usize> {
-    let name = certificates[i].issuer().as_raw();
-    if certificates[i].subject().as_raw() == name {
+/// Who issued certificate `i`, unless it did so itself, by the names of the
+/// subjects and issuers. As text, because the same name can be encoded in
+/// different ways.
+fn issuer(names: &[(String, String)], i: usize) -> Option<usize> {
+    let (subject, issuer) = &names[i];
+    if subject.eq_ignore_ascii_case(issuer) {
         return None;
     }
-    certificates.iter().position(|other| other.subject().as_raw() == name)
+    names.iter().position(|(subject, _)| subject.eq_ignore_ascii_case(issuer))
+}
+
+/// pkcs5 panics when the initialization vector of Triple DES is too short,
+/// or when scrypt has no cost.
+pub(crate) fn check_pbes2(parameters: &[u8]) -> der::Result<()> {
+    SliceReader::new(parameters)?.sequence(|reader| {
+        let derivation = AlgorithmIdentifierRef::decode(reader)?;
+        if let Some(parameters) = derivation.parameters.filter(|_| derivation.oid == pbes2::SCRYPT_OID) {
+            parameters.sequence(|reader| {
+                let _salt = OctetStringRef::decode(reader)?;
+                let cost = u64::decode(reader)?;
+                reader.read_slice(reader.remaining_len())?;
+                if cost == 0 { Err(der::Tag::Integer.value_error()) } else { Ok(()) }
+            })?;
+        }
+        let encryption = AlgorithmIdentifierRef::decode(reader)?;
+        if let Some(parameters) = encryption.parameters.filter(|_| encryption.oid == DES_EDE3_CBC) {
+            if parameters.decode_as::<OctetStringRef<'_>>()?.as_bytes().len() != 8 {
+                return Err(der::Tag::OctetString.length_error());
+            }
+        }
+        reader.read_slice(reader.remaining_len())?;
+        Ok(())
+    })
+}
+
+/// Checks an `EncryptedPrivateKeyInfo`.
+pub(crate) fn check_encrypted_key(key: &[u8]) -> der::Result<()> {
+    SliceReader::new(key)?.sequence(|reader| {
+        let algorithm = AlgorithmIdentifierRef::decode(reader)?;
+        if let Some(parameters) = algorithm.parameters.filter(|_| algorithm.oid == PBES2) {
+            check_pbes2(&parameters.to_der()?)?;
+        }
+        reader.read_slice(reader.remaining_len())?;
+        Ok(())
+    })
 }
 
 /// The contents of a bag, inside its `[0]`.

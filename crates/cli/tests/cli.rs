@@ -253,6 +253,14 @@ fn dev_certs_trust_on_linux() {
         .output()
         .unwrap();
     assert!(verify.status.success(), "{}", text(&verify.stderr));
+    // A lost copy doesn't cost the certificate.
+    let copy = dir.path().join("certs/localhost.crt");
+    let certificate = std::fs::read(&copy).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    assert_eq!(dev_certs(dir.path(), &["--check", "--trust"]).status.code(), Some(7));
+    assert!(dev_certs(dir.path(), &[]).status.success());
+    assert_eq!(std::fs::read(&copy).unwrap(), certificate);
+    assert!(dev_certs(dir.path(), &["--check", "--trust"]).status.success());
     assert!(dev_certs(dir.path(), &["--clean"]).status.success());
     assert!(!trust.exists());
 }

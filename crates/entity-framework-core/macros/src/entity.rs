@@ -45,6 +45,12 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     }
 
     let table = table(&input.attrs)?;
+    if input.attrs.iter().any(|a| a.path().is_ident("keyless")) {
+        let mut attributes = fields.named.iter().flat_map(|f| &f.attrs);
+        if let Some(key) = attributes.find(|a| a.path().is_ident("key")) {
+            return Err(syn::Error::new_spanned(key, "a `#[keyless]` entity can't have a key"));
+        }
+    }
     let name = &input.ident;
     let name_text = name.unraw().to_string();
     let members = format_ident!("{}Properties", name.unraw());
@@ -137,7 +143,10 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 fn table(attrs: &[Attribute]) -> syn::Result<TokenStream> {
     let mut calls = TokenStream::new();
     for attr in attrs {
-        if attr.path().is_ident("table") {
+        if attr.path().is_ident("keyless") {
+            attr.meta.require_path_only()?;
+            calls.extend(quote!(.keyless()));
+        } else if attr.path().is_ident("table") {
             attr.parse_args_with(|input: syn::parse::ParseStream| {
                 let name: LitStr = input.parse()?;
                 calls.extend(quote!(.table(#name)));
@@ -216,6 +225,8 @@ fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result
             if let Some(type_name) = type_name {
                 config.extend(quote!(.column_type(#type_name)));
             }
+        } else if path.is_ident("keyless") {
+            return Err(syn::Error::new_spanned(attr, "`#[keyless]` belongs on the struct"));
         } else if path.is_ident("table") {
             return Err(syn::Error::new_spanned(attr, "`#[table]` belongs on the struct"));
         }

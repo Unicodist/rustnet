@@ -5,6 +5,7 @@ use atomic_waker::AtomicWaker;
 use parking_lot::Mutex;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::time::{Instant, Sleep};
@@ -38,9 +39,11 @@ struct State {
     stalled: Option<Instant>,
     /// Requests in progress.
     requests: usize,
-    /// HTTP/2 requests whose client has no room for more of the response,
-    /// and when to give up on it.
+    /// HTTP/2: what the client has yet to take, or to make room for, and
+    /// when to give up on it.
     waiting: Vec<(u64, Instant)>,
+    /// How many `waiting` has ever had.
+    waits: u64,
     /// When the connection's timer wakes it, if it will.
     timer: Option<Instant>,
 }
@@ -62,6 +65,7 @@ impl Timeouts {
                 stalled: None,
                 requests: 0,
                 waiting: Vec::new(),
+                waits: 0,
                 timer: None,
             }),
             keep_alive: limits.keep_alive_timeout,
@@ -128,25 +132,21 @@ impl Timeouts {
         }
     }
 
-    /// HTTP/2: the next part of a response waits for the client, which is
-    /// given up on when it lets the keep-alive timeout pass after `due`.
-    pub fn waiting(&self, request: u64, due: Instant) {
-        let Some(deadline) = due.checked_add(self.keep_alive) else { return };
+    /// HTTP/2: something waits for the client, which is given up on when it
+    /// lets the keep-alive timeout pass after `due`. Until the result is
+    /// dropped.
+    pub fn waiting(self: &Arc<Self>, due: Instant) -> Option<Waiting> {
+        let deadline = due.checked_add(self.keep_alive)?;
         let mut state = self.state.lock();
-        state.waiting.push((request, deadline));
+        state.waits += 1;
+        let number = state.waits;
+        state.waiting.push((number, deadline));
         if state.timer.is_none_or(|timer| timer > deadline) {
             drop(state);
             // This is another task, and nothing else may wake that one.
             self.connection.wake();
         }
-    }
-
-    /// HTTP/2: the client had room for the next part, or it isn't needed.
-    pub fn resumed(&self, request: u64) {
-        let mut state = self.state.lock();
-        if let Some(i) = state.waiting.iter().position(|(waiting, _)| *waiting == request) {
-            state.waiting.swap_remove(i);
-        }
+        Some(Waiting { timeouts: self.clone(), number })
     }
 
     /// The socket took this many bytes, or has no room (`None`).
@@ -168,27 +168,19 @@ impl Timeouts {
         self.connection.register(cx.waker());
     }
 
-    fn deadline(&self) -> Option<Instant> {
-        let state = self.state.lock();
-        let phase = match state.phase {
-            Phase::Idle(deadline) | Phase::Headers(deadline) => deadline,
-            Phase::Busy | Phase::Sending => None,
-        };
-        let waiting = state.waiting.iter().map(|(_, deadline)| *deadline).min();
-        phase.into_iter().chain(state.stalled).chain(waiting).min()
-    }
-
     /// When to set the timer to at first.
     pub fn first_deadline(&self) -> Instant {
-        self.deadline().unwrap_or_else(Instant::now)
+        self.state.lock().deadline().unwrap_or_else(Instant::now)
     }
 
     /// Ready once something has lasted too long. The timer moves only when
     /// it would fire late, so a busy connection seldom touches it.
     pub fn poll_expired(&self, mut timer: Pin<&mut Sleep>, cx: &mut Context<'_>) -> Poll<()> {
-        let Some(deadline) = self.deadline() else {
+        // `waiting` must see the timer as it is left here.
+        let mut state = self.state.lock();
+        let Some(deadline) = state.deadline() else {
             if timer.is_elapsed() {
-                self.state.lock().timer = None;
+                state.timer = None;
             }
             return Poll::Pending;
         };
@@ -201,12 +193,36 @@ impl Timeouts {
             }
             timer.as_mut().reset(deadline);
         }
-        self.state.lock().timer = Some(timer.deadline());
+        state.timer = Some(timer.deadline());
         Poll::Pending
     }
 }
 
+/// Something the client is being waited for.
+pub(crate) struct Waiting {
+    timeouts: Arc<Timeouts>,
+    number: u64,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let waiting = &mut self.timeouts.state.lock().waiting;
+        if let Some(i) = waiting.iter().position(|(number, _)| *number == self.number) {
+            waiting.swap_remove(i);
+        }
+    }
+}
+
 impl State {
+    fn deadline(&self) -> Option<Instant> {
+        let phase = match self.phase {
+            Phase::Idle(deadline) | Phase::Headers(deadline) => deadline,
+            Phase::Busy | Phase::Sending => None,
+        };
+        let waiting = self.waiting.iter().map(|(_, deadline)| *deadline).min();
+        phase.into_iter().chain(self.stalled).chain(waiting).min()
+    }
+
     fn begin_idle(&mut self) {
         self.phase = Phase::Idle(Instant::now().checked_add(self.idle));
     }

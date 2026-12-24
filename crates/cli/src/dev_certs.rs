@@ -75,10 +75,14 @@ pub fn https(args: &HttpsArgs) -> CliResult {
     };
     let store = Store::new()?;
     if args.clean {
+        let _ = store.restore_copy(); // It is deleted next.
         store.untrust();
         store.delete()?;
         say("HTTPS development certificates successfully removed from the machine.");
         return Ok(0);
+    }
+    if !args.check {
+        store.restore_copy()?;
     }
     let existing = store.valid();
     if args.check {
@@ -208,11 +212,6 @@ impl Store {
         text.windows(18).any(|window| window == b"BEGIN PRIVATE KEY-").then_some(())?;
         let (_, pem) = parse_x509_pem(&text).ok()?;
         let certificate = pem.parse_x509().ok().filter(|_| pem.label == "CERTIFICATE")?;
-        // `trust` uses the copy.
-        let (_, copy) = parse_x509_pem(&fs::read(self.crt()).ok()?).ok()?;
-        if copy.contents != pem.contents {
-            return None;
-        }
         let now = OffsetDateTime::now_utc().unix_timestamp();
         let validity = certificate.validity();
         (validity.not_before.timestamp()..=validity.not_after.timestamp())
@@ -225,7 +224,7 @@ impl Store {
             .map_err(|e| CliError::new(format!("could not create the certificate: {e}")))?;
         fs::create_dir_all(&self.folder)
             .map_err(|e| CliError::io(format_args!("create {}", self.folder.display()), &e))?;
-        // Last the one that `valid` looks at.
+        // The copy can be made again from the other.
         write(&self.crt(), &certificate, false)?;
         write(&self.pem(), &format!("{certificate}{key}"), true)
     }
@@ -259,8 +258,27 @@ impl Store {
         if with_key { write(&key_path, key, true) } else { Ok(()) }
     }
 
+    /// `localhost.crt` as it should be, if there is a certificate.
+    fn copy(&self) -> Option<String> {
+        let text = fs::read_to_string(self.pem()).ok()?;
+        text.find("-----BEGIN PRIVATE KEY-----").map(|start| text[..start].to_owned())
+    }
+
+    /// Everything about trust goes by the copy.
+    fn restore_copy(&self) -> CliResult<()> {
+        match self.copy() {
+            Some(copy) if fs::read_to_string(self.crt()).ok().as_ref() != Some(&copy) => {
+                write(&self.crt(), &copy, false)
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn is_trusted(&self) -> bool {
         let crt = self.crt();
+        if fs::read_to_string(&crt).ok() != self.copy() {
+            return false;
+        }
         if cfg!(windows) {
             let Some(serial) = self.valid() else { return false };
             quietly(Command::new(windows_certutil()).args(["-user", "-verifystore", "Root", &serial]))

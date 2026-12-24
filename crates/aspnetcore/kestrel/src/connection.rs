@@ -2,8 +2,8 @@
 //! timeouts.
 
 use crate::options::KestrelServerLimits;
-use crate::timeouts::Timeouts;
-use bytes::Bytes;
+use crate::timeouts::{Timeouts, Waiting};
+use bytes::{Buf, Bytes};
 use h2::Reason;
 use http::header::{COOKIE, HOST, HeaderMap, HeaderValue, SERVER};
 use http::uri::{Scheme, Uri};
@@ -325,7 +325,7 @@ impl Service<hyper::Request<Incoming>> for Requests {
 
     fn call(&self, request: hyper::Request<Incoming>) -> Respond {
         let number = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
-        let running = Running::new(self.timeouts.clone(), self.protocol, number);
+        let running = Running::new(self.timeouts.clone(), self.protocol);
         let add_server_header = self.shared.add_server_header;
         if let Some(refusal) = self.check(&request) {
             return Respond { process: Err(refusal), add_server_header, running: Some(running) };
@@ -430,7 +430,7 @@ impl Future for Respond {
         let mut response = response.map(|body| TimedBody { body, failure: None, running });
         if !response.body().is_end_stream() {
             if let Some(running) = response.body_mut().http2() {
-                running.waiting(0);
+                running.room = running.timeouts.waiting(running.due);
             }
         }
         if self.add_server_header {
@@ -445,21 +445,25 @@ impl Future for Respond {
 struct Running {
     timeouts: Arc<Timeouts>,
     protocol: Protocol,
-    number: u64,
+    /// HTTP/2: the client must make room for more. hyper asks for data only
+    /// when it has.
+    room: Option<Waiting>,
     /// When a client at the lowest accepted speed has the data so far.
     due: Instant,
 }
 
 impl Running {
-    fn new(timeouts: Arc<Timeouts>, protocol: Protocol, number: u64) -> Self {
+    fn new(timeouts: Arc<Timeouts>, protocol: Protocol) -> Self {
         timeouts.request_started();
-        Self { timeouts, protocol, number, due: Instant::now() }
+        Self { timeouts, protocol, room: None, due: Instant::now() }
     }
 
-    /// HTTP/2: `size` more bytes are for the client to take.
-    fn waiting(&mut self, size: usize) {
+    /// HTTP/2: `size` more bytes are for the client to take. The result
+    /// lasts until it has.
+    fn waiting(&mut self, size: usize) -> Option<Waiting> {
         self.due = self.due.max(Instant::now()) + Duration::from_secs_f64(size as f64 / MIN_RESPONSE_DATA_RATE);
-        self.timeouts.waiting(self.number, self.due);
+        self.room = self.timeouts.waiting(self.due);
+        self.timeouts.waiting(self.due)
     }
 }
 
@@ -470,7 +474,7 @@ impl Drop for Running {
             // too, however long the client takes.
             Protocol::Http1 => self.timeouts.sending(),
             Protocol::Http2 => {
-                self.timeouts.resumed(self.number);
+                self.room = None;
                 self.timeouts.request_ended();
             }
         }
@@ -484,21 +488,44 @@ pub(crate) struct TimedBody {
     running: Option<Running>,
 }
 
+/// A part of a response. It lives until all of it is in the connection's
+/// buffer, which over HTTP/2 the client can put off.
+pub(crate) struct Part {
+    data: Bytes,
+    _waiting: Option<Waiting>,
+}
+
+impl Buf for Part {
+    fn remaining(&self) -> usize {
+        self.data.remaining()
+    }
+
+    fn chunk(&self) -> &[u8] {
+        self.data.chunk()
+    }
+
+    fn advance(&mut self, count: usize) {
+        self.data.advance(count);
+    }
+
+    fn copy_to_bytes(&mut self, size: usize) -> Bytes {
+        self.data.copy_to_bytes(size)
+    }
+}
+
 impl TimedBody {
-    /// Over HTTP/2, hyper asks for data only when the client has room for
-    /// it. Until then, the client is being waited for.
     fn http2(&mut self) -> Option<&mut Running> {
         self.running.as_mut().filter(|running| running.protocol == Protocol::Http2)
     }
 }
 
 impl Body for TimedBody {
-    type Data = Bytes;
+    type Data = Part;
     type Error = RequestError;
 
-    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, RequestError>>> {
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Part>, RequestError>>> {
         if let Some(running) = self.http2() {
-            running.timeouts.resumed(running.number);
+            running.room = None;
         }
         if let Some(failure) = self.failure.take() {
             return Poll::Ready(Some(Err(RequestError::Aborted(failure))));
@@ -514,10 +541,8 @@ impl Body for TimedBody {
             }
             Some(Ok(frame)) => {
                 let size = frame.data_ref().map_or(0, Bytes::len);
-                if let Some(running) = self.http2() {
-                    running.waiting(size);
-                }
-                Poll::Ready(Some(Ok(frame)))
+                let mut waiting = self.http2().and_then(|running| running.waiting(size));
+                Poll::Ready(Some(Ok(frame.map_data(|data| Part { data, _waiting: waiting.take() }))))
             }
             None => Poll::Ready(None),
         }

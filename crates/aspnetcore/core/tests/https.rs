@@ -596,6 +596,11 @@ async fn a_client_that_takes_nothing_is_given_up_on() {
         }
         Ok::<_, Exception>(())
     });
+    app.map_get("/busy", || async {
+        sleep(PATIENCE * 2).await;
+        "done"
+    });
+    app.map_get("/one-part", || "x".repeat(200));
     app.map_get("/pauses", |context: HttpContext| async move {
         for _ in 0..3 {
             context.response().write_async("x".repeat(10)).await?;
@@ -634,6 +639,14 @@ async fn a_client_that_takes_nothing_is_given_up_on() {
     let _ = timeout(PATIENCE, http2.connection).await.unwrap();
     assert!(read_all(body).await.is_err(), "the response broke off");
     assert!(started.elapsed() >= Duration::from_millis(1200), "200 bytes have 0.8 seconds more");
+    // Nor one that makes room for a single byte, while another request keeps
+    // the connection busy.
+    let mut http2 = connect_h2(&url, h2::client::Builder::new().initial_window_size(1)).await;
+    let (_busy, _) = http2.requests.send_request(h2_request(&format!("{url}/busy")), true).unwrap();
+    let (response, _) = http2.requests.send_request(h2_request(&format!("{url}/one-part")), true).unwrap();
+    let body = response.await.unwrap().into_body();
+    let _ = timeout(PATIENCE, http2.connection).await.expect("the server gives up");
+    assert!(read_all(body).await.is_err(), "the response broke off");
     // Also when it stops after the connection's timer has run out.
     let mut http2 = connect_h2(&url, h2::client::Builder::new().initial_window_size(11)).await;
     let (response, _) = http2.requests.send_request(h2_request(&format!("{url}/pauses")), true).unwrap();

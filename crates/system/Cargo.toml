@@ -9,8 +9,18 @@ rust-version.workspace = true
 
 [dependencies]
 getrandom.workspace = true
+serde = { workspace = true, optional = true }
+# raw_value: a Decimal is a JSON number with all its digits.
+serde_json = { version = "1", features = ["raw_value"], optional = true }
+typeid = { version = "1", optional = true }
 
 [features]
+## `Serialize` and `Deserialize` for the value types (`Guid`, `DateTime`,
+## `Decimal`, ...), in the formats of `System.Text.Json`.
+serde = ["dep:serde", "dep:typeid"]
+## `serde`, and `Decimal` as an exact JSON number. Apart, because `serde_json`
+## makes code like `total == items.sum()` ambiguous wherever it is linked.
+json = ["serde", "dep:serde_json"]
 ## Use the browser's `crypto.getRandomValues` for `Guid::new_guid` on
 ## `wasm32-unknown-unknown`. Also build with
 ## `RUSTFLAGS='--cfg getrandom_backend="wasm_js"'`, as getrandom requires.
@@ -38,3 +48,9 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.155"
+
+[dev-dependencies]
+serde.workspace = true
+serde_json = "1"
+csv = "1"
+toml = { version = "0.8", default-features = false, features = ["parse"] }

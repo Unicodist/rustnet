@@ -3,6 +3,7 @@
 use crate::X509Certificate2;
 use crate::certificate::error;
 use pkcs8::EncryptedPrivateKeyInfo;
+use pkcs8::der::Decode;
 use rustls_pki_types::pem::{self, PemObject};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustnet_system::{Exception, Result};
@@ -106,7 +107,8 @@ pub(crate) fn encrypted_pem_key(pem: &[u8], password: &str) -> Result<PrivateKey
     let block = &block[..find(block, ENCRYPTED_END).ok_or_else(missing)? + ENCRYPTED_END.len()];
     let text = std::str::from_utf8(block).map_err(|_| missing())?;
     let (_, document) = pkcs8::Document::from_pem(text).map_err(|_| missing())?;
-    let encrypted = EncryptedPrivateKeyInfo::try_from(document.as_bytes())
+    let encrypted = crate::pkcs12::check_encrypted_key(document.as_bytes())
+        .and_then(|()| EncryptedPrivateKeyInfo::from_der(document.as_bytes()))
         .map_err(|e| error(format!("The encrypted private key is malformed: {e}.")))?;
     let key = encrypted.decrypt(password).map_err(|_| {
         error("The EncryptedPrivateKeyInfo structure was decoded but was not successfully decrypted, the password may be incorrect.")

@@ -137,15 +137,94 @@ fn pfx_limits() {
 /// Files can come from anyone: no damage may panic or hang.
 #[test]
 fn damaged_pfx() {
-    let data = include_bytes!("data/plain-ec.pfx");
-    for i in 0..data.len() {
-        for value in [0, 1, 0x7F, 0x80, 0xFF, data[i] ^ 0x20] {
-            let mut data = data.to_vec();
-            data[i] = value;
-            let _ = X509CertificateLoader::load_pkcs12(&data, None);
+    let files = [&include_bytes!("data/plain-ec.pfx")[..], include_bytes!("data/triple-des.pfx")];
+    for data in files {
+        for i in 0..data.len() {
+            for value in [0, 1, 0x7F, 0x80, 0xFF, data[i] ^ 0x20] {
+                let mut data = data.to_vec();
+                data[i] = value;
+                let _ = X509CertificateLoader::load_pkcs12(&data, None);
+            }
+            let _ = X509CertificateLoader::load_pkcs12(&data[..i], None);
         }
-        let _ = X509CertificateLoader::load_pkcs12(&data[..i], None);
     }
+    // A Triple DES initialization vector of 4 bytes.
+    let data = include_bytes!("data/triple-des.pfx");
+    assert!(X509CertificateLoader::load_pkcs12(data, None).unwrap().has_private_key());
+    let short_iv = der(0x30, &[&der(0x06, &[&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 3, 7]]), &der(4, &[&[0; 4]])]);
+    let pbkdf2 = der(0x30, &[&der(4, &[&[0; 8]]), &der(2, &[&[1]])]);
+    let pbkdf2 = der(0x30, &[&der(0x06, &[&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 5, 12]]), &pbkdf2]);
+    let pbes2 = der(0x06, &[&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 5, 13]]);
+    let algorithm = der(0x30, &[&pbes2, &der(0x30, &[&pbkdf2, &short_iv])]);
+    let key = der(0x30, &[&algorithm, &der(4, &[&[0; 8]])]);
+    let bag = der(0x30, &[&der(0x06, &[&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 12, 10, 1, 2]]), &der(0xA0, &[&key])]);
+    let error = X509CertificateLoader::load_pkcs12(&pfx(&bag), None).unwrap_err();
+    assert!(error.message().contains("invalid"), "{error}");
+}
+
+/// The DER of `contents`, which are up to 65535 bytes, with this tag.
+fn der(tag: u8, contents: &[&[u8]]) -> Vec<u8> {
+    let contents = contents.concat();
+    let [high, low] = u16::try_from(contents.len()).unwrap().to_be_bytes();
+    let mut der = match (high, low) {
+        (0, 0..=0x7F) => vec![tag, low],
+        (0, _) => vec![tag, 0x81, low],
+        _ => vec![tag, 0x82, high, low],
+    };
+    der.extend(contents);
+    der
+}
+
+/// A PKCS#12 file with one bag, without encryption.
+fn pfx(bag: &[u8]) -> Vec<u8> {
+    let data = |contents: &[u8]| {
+        let oid = der(6, &[&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 7, 1]]);
+        der(0x30, &[&oid, &der(0xA0, &[&der(4, &[contents])])])
+    };
+    let safe = der(0x30, &[&data(&der(0x30, &[bag]))]);
+    der(0x30, &[&[2, 1, 3], &data(&safe)])
+}
+
+#[test]
+fn nested_pfx_bags() {
+    let oid = |last: u8| der(6, &[&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 12, 10, 1, last]]);
+    let x509 = der(6, &[&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 9, 22, 1]]);
+    let certificate = X509CertificateLoader::load_pkcs12(CHAIN_PFX, Some("password")).unwrap();
+    let value = der(0x30, &[&x509, &der(0xA0, &[&der(4, &[certificate.raw_data()])])]);
+    let mut bag = der(0x30, &[&oid(3), &der(0xA0, &[&value])]);
+    let mut results = Vec::new();
+    for _ in 0..=11 {
+        results.push(X509CertificateLoader::load_pkcs12(&pfx(&bag), None).is_ok_and(|loaded| loaded == certificate));
+        bag = der(0x30, &[&oid(6), &der(0xA0, &[&der(0x30, &[&bag])])]);
+    }
+    assert_eq!(results, [[true; 11].as_slice(), &[false]].concat());
+}
+
+/// The same name as `PrintableString` and as `UTF8String`.
+#[test]
+fn issuers_are_found_by_name_and_not_encoding() {
+    use rcgen::{BasicConstraints, DnValue, IsCa};
+    let ca_key = KeyPair::generate().unwrap();
+    let ca = |name: DnValue| {
+        let mut parameters = CertificateParams::default();
+        parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        parameters.distinguished_name = rcgen::DistinguishedName::new();
+        parameters.distinguished_name.push(DnType::CommonName, name);
+        parameters.self_signed(&ca_key).unwrap()
+    };
+    let (printable, utf8) = (ca(DnValue::PrintableString("Some CA".try_into().unwrap())), ca("Some CA".into()));
+    let leaf = CertificateParams::new(["a.test".to_owned()])
+        .unwrap()
+        .signed_by(&KeyPair::generate().unwrap(), &printable, &ca_key)
+        .unwrap();
+    let oid = der(6, &[&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 12, 10, 1, 3]]);
+    let x509 = der(6, &[&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 9, 22, 1]]);
+    let bag = |certificate: &[u8]| {
+        let value = der(0x30, &[&x509, &der(0xA0, &[&der(4, &[certificate])])]);
+        der(0x30, &[&oid, &der(0xA0, &[&value])])
+    };
+    let data = pfx(&[bag(leaf.der()), bag(utf8.der())].concat());
+    assert_eq!(chain(&X509CertificateLoader::load_pkcs12(&data, None).unwrap()), ["CN=Some CA"]);
 }
 
 #[test]
