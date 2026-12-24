@@ -13,7 +13,9 @@ use rustnet_entity_framework_core::storage::{
 use rustnet_entity_framework_core::{DbType, DbValue, EntityState};
 use rustnet_system::{Exception, Guid, Result};
 
-type Row = Vec<DbValue>;
+use crate::query;
+
+pub(crate) type Row = Vec<DbValue>;
 type Key = Vec<DbValue>;
 
 /// `InMemoryDatabaseRoot`: a place for databases. Contexts share a database
@@ -92,11 +94,14 @@ impl Store {
         existed
     }
 
-    pub(crate) fn query(&self, query: &Query) -> Vec<Row> {
-        let Some(table) = self.tables.get(query.entity_type.full_name()) else { return Vec::new() };
+    pub(crate) fn query(&self, query: &Query) -> Result<Vec<Row>> {
+        let table = self.tables.get(query.entity_type.full_name());
         match &query.key {
-            Some(key) => table.by_key.get(key).map(|id| table.rows[id].clone()).into_iter().collect(),
-            None => table.rows.values().cloned().collect(),
+            Some(key) => {
+                let row = table.and_then(|t| Some(t.rows[t.by_key.get(key)?].clone()));
+                Ok(row.into_iter().collect())
+            }
+            None => query::run(query, table.into_iter().flat_map(|t| t.rows.values())),
         }
     }
 

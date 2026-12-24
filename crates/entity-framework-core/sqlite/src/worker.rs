@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
-use rusqlite::{CachedStatement, Connection, OpenFlags, ffi};
+use rusqlite::{CachedStatement, Connection, OpenFlags, Statement, ffi};
 use rustnet_entity_framework_core::DbValue;
 use rustnet_entity_framework_core_relational::storage::{
     BatchKind, DbBatch, DbBatchResult, DbCommand, DbResult, TransactionId,
@@ -24,7 +24,7 @@ use rustnet_system::{Exception, Result};
 use tokio::sync::oneshot;
 
 use crate::connection_string::{SqliteCacheMode, SqliteConnectionStringBuilder, SqliteOpenMode};
-use crate::exception::{extended_code, sqlite_exception};
+use crate::exception::{extended_code, sqlite_exception, without_sql};
 use crate::pool::{self, Status};
 use crate::value::{read, to_parameter};
 
@@ -207,6 +207,9 @@ fn open(settings: &SqliteConnectionStringBuilder) -> Result<Connection> {
             PROGRESS_INTERVAL,
             Some(|| current(|c| c.can_interrupt && c.cancellation.is_canceled()).unwrap_or(false)),
         )?;
+        // The last chance to keep a canceled save from being written: another
+        // connection can release its lock after `wait_for_lock` has looked.
+        connection.commit_hook(Some(is_canceled))?;
         // SQLite would read `"name"` as the text 'name' if there is no such
         // column, and return that for a table that lacks it.
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
@@ -328,7 +331,7 @@ fn execute<'a>(connection: &'a Connection, command: &'a DbCommand, last: &mut La
         }
         let error = match step(connection, command, &parameters, last) {
             Ok(result) => return Ok(result),
-            Err(error) => error,
+            Err(error) => without_sql(error, &command.text),
         };
         let code = extended_code(&error);
         // SQLite doesn't call the busy handler for a lock in a shared cache,
@@ -344,8 +347,10 @@ fn execute<'a>(connection: &'a Connection, command: &'a DbCommand, last: &mut La
             attempt += 1;
             continue;
         }
-        let was_stopped =
-            code.is_some_and(|c| matches!(c & 0xFF, ffi::SQLITE_INTERRUPT | ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED));
+        let was_stopped = code.is_some_and(|c| {
+            c == ffi::SQLITE_CONSTRAINT_COMMITHOOK
+                || matches!(c & 0xFF, ffi::SQLITE_INTERRUPT | ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED)
+        });
         return Err(if was_stopped && is_canceled() {
             Exception::operation_canceled()
         } else {
@@ -360,12 +365,19 @@ fn step<'a>(
     parameters: &[crate::value::Parameter<'_>],
     last: &mut LastStatement<'a>,
 ) -> rusqlite::Result<DbResult> {
-    if last.as_ref().is_none_or(|(text, _)| !Arc::ptr_eq(text, &command.text)) {
-        // Return the last one to the cache first.
-        *last = None;
-        *last = Some((&command.text, connection.prepare_cached(&command.text)?));
-    }
-    let (_, statement) = last.as_mut().expect("set above");
+    let mut single_use;
+    let statement: &mut Statement<'a> = if command.masked_text.is_some() {
+        // Its text is long and won't come again.
+        single_use = connection.prepare(&command.text)?;
+        &mut single_use
+    } else {
+        if last.as_ref().is_none_or(|(text, _)| !Arc::ptr_eq(text, &command.text)) {
+            // Return the last one to the cache first.
+            *last = None;
+            *last = Some((&command.text, connection.prepare_cached(&command.text)?));
+        }
+        &mut last.as_mut().expect("set above").1
+    };
     for (index, parameter) in parameters.iter().enumerate() {
         statement.raw_bind_parameter(index + 1, parameter)?;
     }
@@ -382,4 +394,33 @@ fn step<'a>(
         result.rows_affected = usize::try_from(connection.changes()).unwrap_or(usize::MAX);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_that_is_canceled_after_it_got_the_lock_is_not_written() {
+        let connection = open(&"Data Source=:memory:".parse().unwrap()).unwrap();
+        connection.execute_batch("CREATE TABLE t (a);").unwrap();
+        let insert = || step(&connection, &DbCommand::new("INSERT INTO t VALUES (1);"), &[], &mut None).map(|_| ());
+        let count = || connection.query_row("SELECT COUNT(*) FROM t", [], |row| row.get::<_, i64>(0)).unwrap();
+        let cancellation = Arc::new(Cancellation::default());
+        CURRENT.set(Some(Current { cancellation: cancellation.clone(), can_interrupt: false, deadline: None }));
+        insert().unwrap();
+        cancellation.cancel();
+        let error = insert().unwrap_err();
+        assert_eq!(extended_code(&error), Some(ffi::SQLITE_CONSTRAINT_COMMITHOOK));
+        assert_eq!(count(), 1);
+        // The same for the end of a transaction.
+        connection.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        insert().unwrap();
+        assert!(connection.execute_batch("COMMIT;").is_err());
+        assert!(connection.is_autocommit());
+        CURRENT.set(None);
+        assert_eq!(count(), 1);
+        insert().unwrap();
+        assert_eq!(count(), 2);
+    }
 }

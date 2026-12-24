@@ -1,4 +1,4 @@
-//! Entity Framework Core: a context from the container, change tracking and a
+//! Entity Framework Core: a context from the container, change tracking, queries and a
 //! concurrency conflict.
 //!
 //! ```csharp
@@ -80,8 +80,11 @@ async fn main() -> Result<()> {
         result => drop(result?),
     }
 
-    for product in &db.products.to_list_async().await? {
-        println!("{:?}", product.read());
+    // db.Products.AsNoTracking().Where(p => p.Price < 100 && p.Name.Contains("a")).OrderBy(p => p.Name)
+    let cheap = db.products.as_no_tracking().where_(|p| p.price.lt(100.0).and(p.name.contains("a")));
+    for product in &cheap.order_by(|p| p.name).to_list_async().await? {
+        println!("{product:?}");
     }
+    println!("{} in stock", db.products.sum_async(|p| p.stock).await?);
     Ok(())
 }

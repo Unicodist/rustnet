@@ -107,7 +107,7 @@ async fn inserts_updates_and_deletes() -> Result<()> {
     assert_eq!(db.save_changes_async().await?, 1);
     assert_eq!(lines.sql(), ["DELETE FROM \"blogs\"\nWHERE \"blog_id\" = @p0;"]);
     assert!(db.blogs.to_list_async().await?.is_empty());
-    assert_eq!(lines.sql(), ["SELECT \"blog_id\", \"url\", \"rating\"\nFROM \"blogs\";"]);
+    assert_eq!(lines.sql(), ["SELECT \"b\".\"blog_id\", \"b\".\"url\", \"b\".\"rating\"\nFROM \"blogs\" AS \"b\";"]);
 
     // AUTOINCREMENT: the number isn't used again.
     let b = db.blogs.add(Blog::default())?.entity();
