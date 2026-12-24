@@ -11,6 +11,7 @@
 //! | `WithName`, `WithTags`, `WithMetadata`, `WithOrder` | [`EndpointConventionBuilderExtensions`] |
 //! | `[FromRoute]`, `[FromQuery]`, `[FromHeader]`, `[FromBody]`, `[FromServices]` | [`FromRoute`], [`FromQuery`], [`FromHeader`], [`FromBody`], [`FromServices`] |
 //! | `IBindableFromHttpContext<TSelf>` | [`IBindableFromHttpContext`] |
+//! | `RouteHandlerOptions.ThrowOnBadRequest` | [`RouteHandlerOptions`] |
 //! | `UseRouting`, `UseEndpoints` | [`EndpointRoutingApplicationBuilderExtensions`] |
 //! | `RoutePattern`, `IRouteConstraint`, `RouteOptions.ConstraintMap` | [`RoutePattern`], [`IRouteConstraint`], [`RouteOptions`] |
 //!
@@ -40,7 +41,7 @@ mod pattern;
 
 pub use binding::{
     AsyncHandler, FromBody, FromHeader, FromQuery, FromRoute, FromServices, IBindableFromHttpContext, IRouteHandler,
-    ParameterBinder, SyncHandler,
+    ParameterBinder, RouteHandlerOptions, SyncHandler,
 };
 pub use constraints::{IRouteConstraint, RouteOptions};
 pub use endpoints::{

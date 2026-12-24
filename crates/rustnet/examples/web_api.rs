@@ -66,7 +66,11 @@ impl ITodoStore for TodoStore {
 fn main() -> Result<()> {
     let mut builder = WebApplication::create_builder_with_args(std::env::args().skip(1));
     builder.services.add_singleton::<dyn ITodoStore, TodoStore>();
+    builder.services.add_problem_details();
     let app = builder.build()?;
+
+    // Errors are JSON: failures, and responses such as an unknown todo's 404.
+    app.use_exception_handler().use_status_code_pages();
 
     // Middleware: every response says how long it took.
     app.use_(|context, next| async move {

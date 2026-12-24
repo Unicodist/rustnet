@@ -1,7 +1,8 @@
 //! The middleware pipeline: `RequestDelegate`, `IApplicationBuilder` and
 //! `IMiddleware`.
 
-use crate::{HttpContext, PathString, StatusCodes};
+use crate::application::CatchUnwind;
+use crate::{HttpContext, HttpRequest, PathString, StatusCodes};
 use parking_lot::Mutex;
 use rustnet_extensions_dependency_injection_abstractions::{
     ActivatorUtilities, IServiceProvider, Injectable, ServiceProviderExt,
@@ -39,6 +40,12 @@ impl RequestDelegate {
     /// `requestDelegate(context)`
     pub fn invoke(&self, context: HttpContext) -> HttpTask {
         (self.0)(context)
+    }
+
+    /// Like [`invoke`](Self::invoke), but a panic becomes an exception: for
+    /// middleware that handles the failures of what follows it.
+    pub fn invoke_catching_panics(&self, context: HttpContext) -> impl Future<Output = Result<()>> + Send + 'static {
+        CatchUnwind::new(self.clone(), context)
     }
 }
 
@@ -320,8 +327,17 @@ async fn under_path_base(
     let Some((matched, rest)) = path.split_segments(&prefix) else { return outside.invoke(context).await };
     request.set_path_base(path_base.add(matched));
     request.set_path(rest);
-    let result = inside.invoke(context).await;
-    request.set_path_base(path_base.clone());
-    request.set_path(path.clone());
-    result
+    // Also after a panic, which earlier middleware may handle.
+    let _restore = RestorePath(&request, &path_base, &path);
+    inside.invoke(context).await
+}
+
+/// Puts the request's path back when dropped.
+struct RestorePath<'a>(&'a HttpRequest, &'a PathString, &'a PathString);
+
+impl Drop for RestorePath<'_> {
+    fn drop(&mut self) {
+        self.0.set_path_base(self.1.clone());
+        self.0.set_path(self.2.clone());
+    }
 }

@@ -134,7 +134,9 @@ export class RustnetDebugProvider implements vscode.DebugConfigurationProvider {
     try {
       await startSession(this.services, this.sessions, folder, config, token);
     } catch (e) {
-      await reportError(this.services, e);
+      // Not awaited: it lasts until the user closes the notification, and VS Code would show the
+      // session as starting until then.
+      void reportError(this.services, e);
     }
     // The CodeLLDB session (if any) has been started; this one is not needed.
     return undefined;
