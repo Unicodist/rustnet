@@ -5,8 +5,9 @@ use std::marker::PhantomData;
 
 use rustnet_system::{Exception, Result};
 
-use crate::entity::{Entity, MemberExpression, MemberSelection};
+use crate::entity::{Entity, MemberSelection};
 use crate::metadata::{EntityDefinition, EntityType, Model, Property, PropertyDefinition, ValueGenerated};
+use crate::query::MemberExpression;
 use crate::value::{DbType, PropertyValue};
 
 /// `ModelBuilder`: configures the entity types of a context. The context's
@@ -54,6 +55,8 @@ struct EntityDraft {
     set_name: Option<&'static str>,
     table: Option<String>,
     schema: Option<String>,
+    is_view: bool,
+    /// Empty for no key.
     key: Option<Vec<usize>>,
     properties: Vec<PropertyDraft>,
 }
@@ -103,6 +106,7 @@ impl ModelBuilder {
                 set_name: None,
                 table: None,
                 schema: None,
+                is_view: false,
                 key: None,
                 properties: vec![PropertyDraft::default(); definition.properties.len()],
                 definition,
@@ -139,6 +143,7 @@ impl EntityDraft {
                 .or_else(|| self.definition.table.map(str::to_owned))
                 .unwrap_or_else(|| self.set_name.unwrap_or(name).to_owned()),
             schema: self.schema.or_else(|| self.definition.schema.map(str::to_owned)),
+            is_view: self.is_view,
             key_set: key.iter().copied().collect(),
             updatable: properties
                 .iter()
@@ -163,6 +168,9 @@ impl EntityDraft {
             }
             return Ok(key.clone());
         }
+        if self.definition.is_keyless {
+            return Ok(Vec::new());
+        }
         let attributes: Vec<_> = (0..properties.len()).filter(|i| properties[*i].is_key).collect();
         if !attributes.is_empty() {
             return Ok(attributes);
@@ -175,7 +183,9 @@ impl EntityDraft {
         find("id").or_else(|| find(&type_id_name)).map(|i| vec![i]).ok_or_else(|| {
             Exception::invalid_operation(format!(
                 "The entity type '{}' requires a primary key to be defined. Name a property 'id' or add '#[key]' to \
-                 it, or call 'has_key' in 'on_model_creating'.",
+                 it, or call 'has_key' in 'on_model_creating'. If you intended to use a keyless entity type, add \
+                 '#[keyless]' or call 'has_no_key'. For more information on keyless entity types, see \
+                 https://go.microsoft.com/fwlink/?linkid=2141943.",
                 self.definition.name
             ))
         })
@@ -241,9 +251,25 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
         self
     }
 
+    /// `HasNoKey()`: the entities can be queried, but not tracked or saved.
+    /// For views and tables without a key.
+    pub fn has_no_key(&mut self) -> &mut Self {
+        self.draft.key = Some(Vec::new());
+        self
+    }
+
+    /// `ToView(name)`: the entities are read from a view. They can't be saved,
+    /// and `ensure_created_async` doesn't create the view.
+    pub fn to_view(&mut self, name: impl Into<String>) -> &mut Self {
+        self.draft.is_view = true;
+        self.draft.table = Some(name.into());
+        self
+    }
+
     /// `ToTable(name)`. Without it, the table has the name of the context's
     /// `DbSet` field, or that of the type if there is none.
     pub fn to_table(&mut self, name: impl Into<String>) -> &mut Self {
+        self.draft.is_view = false;
         self.draft.table = Some(name.into());
         self
     }

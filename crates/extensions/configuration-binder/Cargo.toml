@@ -8,12 +8,13 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rustnet-system.workspace = true
+rustnet-system = { workspace = true, features = ["serde"] }
 rustnet-extensions-configuration-abstractions.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
 rustnet-extensions-configuration.workspace = true
+rustnet-uri = { workspace = true, features = ["serde"] }
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 [[bench]]

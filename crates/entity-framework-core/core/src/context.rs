@@ -18,7 +18,7 @@ use crate::errors::short_name;
 use crate::metadata::{EntityType, Model, ModelBuilder};
 use crate::options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
 use crate::set::DbSet;
-use crate::storage::{IDatabase, IDbContextTransaction, Query, UpdateEntry};
+use crate::storage::{IDatabase, IDbContextTransaction, Query, QueryResultKind, UpdateEntry};
 use crate::value::{DbValue, ENTRIES_DATA_KEY, KeyValues};
 
 /// A class that derives from `DbContext`: a struct with
@@ -130,9 +130,11 @@ impl ContextInner {
     pub(crate) async fn query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
         token.throw_if_cancellation_requested()?;
         let _section = self.enter_critical_section()?;
-        let mut rows = self.database.query(query, token).await?;
-        for (index, value) in rows.iter_mut().flat_map(|row| row.iter_mut().enumerate()) {
-            query.entity_type.normalize(index, value)?;
+        let mut rows = self.database.query(&*query.balanced()?, token).await?;
+        if let QueryResultKind::Entities = query.result {
+            for (index, value) in rows.iter_mut().flat_map(|row| row.iter_mut().enumerate()) {
+                query.entity_type.normalize(index, value)?;
+            }
         }
         Ok(rows)
     }
@@ -390,6 +392,14 @@ impl DbContext {
         let entries: Vec<UpdateEntry> = inner.lock_detected()?.entries_to_save()?;
         // From here on, also when this future is dropped.
         let _saving = Saving(&inner.state);
+        if let Some(entry) = entries.iter().find(|e| e.entity_type().is_view()) {
+            // RelationalStrings.ReadonlyEntitySaved
+            return Err(Exception::invalid_operation(format!(
+                "The entity type '{}' is not mapped to a table, therefore the entities cannot be persisted to the \
+                 database. Call 'to_table' in 'on_model_creating' to map it to a table.",
+                entry.entity_type().name()
+            )));
+        }
         if entries.is_empty() {
             return Ok(0);
         }

@@ -53,6 +53,34 @@ pub(crate) fn to_parameter(value: &DbValue) -> Result<Parameter<'_>> {
     }))
 }
 
+/// The value as SQL.
+pub(crate) fn append_literal(sql: &mut String, value: &DbValue) -> Result<()> {
+    let parameter = to_parameter(value)?.0;
+    let value = match &parameter {
+        ToSqlOutput::Borrowed(value) => *value,
+        ToSqlOutput::Owned(value) => value.into(),
+        _ => ValueRef::Null,
+    };
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    match value {
+        ValueRef::Null => sql.push_str("NULL"),
+        // The number without its sign would be too large.
+        ValueRef::Integer(i64::MIN) => sql.push_str("(-9223372036854775807 - 1)"),
+        ValueRef::Integer(v) => sql.push_str(&v.to_string()),
+        ValueRef::Real(v) if v.is_infinite() => sql.push_str(if v > 0.0 { "9e999" } else { "-9e999" }),
+        ValueRef::Real(v) => sql.push_str(&format!("{v:?}")),
+        // SQL ends at a null character.
+        ValueRef::Text(v) if v.contains(&0) => sql.push_str(&format!("CAST(X'{}' AS TEXT)", hex(v))),
+        ValueRef::Text(v) => {
+            sql.push('\'');
+            sql.push_str(&String::from_utf8_lossy(v).replace('\'', "''"));
+            sql.push('\'');
+        }
+        ValueRef::Blob(v) => sql.push_str(&format!("X'{}'", hex(v))),
+    }
+    Ok(())
+}
+
 /// Reads a stored value as `db_type`. One that can't be converted is returned
 /// as it is stored; the context then reports it with the name of the property.
 pub(crate) fn read(value: ValueRef<'_>, db_type: DbType) -> DbValue {

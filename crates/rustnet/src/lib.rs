@@ -263,7 +263,7 @@ pub mod microsoft {
     }
 
     /// `Microsoft.EntityFrameworkCore`: `DbContext`, `DbSet`,
-    /// `#[derive(Entity)]`, change tracking and
+    /// `#[derive(Entity)]`, LINQ queries, change tracking and
     /// `services.add_db_context::<T>(...)`. Database providers are features,
     /// `efcore-sqlite` and `efcore-in-memory`; their `use_*` methods are re-exported here, as
     /// .NET puts `UseInMemoryDatabase` in this namespace.
@@ -430,7 +430,8 @@ pub mod prelude {
     #[cfg(feature = "efcore")]
     pub use crate::microsoft::entity_framework_core::{
         DbContext, DbContextOptions, DbContextOptionsBuilder, DbSet, Entity,
-        EntityFrameworkServiceCollectionExtensions, EntityState, IDbContext, IDbContextFactory, ModelBuilder, Tracked,
+        EntityFrameworkServiceCollectionExtensions, EntityState, IDbContext, IDbContextFactory, ModelBuilder,
+        Queryable, Tracked,
     };
     #[cfg(feature = "efcore-sqlite")]
     pub use crate::microsoft::entity_framework_core::{

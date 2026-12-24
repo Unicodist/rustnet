@@ -22,6 +22,15 @@ pub struct Guid {
     d: [u8; 8],
 }
 
+const HYPHENATED_LENGTH: usize = 36;
+/// Where the two digits of each byte are in the format `D`.
+const HYPHENATED_BYTES: [usize; 16] = [0, 2, 4, 6, 9, 11, 14, 16, 19, 21, 24, 26, 28, 30, 32, 34];
+
+fn hex_byte(high: u8, low: u8) -> Option<u8> {
+    let digit = |b: u8| char::from(b).to_digit(16).map(|digit| digit as u8);
+    Some(digit(high)? << 4 | digit(low)?)
+}
+
 fn fill_random(buf: &mut [u8]) -> Result<()> {
     getrandom::fill(buf).map_err(|e| {
         Exception::of_kind(
@@ -148,13 +157,37 @@ impl Guid {
         out
     }
 
+    /// The format `D` as ASCII.
+    pub(crate) fn hyphenated(&self) -> [u8; HYPHENATED_LENGTH] {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = [b'-'; HYPHENATED_LENGTH];
+        for (byte, at) in self.to_be_bytes().into_iter().zip(HYPHENATED_BYTES) {
+            out[at] = HEX[usize::from(byte >> 4)];
+            out[at + 1] = HEX[usize::from(byte & 0xf)];
+        }
+        out
+    }
+
+    /// Reads exactly the format `D`.
+    pub(crate) fn from_hyphenated(text: &[u8; HYPHENATED_LENGTH]) -> Option<Guid> {
+        if [8, 13, 18, 23].iter().any(|&i| text[i] != b'-') {
+            return None;
+        }
+        let mut bytes = [0; 16];
+        for (byte, at) in bytes.iter_mut().zip(HYPHENATED_BYTES) {
+            *byte = hex_byte(text[at], text[at + 1])?;
+        }
+        Some(Self::from_be_bytes(bytes))
+    }
+
     /// `ToString(format)` with `"N"`, `"D"`, `"B"`, `"P"` (upper or lower case).
     pub fn to_string_format(&self, format: &str) -> Result<String> {
-        let hex: String = self.to_be_bytes().iter().map(|b| format!("{b:02x}")).collect();
-        let dashed = format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]);
+        let hyphenated = self.hyphenated();
+        // Always ASCII.
+        let dashed = std::str::from_utf8(&hyphenated).unwrap_or_default();
         match format {
-            "N" | "n" => Ok(hex),
-            "D" | "d" | "" => Ok(dashed),
+            "N" | "n" => Ok(dashed.replace('-', "")),
+            "D" | "d" | "" => Ok(dashed.to_owned()),
             "B" | "b" => Ok(format!("{{{dashed}}}")),
             "P" | "p" => Ok(format!("({dashed})")),
             _ => Err(Exception::format(
@@ -176,23 +209,13 @@ impl Guid {
         } else {
             s
         };
-        let hex: String = match inner.len() {
-            32 => inner.to_owned(),
-            36 => {
-                let b = inner.as_bytes();
-                if [8, 13, 18, 23].iter().any(|&i| b[i] != b'-') {
-                    return None;
-                }
-                inner.replace('-', "")
-            }
-            _ => return None,
-        };
-        if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
+        if let Ok(hyphenated) = inner.as_bytes().try_into() {
+            return Self::from_hyphenated(hyphenated);
         }
+        let digits: &[u8; 32] = inner.as_bytes().try_into().ok()?;
         let mut bytes = [0u8; 16];
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+        for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
+            *byte = hex_byte(pair[0], pair[1])?;
         }
         Some(Self::from_be_bytes(bytes))
     }
@@ -200,7 +223,8 @@ impl Guid {
 
 impl fmt::Display for Guid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_string_format("D").expect("D is a valid format"))
+        // Always ASCII.
+        f.write_str(std::str::from_utf8(&self.hyphenated()).unwrap_or_default())
     }
 }
 

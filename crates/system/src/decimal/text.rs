@@ -48,6 +48,19 @@ impl Digits {
     }
 }
 
+impl Decimal {
+    /// Passes the invariant `ToString()` to `f` without allocating.
+    #[cfg(feature = "serde")]
+    pub(crate) fn with_text<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        let mut digits = Digits::new(*self);
+        if self.is_negative() && !self.is_zero() {
+            digits.start -= 1;
+            digits.buffer[digits.start] = b'-';
+        }
+        f(digits.as_str())
+    }
+}
+
 /// `Decimal.ToString(format, provider)`: the standard formats `C`, `E`, `F`,
 /// `G`, `N`, `P` and `R`, and custom ones.
 ///

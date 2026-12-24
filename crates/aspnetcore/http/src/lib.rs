@@ -31,7 +31,9 @@
 //! - A problem's `traceId` is the request's `TraceIdentifier`: there is no
 //!   `System.Diagnostics.Activity` to take a W3C trace id from.
 //! - The names in JSON come from `serde` attributes
-//!   (`#[serde(rename_all = "camelCase")]` gives .NET's web defaults).
+//!   (`#[serde(rename_all = "camelCase")]` gives .NET's web defaults). The
+//!   values of `System` types (`Guid`, `DateTime`, `DateOnly`, `Decimal`, ...)
+//!   look as `System.Text.Json` writes them.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
