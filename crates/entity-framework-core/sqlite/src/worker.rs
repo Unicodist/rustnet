@@ -207,6 +207,9 @@ fn open(settings: &SqliteConnectionStringBuilder) -> Result<Connection> {
             PROGRESS_INTERVAL,
             Some(|| current(|c| c.can_interrupt && c.cancellation.is_canceled()).unwrap_or(false)),
         )?;
+        // The last chance to keep a canceled save from being written: another
+        // connection can release its lock after `wait_for_lock` has looked.
+        connection.commit_hook(Some(is_canceled))?;
         // SQLite would read `"name"` as the text 'name' if there is no such
         // column, and return that for a table that lacks it.
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
@@ -344,8 +347,10 @@ fn execute<'a>(connection: &'a Connection, command: &'a DbCommand, last: &mut La
             attempt += 1;
             continue;
         }
-        let was_stopped =
-            code.is_some_and(|c| matches!(c & 0xFF, ffi::SQLITE_INTERRUPT | ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED));
+        let was_stopped = code.is_some_and(|c| {
+            c == ffi::SQLITE_CONSTRAINT_COMMITHOOK
+                || matches!(c & 0xFF, ffi::SQLITE_INTERRUPT | ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED)
+        });
         return Err(if was_stopped && is_canceled() {
             Exception::operation_canceled()
         } else {
@@ -389,4 +394,33 @@ fn step<'a>(
         result.rows_affected = usize::try_from(connection.changes()).unwrap_or(usize::MAX);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_that_is_canceled_after_it_got_the_lock_is_not_written() {
+        let connection = open(&"Data Source=:memory:".parse().unwrap()).unwrap();
+        connection.execute_batch("CREATE TABLE t (a);").unwrap();
+        let insert = || step(&connection, &DbCommand::new("INSERT INTO t VALUES (1);"), &[], &mut None).map(|_| ());
+        let count = || connection.query_row("SELECT COUNT(*) FROM t", [], |row| row.get::<_, i64>(0)).unwrap();
+        let cancellation = Arc::new(Cancellation::default());
+        CURRENT.set(Some(Current { cancellation: cancellation.clone(), can_interrupt: false, deadline: None }));
+        insert().unwrap();
+        cancellation.cancel();
+        let error = insert().unwrap_err();
+        assert_eq!(extended_code(&error), Some(ffi::SQLITE_CONSTRAINT_COMMITHOOK));
+        assert_eq!(count(), 1);
+        // The same for the end of a transaction.
+        connection.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        insert().unwrap();
+        assert!(connection.execute_batch("COMMIT;").is_err());
+        assert!(connection.is_autocommit());
+        CURRENT.set(None);
+        assert_eq!(count(), 1);
+        insert().unwrap();
+        assert_eq!(count(), 2);
+    }
 }
