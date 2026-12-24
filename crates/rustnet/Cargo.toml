@@ -129,6 +129,9 @@ efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
 ## `Microsoft.EntityFrameworkCore.Sqlite`: `use_sqlite("Data Source=app.db")`; implies `efcore`.
 ## Compiles SQLite, which needs a C compiler
 efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-entity-framework-core-sqlite/bundled"]
+## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing and minimal APIs
+## (`app.map_get(...)`) on the Kestrel server; implies `hosting`
+aspnetcore = ["hosting", "dep:rustnet-aspnetcore"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -166,6 +169,7 @@ rustnet-extensions-hosting-abstractions = { workspace = true, optional = true }
 rustnet-entity-framework-core = { workspace = true, optional = true }
 rustnet-entity-framework-core-in-memory = { workspace = true, optional = true }
 rustnet-entity-framework-core-sqlite = { workspace = true, optional = true }
+rustnet-aspnetcore = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
@@ -306,6 +310,15 @@ required-features = ["http-json"]
 name = "logging"
 harness = false
 required-features = ["logging"]
+
+[[example]]
+name = "web_api"
+required-features = ["aspnetcore"]
+
+[[bench]]
+name = "aspnetcore"
+harness = false
+required-features = ["aspnetcore"]
 
 [[example]]
 name = "worker_service"

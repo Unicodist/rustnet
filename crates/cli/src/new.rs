@@ -69,6 +69,32 @@ pub const TEMPLATES: &[Template] = &[
         ],
     },
     Template {
+        name: "ASP.NET Core Empty",
+        short_name: "web",
+        tags: "Web/Empty",
+        features: &["aspnetcore"],
+        files: &[
+            ("Cargo.toml", include_str!("../templates/web/Cargo.toml.template")),
+            ("src/main.rs", include_str!("../templates/web/src/main.rs")),
+            ("appsettings.json", include_str!("../templates/web/appsettings.json")),
+            ("appsettings.Development.json", include_str!("../templates/web/appsettings.Development.json")),
+            (".gitignore", include_str!("../templates/web/gitignore")),
+        ],
+    },
+    Template {
+        name: "ASP.NET Core Web API",
+        short_name: "webapi",
+        tags: "Web/Web API/API/Service",
+        features: &["aspnetcore"],
+        files: &[
+            ("Cargo.toml", include_str!("../templates/webapi/Cargo.toml.template")),
+            ("src/main.rs", include_str!("../templates/webapi/src/main.rs")),
+            ("appsettings.json", include_str!("../templates/webapi/appsettings.json")),
+            ("appsettings.Development.json", include_str!("../templates/webapi/appsettings.Development.json")),
+            (".gitignore", include_str!("../templates/webapi/gitignore")),
+        ],
+    },
+    Template {
         name: "gitignore file",
         short_name: "gitignore",
         tags: "Config",
@@ -81,7 +107,7 @@ pub const TEMPLATES: &[Template] = &[
 #[derive(Debug, Args)]
 #[command(after_help = "Run `rustnet new list` to see the templates.")]
 pub struct NewArgs {
-    /// The template to create: console, classlib, worker or gitignore; `list` shows them all.
+    /// The template to create: console, classlib, worker, web, webapi or gitignore; `list` shows them all.
     #[arg(value_name = "TEMPLATE")]
     pub template: Option<String>,
 
