@@ -292,7 +292,10 @@ impl Attempt<'_> {
             };
             loop {
                 match flow {
-                    Flow::Next => self.pc += 1,
+                    Flow::Next => {
+                        self.check_time()?;
+                        self.pc += 1;
+                    }
                     Flow::Jump(target) => {
                         if target <= self.pc {
                             self.runner.steps += 1;

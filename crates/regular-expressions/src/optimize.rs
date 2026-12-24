@@ -252,13 +252,20 @@ fn visit_loop(node: &mut Node, follow: &Follow) {
 /// captured, which does differ by where an attempt starts.
 pub(crate) fn skip_leading_loop(root: &mut Node, uses_groups: bool) {
     let mut node = root;
+    // In an atomic group a lazy loop stops where the group first matches, so
+    // it hasn't tried what a later start would try. A greedy one has: it
+    // comes back from the end, through the same places.
+    let mut atomic = false;
     loop {
         match node {
-            Node::Atomic(inner) => node = inner,
+            Node::Atomic(inner) => {
+                atomic = true;
+                node = inner;
+            }
             Node::Capture { node: inner, group: Some(0), .. } => node = inner,
             Node::Capture { node: inner, uncapture: None, .. } if !uses_groups => node = inner,
             Node::Concat { nodes, rtl: false } => {
-                if is_endless_loop(&nodes[0], uses_groups) {
+                if is_endless_loop(&nodes[0], uses_groups, atomic) {
                     nodes.insert(1, Node::UpdateBumpalong);
                     return;
                 }
@@ -269,11 +276,13 @@ pub(crate) fn skip_leading_loop(root: &mut Node, uses_groups: bool) {
     }
 }
 
-fn is_endless_loop(node: &Node, uses_groups: bool) -> bool {
+fn is_endless_loop(node: &Node, uses_groups: bool, atomic: bool) -> bool {
     match node {
-        Node::AtomLoop { max: INFINITE, rtl: false, .. } => true,
-        Node::Atomic(inner) => is_endless_loop(inner, uses_groups),
-        Node::Capture { node: inner, uncapture: None, .. } if !uses_groups => is_endless_loop(inner, uses_groups),
+        Node::AtomLoop { max: INFINITE, mode, rtl: false, .. } => !(atomic && *mode == LoopMode::Lazy),
+        Node::Atomic(inner) => is_endless_loop(inner, uses_groups, true),
+        Node::Capture { node: inner, uncapture: None, .. } if !uses_groups => {
+            is_endless_loop(inner, uses_groups, atomic)
+        }
         _ => false,
     }
 }

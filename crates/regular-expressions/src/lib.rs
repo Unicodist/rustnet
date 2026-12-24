@@ -57,7 +57,7 @@
 //! Like .NET's, the matcher goes back and tries again, and for some patterns
 //! that takes exponential time: `(a+)+b` against many `a`s. Give a regex that
 //! comes from a user, or that runs on a user's text and nests quantifiers, a
-//! timeout with [`Regex::with_timeout`]. Groups may nest 250 deep; a deeper
+//! timeout with [`Regex::with_timeout`]. Groups may nest 100 deep; a deeper
 //! pattern is an error.
 //!
 //! # Differences from .NET
@@ -77,9 +77,9 @@
 //! * [`GroupCollection`] iterates over the groups that exist when a pattern
 //!   skips group numbers, where .NET counts from 0 and yields empty groups.
 //! * [`split`](Regex::split) includes what groups captured also when a pattern
-//!   skips group numbers, where .NET takes the wrong groups. `\W+\B` and
-//!   `(a*)+?` match what they should; the interpreter of .NET 10 gets some
-//!   such patterns wrong.
+//!   skips group numbers, where .NET takes the wrong groups. `\W+\B`,
+//!   `(?>a+?b)c` and `(a*)+?` match what they should; .NET 10 gets some such
+//!   patterns wrong.
 //! * `RegexOptions.NonBacktracking` is not supported yet.
 
 #![forbid(unsafe_code)]

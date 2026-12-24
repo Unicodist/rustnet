@@ -14,8 +14,9 @@ use crate::unicode::case_equivalences;
 
 /// How deep groups and character class subtractions may nest. .NET has no
 /// limit; here the later stages are recursive, and running out of stack
-/// would end the process. PCRE has the same limit.
-pub(crate) const MAX_DEPTH: usize = 250;
+/// would end the process. This fits in the 1 MB of the main thread on
+/// Windows, also in debug builds.
+pub(crate) const MAX_DEPTH: usize = 100;
 
 /// A parsed pattern.
 pub(crate) struct Tree {

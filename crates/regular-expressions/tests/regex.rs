@@ -275,10 +275,31 @@ fn successful_steps_count_towards_the_timeout() -> Result<()> {
     {
         timed_out(Regex::with_timeout(pattern, RegexOptions::NONE, timeout)?.is_match(&text).unwrap_err());
     }
+    for pattern in
+        ["(?=[ab]*)".repeat(5000), "(?=[ab]{200000})".repeat(5000), format!("(?i)(?=(a*)){}", r"(?=\1)".repeat(5000))]
+    {
+        timed_out(Regex::with_timeout(&pattern, RegexOptions::NONE, timeout)?.is_match(&text).unwrap_err());
+    }
     // Looking for the start is not quadratic either.
     let signs = "@".repeat(300_000);
     assert_eq!(Regex::new(".{299999,}@")?.match_(&signs)?.length(), 300_000);
     assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    Ok(())
+}
+
+/// A lazy loop in an atomic group doesn't try every place it goes over.
+#[test]
+fn atomic_groups_that_start_with_a_loop() -> Result<()> {
+    for (pattern, text, expected) in [
+        ("(?>.+?b)a", "abba", (1, 3)),
+        (r"(?>\w+?\d)x", "a11x", (1, 3)),
+        ("(?>a+?(?:aa|ab))c", "aaabc", (1, 4)),
+        ("(?>[a-c]+?ab)\n", "aabaab\n", (1, 6)),
+        ("(?>.+b)a", "abba", (0, 4)),
+    ] {
+        let m = Regex::new(pattern)?.match_(text)?;
+        assert_eq!((m.index(), m.length()), expected, "{pattern}");
+    }
     Ok(())
 }
 
@@ -316,15 +337,26 @@ fn common_patterns_stay_linear() -> Result<()> {
 
 #[test]
 fn deep_and_long_patterns() -> Result<()> {
-    // The stack of a test thread is 2 MB, like that of other threads.
-    for (open, close) in
-        [("(", ")"), ("(?:", "|b)*"), ("(?=a", ")"), ("(?>a?", ")+?"), ("(?(a)a", "|b)"), ("(?i:", "c){2,3}")]
-    {
-        let nested = |depth| format!("{}a{}", open.repeat(depth), close.repeat(depth));
-        assert!(Regex::new(&nested(249))?.is_match_at("aac", 0).is_ok(), "{open}");
-        let error = Regex::new(&nested(100_000)).unwrap_err();
-        assert_eq!(error.regex_parse_error(), Some(RegexParseError::Unknown));
-    }
+    let deep = || -> Result<()> {
+        for (open, close) in [
+            ("(", ")"),
+            ("(?:", "|b)*"),
+            ("(?=a", ")"),
+            ("(?(a)a", "|b)"),
+            ("(a|b", "c)*d"),
+            ("(?>a|b(?=c)", "c)+?d"),
+            ("(?<x-x>a|(?!b)", "c){2,3}d"),
+        ] {
+            let nested = |depth| format!("{}a{}", open.repeat(depth), close.repeat(depth));
+            Regex::new(&nested(99))?.is_match("aac")?;
+            let error = Regex::new(&nested(100_000)).unwrap_err();
+            assert_eq!(error.regex_parse_error(), Some(RegexParseError::Unknown));
+        }
+        Ok(())
+    };
+    // The main thread of Windows has 1 MB of stack.
+    let thread = std::thread::Builder::new().stack_size(800 << 10).spawn(deep).unwrap();
+    thread.join().unwrap()?;
     let started = Instant::now();
     assert!(Regex::new(&"[a-".repeat(100_000)).is_err());
     let words: Vec<String> = (0..20_000).map(|n| format!("word{n}")).collect();

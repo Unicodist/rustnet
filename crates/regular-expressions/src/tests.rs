@@ -10,7 +10,8 @@
 //!
 //! Some cases come from .NET's own tests, the others are random. Cases where
 //! .NET 10 is wrong are left out: `\W+\B` and `\D+\B` never go back to a
-//! shorter match, `(?>\D*){0,2} ` doesn't try no iterations, and an empty
+//! shorter match, `(?>\D*){0,2} ` doesn't try no iterations, `(?>a+?b)c` skips places
+//! where a match could start, and an empty
 //! iteration of `(a*)+?` upsets the groups around it, and `Split` takes the
 //! wrong groups when the pattern skips group numbers.
 
