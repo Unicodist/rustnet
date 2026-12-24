@@ -432,6 +432,12 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
         if !content.is_empty() {
             return visitor.visit_some(content);
         }
+        // An empty string is a relative URI, but .NET's UriTypeConverter
+        // makes it null. By name, because `V::Value` isn't `'static` and this
+        // crate doesn't use rustnet-uri.
+        if type_name::<V::Value>() == "core::option::Option<rustnet_uri::Uri>" {
+            return visitor.visit_none();
+        }
         let has_content = matches!(content.src.base, Some(BaseNode::Map(_) | BaseNode::Seq(_)));
         content.src.nulls.deserialize(visitor, content, has_content)
     }

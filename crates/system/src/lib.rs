@@ -90,7 +90,7 @@ pub use operating_system::{OperatingSystem, PlatformID};
 pub use random::{Random, RandomFloat, RandomInteger, SharedRandom};
 #[cfg(feature = "serde")]
 #[doc(hidden)]
-pub use serialization::{conversion_error as __conversion_error, is_json as __is_json};
+pub use serialization::conversion_error as __conversion_error;
 pub use text::{StringBuilder, StringExtensions, string};
 pub use time_only::TimeOnly;
 pub use time_span::TimeSpan;

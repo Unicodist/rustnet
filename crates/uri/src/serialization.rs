@@ -14,9 +14,7 @@ impl Serialize for Uri {
     }
 }
 
-/// Reads an absolute or relative URI, like `System.Text.Json`. Outside JSON
-/// an empty string is no URI, so that an empty setting makes an
-/// `Option<Uri>` `None`, as in .NET.
+/// Reads an absolute or relative URI, like `System.Text.Json`.
 ///
 /// Needs the `serde` feature.
 impl<'de> Deserialize<'de> for Uri {
@@ -35,18 +33,13 @@ impl Visitor<'_> for UriVisitor {
     }
 
     fn visit_str<E: de::Error>(self, s: &str) -> Result<Uri, E> {
-        Some(s)
-            .filter(|s| !s.is_empty() || rustnet_system::__is_json::<E>())
-            .and_then(|s| Uri::try_create(s, UriKind::RelativeOrAbsolute))
-            .ok_or_else(|| rustnet_system::__conversion_error("Uri"))
+        Uri::try_create(s, UriKind::RelativeOrAbsolute).ok_or_else(|| rustnet_system::__conversion_error("Uri"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::de::IntoDeserializer;
-    use serde::de::value::{Error as TextError, StrDeserializer};
 
     #[test]
     fn json() {
@@ -59,15 +52,5 @@ mod tests {
         let error = serde_json::from_str::<Uri>("\"http://a:b:c/\"").unwrap_err().to_string();
         assert!(error.starts_with("The JSON value could not be converted to System.Uri"), "{error}");
         assert!(serde_json::from_str::<Uri>("1").is_err());
-    }
-
-    #[test]
-    fn text() {
-        let read = |text: &'static str| {
-            let deserializer: StrDeserializer<'_, TextError> = text.into_deserializer();
-            Uri::deserialize(deserializer)
-        };
-        assert_eq!(read("http://example.com").unwrap(), "http://example.com/");
-        assert!(read("").is_err());
     }
 }

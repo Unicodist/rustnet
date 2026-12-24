@@ -31,7 +31,7 @@ use text::Text;
 /// By name, because this crate doesn't always depend on `serde_json`. The
 /// tests would notice if the name changed.
 #[inline]
-pub fn is_json<E>() -> bool {
+fn is_json<E>() -> bool {
     type_name::<E>() == "serde_json::error::Error"
 }
 

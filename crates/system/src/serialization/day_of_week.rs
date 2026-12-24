@@ -18,6 +18,8 @@ impl Serialize for DayOfWeek {
         let index = *self as u32;
         if is_json::<S::Error>() && !is_json_key::<S>() {
             serializer.serialize_u32(index)
+        } else if serializer.is_human_readable() {
+            serializer.serialize_str(NAMES[index as usize])
         } else {
             serializer.serialize_unit_variant("DayOfWeek", index, NAMES[index as usize])
         }
@@ -29,7 +31,7 @@ impl Serialize for DayOfWeek {
 /// Needs the `serde` feature.
 impl<'de> Deserialize<'de> for DayOfWeek {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if is_json::<D::Error>() {
+        if deserializer.is_human_readable() {
             deserializer.deserialize_any(DayVisitor)
         } else {
             deserializer.deserialize_enum("DayOfWeek", NAMES, DayVisitor)

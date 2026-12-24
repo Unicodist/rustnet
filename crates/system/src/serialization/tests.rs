@@ -237,6 +237,32 @@ fn special_keys_are_ordinary_json() {
     assert!(serde_json::from_value::<Decimal>(json!({"a": 1})).is_err());
 }
 
+/// CSV guesses types unless it is asked for a string; TOML has numbers.
+#[test]
+fn csv_and_toml() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Row {
+        amount: Decimal,
+        day: DayOfWeek,
+        id: Guid,
+    }
+    let row = Row { amount: decimal!(0.1234567890123456789012345600), day: DayOfWeek::Friday, id: Guid::EMPTY };
+    let mut writer = csv::Writer::from_writer(Vec::new());
+    writer.serialize(&row).unwrap();
+    let text = String::from_utf8(writer.into_inner().unwrap()).unwrap();
+    assert_eq!(text, "amount,day,id\n0.1234567890123456789012345600,Friday,00000000-0000-0000-0000-000000000000\n");
+    let read: Row = csv::Reader::from_reader(text.as_bytes()).deserialize().next().unwrap().unwrap();
+    assert_eq!(read.amount.to_string(), row.amount.to_string());
+    assert_eq!(read, row);
+
+    let read =
+        |text: &str| toml::from_str::<Row>(&format!("{text}\nid = \"00000000-0000-0000-0000-000000000000\"")).unwrap();
+    let expected = Row { amount: decimal!(1.5), ..row };
+    assert_eq!(read("amount = 1.5\nday = 5"), expected);
+    assert_eq!(read("amount = \"1.5\"\nday = \"friday\""), expected);
+    assert_eq!(read("amount = 2\nday = 5").amount, decimal!(2));
+}
+
 #[test]
 fn other_formats() {
     assert_eq!(from_text::<DayOfWeek>("wednesday").unwrap(), DayOfWeek::Wednesday);

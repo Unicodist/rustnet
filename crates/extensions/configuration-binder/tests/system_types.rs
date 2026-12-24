@@ -5,6 +5,7 @@ use rustnet_extensions_configuration_binder::ConfigurationBinder;
 use rustnet_system::{
     DateOnly, DateTime, DateTimeKind, DateTimeOffset, DayOfWeek, Decimal, Guid, TimeOnly, TimeSpan, Version, decimal,
 };
+use rustnet_uri::{Uri, UriKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -81,6 +82,23 @@ fn empty_values_are_none() {
     let mut options = job();
     config(&[("Expires", ""), ("Holiday", ""), ("Limit", "")]).bind(&mut options).unwrap();
     assert_eq!(options, Job { expires: None, holiday: None, limit: None, ..job() });
+}
+
+#[test]
+fn uris() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Api {
+        base: Uri,
+        proxy: Option<Uri>,
+        fallback: Option<Uri>,
+        retries: i32,
+    }
+    let uri = |text: &str| Uri::try_create(text, UriKind::RelativeOrAbsolute).unwrap();
+    let mut options = Api { base: uri(""), proxy: Some(uri("http://proxy")), fallback: Some(uri("")), retries: 0 };
+    config(&[("Proxy", ""), ("Retries", "3")]).bind(&mut options).unwrap();
+    assert_eq!(options, Api { base: uri(""), proxy: None, fallback: Some(uri("")), retries: 3 });
+    config(&[("Base", "https://example.com"), ("Fallback", "/v2")]).bind(&mut options).unwrap();
+    assert_eq!((options.base, options.fallback), (uri("https://example.com"), Some(uri("/v2"))));
 }
 
 #[test]

@@ -37,15 +37,17 @@ impl Serialize for Decimal {
 ///
 /// Inside a `#[serde(flatten)]`, untagged or internally tagged type, serde
 /// itself reads JSON numbers as `f64` first, which keeps 15 to 17 digits.
+/// Number types of other formats, such as TOML's floats, hold no more either:
+/// write a string there to keep every digit.
 ///
 /// Needs the `serde` feature, and `json` to read JSON.
 impl<'de> Deserialize<'de> for Decimal {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if is_json::<D::Error>() {
             json::read(deserializer)
-        } else if deserializer.is_human_readable() {
-            deserializer.deserialize_any(DecimalVisitor)
         } else {
+            // Formats that guess types (YAML, CSV) then pass on the text, and
+            // those with real numbers (TOML) still call the number visitors.
             deserializer.deserialize_str(DecimalVisitor)
         }
     }
