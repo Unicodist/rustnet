@@ -1115,6 +1115,21 @@ mod delete_behaviors {
     }
 
     #[tokio::test]
+    async fn undoing_the_end_of_a_required_relationship() -> Result<()> {
+        let file = TempDatabase::new();
+        let db = family(&file).await?;
+        let parent = db.parents.add(Parent { required: [Required::default()].into(), ..Default::default() })?.entity();
+        db.save_changes_async().await?;
+        let child = parent.read().required.get(0).unwrap();
+        parent.write().required.clear();
+        assert!(db.save_changes_async().await.is_err());
+        db.entry(&child)?.set_state(EntityState::Unchanged)?;
+        assert!(Tracked::ptr_eq(&parent.read().required.get(0).unwrap(), &child));
+        assert_eq!(db.save_changes_async().await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn without_an_action() -> Result<()> {
         let file = TempDatabase::new();
         let db = family(&file).await?;
@@ -1288,5 +1303,187 @@ async fn random_changes() -> Result<()> {
             compare_with_database(&database, &db).await?;
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn dependents_of_dependents_that_have_moved() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let blogs = db.blogs.order_by(|b| b.blog_id).include(|b| b.posts).then_include(|p| p.comments);
+        let blogs = blogs.to_list_async().await?;
+        let post = blogs[0].read().posts.get(0).unwrap();
+        let comment = post.read().comments.get(0).unwrap();
+        let other = blogs[1].read().posts.get(0).unwrap();
+        // The application hasn't told anyone.
+        comment.write().post_id = other.read().post_id;
+        db.blogs.remove(&blogs[0])?;
+        assert_eq!(db.entry(&post)?.state(), EntityState::Deleted);
+        assert_eq!(db.entry(&comment)?.state(), EntityState::Modified);
+        assert!(Tracked::ptr_eq(&comment.read().post.get().unwrap(), &other));
+        db.save_changes_async().await?;
+        let id = comment.read().comment_id;
+        assert!(database.context().comments.find_async(id).await?.is_some());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reloading_after_a_new_principal() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let (old, post) = (db.blogs.find_async(1).await?.unwrap(), db.posts.find_async(1).await?.unwrap());
+        let new = db.blogs.add(blog("new"))?.entity();
+        post.write().blog.set(&new);
+        db.change_tracker().detect_changes()?;
+        db.entry(&post)?.reload_async().await?;
+        assert_eq!(db.entry(&post)?.state(), EntityState::Unchanged);
+        assert!(Tracked::ptr_eq(&post.read().blog.get().unwrap(), &old));
+        assert!(new.read().posts.is_empty());
+        post.write().title = "changed".into();
+        db.save_changes_async().await?;
+
+        let person = db.people.add(Person::default())?.entity();
+        old.write().owner.set(&person);
+        db.change_tracker().detect_changes()?;
+        let owner = database.context().blogs.find_async(1).await?.unwrap().read().owner_id;
+        db.entry(&old)?.reload_async().await?;
+        assert_eq!(old.read().owner_id, owner);
+        assert!(old.read().owner.get().is_none_or(|o| !Tracked::ptr_eq(&o, &person)));
+        if database.file.is_none() {
+            continue; // It has no temporary keys.
+        }
+        // Attaching would make the new blog's temporary key a stored value.
+        post.write().blog.set(&new);
+        db.change_tracker().detect_changes()?;
+        db.blogs.remove(&new)?;
+        let new = db.blogs.add(blog("newer"))?.entity();
+        let post = db.posts.find_async(2).await?.unwrap();
+        post.write().blog.set(&new);
+        db.change_tracker().detect_changes()?;
+        let error = db.posts.attach(&post).unwrap_err();
+        assert!(error.message().starts_with("The property 'Post.blog_id' has a temporary value"), "{error}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn loading_after_the_foreign_key_has_changed() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let post = db.posts.where_(|p| p.post_id.eq(1)).include(|p| p.blog).first_async().await?;
+        post.write().blog_id = 2;
+        db.change_tracker().detect_changes()?;
+        let entry = db.entry(&post)?;
+        assert!(!entry.reference(|p| p.blog).is_loaded());
+        entry.reference(|p| p.blog).load_async().await?;
+        assert_eq!(post.read().blog.get().unwrap().read().blog_id, 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn attaching_a_changed_entity_accepts_its_foreign_key() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let blogs = db.blogs.order_by(|b| b.blog_id).include(|b| b.posts).to_list_async().await?;
+        let post = blogs[0].read().posts.get(0).unwrap();
+        post.write().title = "changed".into();
+        db.change_tracker().detect_changes()?;
+        post.write().blog_id = 2;
+        db.posts.attach(&post)?;
+        assert_eq!(db.entry(&post)?.state(), EntityState::Unchanged);
+        assert!(Tracked::ptr_eq(&post.read().blog.get().unwrap(), &blogs[1]));
+        db.blogs.remove(&blogs[0])?;
+        assert_eq!(db.entry(&post)?.state(), EntityState::Unchanged);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn names_of_indexes_are_unique() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Role {
+        role_id: i32,
+    }
+    #[derive(Debug, Entity, Default)]
+    #[table("user")]
+    struct User {
+        user_id: i32,
+        #[foreign_key(group_role_id)]
+        role: Reference<Role>,
+        group_role_id: Option<i32>,
+    }
+    #[derive(Debug, Entity, Default)]
+    #[table("user_group")]
+    struct Group {
+        group_id: i32,
+        role_id: Option<i32>,
+        role: Reference<Role>,
+    }
+    #[derive(DbContext)]
+    struct Users {
+        context: DbContext,
+        users: DbSet<User>,
+        groups: DbSet<Group>,
+        roles: DbSet<Role>,
+    }
+    let file = TempDatabase::new();
+    let db = Users::new(file.options())?;
+    assert!(db.database().ensure_created_async().await?);
+    let script = db.database().generate_create_script()?;
+    assert!(script.contains("\"IX_user_group_role_id\"") && script.contains("\"IX_user_group_role_id1\""), "{script}");
+    let _ = (&db.users, &db.groups, &db.roles);
+    Ok(())
+}
+
+/// Changing one key can end the tracking of an entity that another change is
+/// about.
+#[tokio::test]
+async fn keys_that_can_not_follow() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct First {
+        #[key]
+        #[database_generated(none)]
+        id: i32,
+    }
+    #[derive(Debug, Entity, Default)]
+    struct Second {
+        #[key]
+        id: i32,
+        #[foreign_key(id)]
+        first: Reference<First>,
+    }
+    #[derive(Debug, Entity, Default)]
+    struct Third {
+        #[key]
+        id: i32,
+        #[foreign_key(id)]
+        second: Reference<Second>,
+    }
+    #[derive(DbContext)]
+    struct Chain {
+        context: DbContext,
+        firsts: DbSet<First>,
+        seconds: DbSet<Second>,
+        thirds: DbSet<Third>,
+    }
+    let mut options = DbContextOptionsBuilder::new();
+    options.use_in_memory_database("keys_that_can_not_follow");
+    let db = Chain::new(options.options())?;
+    db.firsts.attach_range([First { id: 1 }, First { id: 2 }])?;
+    let first = db.firsts.find_async(2).await?.unwrap();
+    let second = db.seconds.add(Second { id: 1, ..Default::default() })?.entity();
+    let other = db.seconds.add(Second { id: 5, ..Default::default() })?.entity();
+    let third = db.thirds.attach(Third { id: 1, ..Default::default() })?.entity();
+    second.write().first.set(&first);
+    third.write().second.set(&other);
+    assert!(db.change_tracker().detect_changes().is_err());
+    db.change_tracker().detect_changes().ok();
+    assert_eq!(db.entry(&third)?.state(), EntityState::Detached);
     Ok(())
 }

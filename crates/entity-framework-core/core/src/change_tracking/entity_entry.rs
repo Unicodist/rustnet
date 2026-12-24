@@ -139,6 +139,10 @@ impl<T: Entity> EntityEntry<T> {
         // were made later.
         state.detect_changes_of(address)?;
         self.entity.as_cell().set_values(&mut values.values.iter().enumerate())?;
+        if let Some(entry) = state.find_mut(address) {
+            // Foreign keys to entities that aren't stored yet.
+            entry.temporary.retain(|(index, _)| self.entity_type.key_set.contains(*index));
+        }
         let entity = self.entity.as_cell();
         state.set_state(entity, &self.entity_type, EntityState::Unchanged, CurrentValues::Accept)?;
         if let Some(entry) = state.find_mut(address) {

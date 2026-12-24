@@ -244,9 +244,9 @@ impl StateManager {
             };
         };
         self.check_not_saving(address)?;
-        let is_undone = state == EntityState::Unchanged && current == CurrentValues::Reject;
         let is_removed = matches!(state, EntityState::Detached | EntityState::Deleted);
-        if entity_type.has_relationships() && (is_removed || is_undone) {
+        let is_unchanged = state == EntityState::Unchanged;
+        if entity_type.has_relationships() && (is_removed || is_unchanged) {
             // What the application has done to the relationships counts first:
             // it can have moved the dependents to another principal.
             let ids = if is_removed { self.with_dependents(id) } else { vec![id] };
@@ -272,7 +272,12 @@ impl StateManager {
             return Err(being_saved(entity_type)); // the deletion that it would undo
         }
         let old = entry.state;
-        if old == EntityState::Added && state != EntityState::Added && !entry.temporary.is_empty() {
+        let is_fixed = match old {
+            EntityState::Added => state != EntityState::Added,
+            // They would become the original values.
+            _ => is_unchanged && current == CurrentValues::Accept,
+        };
+        if is_fixed && !entry.temporary.is_empty() {
             let property = &entity_type.properties[entry.temporary[0].0];
             return Err(Exception::invalid_operation(format!(
                 "The property '{}.{}' has a temporary value while attempting to change the entity's state to '{state}'. \
@@ -295,7 +300,8 @@ impl StateManager {
         }
         if old == state {
             entry.links.is_cascaded = false;
-            return self.flush_links();
+            // Ending a required relationship doesn't change the state.
+            return if is_unchanged { self.restore_relationships(id) } else { self.flush_links() };
         }
         match state {
             EntityState::Unchanged => {
@@ -333,7 +339,7 @@ impl StateManager {
             let outcome = self.cascade(entity_type, &key, false);
             return self.flush_links().and(outcome);
         }
-        if is_undone || old == EntityState::Deleted {
+        if is_unchanged || old == EntityState::Deleted {
             return self.restore_relationships(id);
         }
         self.flush_links()

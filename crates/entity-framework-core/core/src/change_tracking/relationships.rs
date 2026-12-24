@@ -180,6 +180,11 @@ impl StateManager {
             self.relationships.dependents.entry((foreign_key.index, key.clone())).or_default().insert(id);
         }
         if let Some(entry) = self.entries.get_mut(&id) {
+            if let Some(navigation) = foreign_key.dependent_navigation {
+                if entry.links.foreign_keys[foreign_key.position] != key {
+                    entry.links.set_loaded(navigation, false);
+                }
+            }
             entry.links.foreign_keys[foreign_key.position] = key;
             entry.links.severed.remove(foreign_key.position);
         }
@@ -578,6 +583,10 @@ impl StateManager {
         }
         let mut failed: HashSet<(u64, usize)> = HashSet::new();
         for ((dependent, position), (foreign_key, principal, _)) in &assigned {
+            // An entity whose key can't follow that of its principal is gone.
+            if [dependent, principal].iter().any(|id| !self.entries.contains_key(*id)) {
+                continue;
+            }
             if let Err(error) = self.assign(*dependent, foreign_key, *principal, new.contains(dependent)) {
                 failed.insert((*dependent, *position));
                 outcome = Err(error);
@@ -586,7 +595,7 @@ impl StateManager {
 
         // An error stays until the application changes the navigation again.
         for (number, change) in changes.into_iter().enumerate() {
-            let owner = &self.entries[&change.owner];
+            let Some(owner) = self.entries.get(&change.owner) else { continue };
             let navigation = &owner.entity_type.navigations[change.navigation];
             let position = navigation.foreign_key.position;
             let is_failed = !failed.is_empty()
@@ -601,10 +610,10 @@ impl StateManager {
             }
         }
         for (owner, navigation, target) in repeated {
-            let owner = &self.entries[&owner];
-            if owner.links.navigations[navigation].addresses().contains(&address_of(&self.entries[&target].entity)) {
+            let (Some(owner), Some(target)) = (self.entries.get(&owner), self.entries.get(&target)) else { continue };
+            if owner.links.navigations[navigation].addresses().contains(&address_of(&target.entity)) {
                 let owner = owner.entity.clone();
-                let change = LinkChange { target: self.entries[&target].entity.clone(), is_added: true };
+                let change = LinkChange { target: target.entity.clone(), is_added: true };
                 self.relationships.waiting.insert(0, WaitingChange { owner, navigation, change });
             }
         }
@@ -1007,6 +1016,9 @@ impl StateManager {
                     if self.saving.contains_key(&id) {
                         return Err(being_saved(&entry.entity_type));
                     }
+                    if Self::current_foreign_key(entry, foreign_key)?.as_ref() != Some(&key) {
+                        continue; // It has moved, which is found later.
+                    }
                     if !foreign_key.delete_behavior.is_cascade() {
                         if !is_detached {
                             self.end_relationship(id, foreign_key)?;
@@ -1066,13 +1078,30 @@ impl StateManager {
         self.flush_links()
     }
 
-    /// The dependents of an entity that is about to be deleted, to look for
-    /// their changes first.
+    /// An entity that is about to be deleted, its dependents and those that are
+    /// deleted with them, to look for their changes first: they can have
+    /// another principal by now.
     pub(super) fn with_dependents(&self, id: u64) -> Vec<u64> {
-        let entry = &self.entries[&id];
         let mut ids = vec![id];
-        for foreign_key in &entry.entity_type.referencing_foreign_keys {
-            ids.extend(self.dependents(foreign_key, &entry.key).into_iter().filter(|d| *d != id));
+        let mut known: HashSet<u64> = [id].into_iter().collect();
+        let mut deleted: HashSet<u64> = [id].into_iter().collect();
+        let mut principals = vec![id];
+        while let Some(principal) = principals.pop() {
+            let entry = &self.entries[&principal];
+            for foreign_key in &entry.entity_type.referencing_foreign_keys {
+                if foreign_key.delete_behavior == DeleteBehavior::ClientNoAction {
+                    continue;
+                }
+                for dependent in self.dependents(foreign_key, &entry.key) {
+                    if known.insert(dependent) {
+                        ids.push(dependent);
+                    }
+                    // Also one that is known because of another relationship.
+                    if foreign_key.delete_behavior.is_cascade() && deleted.insert(dependent) {
+                        principals.push(dependent);
+                    }
+                }
+            }
         }
         ids
     }

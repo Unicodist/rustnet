@@ -1,6 +1,6 @@
 //! `RelationalModel`: the tables of a model, and the SQL that doesn't change.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rustnet_entity_framework_core::DbType;
@@ -97,11 +97,14 @@ impl RelationalModel {
         let mut is_created = vec![false; self.tables.len()];
         let mut statements = Vec::with_capacity(order.len());
         let mut later = Vec::new();
+        // Of constraints per table, and of indexes in the whole database.
+        let mut names = HashSet::new();
         for index in &order {
+            names.clear();
             is_created[*index] = true;
             let mut constraints = Vec::new();
             for foreign_key in self.foreign_keys.iter().filter(|fk| fk.declaring_entity_type() == *index) {
-                let constraint = self.constraint(foreign_key, helper);
+                let constraint = self.constraint(foreign_key, helper, &mut names);
                 if is_created[foreign_key.principal_entity_type()] || !provider.supports_add_constraint() {
                     constraints.push(constraint);
                 } else {
@@ -112,8 +115,9 @@ impl RelationalModel {
             statements.push(self.tables[*index].create_statement(provider, constraints));
         }
         statements.append(&mut later);
+        names.clear();
         for index in order {
-            statements.extend(self.create_indexes(index, helper));
+            statements.extend(self.create_indexes(index, helper, &mut names));
         }
         statements
     }
@@ -138,11 +142,19 @@ impl RelationalModel {
         order
     }
 
-    fn constraint(&self, foreign_key: &ForeignKey, helper: &dyn ISqlGenerationHelper) -> String {
+    fn constraint(
+        &self,
+        foreign_key: &ForeignKey,
+        helper: &dyn ISqlGenerationHelper,
+        names: &mut HashSet<String>,
+    ) -> String {
         let table = &self.tables[foreign_key.declaring_entity_type()];
         let principal = &self.tables[foreign_key.principal_entity_type()];
         let name = foreign_key.constraint_name().map_or_else(
-            || format!("FK_{}_{}_{}", table.name(), principal.name(), table.column_names(foreign_key.properties())),
+            || {
+                let columns = table.column_names(foreign_key.properties());
+                unique_name(format!("FK_{}_{}_{columns}", table.name(), principal.name()), names)
+            },
             str::to_owned,
         );
         let action = match foreign_key.delete_behavior() {
@@ -162,7 +174,12 @@ impl RelationalModel {
 
     /// `ForeignKeyIndexConvention`: an index for every foreign key, unless
     /// there is one that starts with the same columns.
-    fn create_indexes(&self, table: usize, helper: &dyn ISqlGenerationHelper) -> Vec<String> {
+    fn create_indexes(
+        &self,
+        table: usize,
+        helper: &dyn ISqlGenerationHelper,
+        names: &mut HashSet<String>,
+    ) -> Vec<String> {
         let foreign_keys = self.foreign_keys.iter().filter(|fk| fk.declaring_entity_type() == table);
         let wanted: Vec<(&[usize], bool)> = foreign_keys.map(|fk| (fk.properties(), fk.is_unique())).collect();
         let table = &self.tables[table];
@@ -181,16 +198,29 @@ impl RelationalModel {
                 continue;
             }
             let (columns, is_unique) = *index;
+            let name = unique_name(format!("IX_{}_{}", table.name(), table.column_names(columns)), names);
             statements.push(format!(
                 "CREATE {}INDEX {} ON {} ({});",
                 if is_unique { "UNIQUE " } else { "" },
-                helper.delimit_identifier(&format!("IX_{}_{}", table.name(), table.column_names(columns))),
+                helper.delimit_identifier(&name),
                 table.delimited_name,
                 table.delimited_columns(columns),
             ));
         }
         statements
     }
+}
+
+/// `Uniquifier.Uniquify`: adds a number to a name that is taken. Databases
+/// don't distinguish case everywhere.
+fn unique_name(name: String, names: &mut HashSet<String>) -> String {
+    let mut unique = name.clone();
+    let mut number = 0;
+    while !names.insert(unique.to_lowercase()) {
+        number += 1;
+        unique = format!("{name}{number}");
+    }
+    unique
 }
 
 impl Table {
