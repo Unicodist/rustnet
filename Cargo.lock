@@ -1748,6 +1748,7 @@ dependencies = [
  "rustnet-collections-immutable",
  "rustnet-entity-framework-core",
  "rustnet-entity-framework-core-in-memory",
+ "rustnet-entity-framework-core-postgresql",
  "rustnet-entity-framework-core-sqlite",
  "rustnet-extensions-configuration",
  "rustnet-extensions-configuration-binder",

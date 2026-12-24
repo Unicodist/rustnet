@@ -233,8 +233,8 @@ impl IRelationalProvider for SqliteProvider {
     }
 
     /// Opening the connection has created the file.
-    fn create<'a>(&'a self, _: &'a dyn DbConnection, _: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    fn create<'a>(&'a self, _: &'a dyn DbConnection, _: &'a CancellationToken) -> DatabaseFuture<'a, bool> {
+        Box::pin(async { Ok(true) })
     }
 
     fn initialize<'a>(

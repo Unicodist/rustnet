@@ -311,3 +311,33 @@ async fn microsoft_entity_framework_core_sqlite() -> rustnet::system::Result<()>
     assert_eq!(db.blogs.find_async(1).await?.unwrap().read().url, "a");
     Ok(())
 }
+
+/// Without a server: nothing connects before it has to.
+#[cfg(feature = "efcore-postgresql")]
+#[tokio::test]
+async fn npgsql_entity_framework_core_postgresql() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::entity_framework_core::{
+        DbContext, DbContextOptionsBuilder, DbSet, Entity, NpgsqlDbContextOptionsExtensions,
+        RelationalDatabaseFacadeExtensions,
+    };
+
+    #[derive(Entity, Default)]
+    struct Product {
+        id: i32,
+        #[precision(18, 2)]
+        price: rustnet::system::Decimal,
+    }
+
+    #[derive(DbContext)]
+    struct ShopContext {
+        context: DbContext,
+        products: DbSet<Product>,
+    }
+
+    let options = DbContextOptionsBuilder::new().use_npgsql("Host=localhost;Database=shop;Username=app").options();
+    let db = ShopContext::new(options)?;
+    assert!(db.database().generate_create_script()?.contains("\"price\" numeric(18,2) NOT NULL"));
+    let query = db.products.where_(|p| p.price.gt(9)).to_query_string()?;
+    assert!(query.contains("FROM \"products\""));
+    Ok(())
+}

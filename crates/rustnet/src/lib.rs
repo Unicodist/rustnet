@@ -8,7 +8,7 @@
 //! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `numerics`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
-//! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
+//! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, `efcore-postgresql`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
 //! the generic host, and `aspnetcore` adds `WebApplication` and minimal APIs), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
@@ -250,13 +250,16 @@ pub mod microsoft {
     /// `Microsoft.EntityFrameworkCore`: `DbContext`, `DbSet`,
     /// `#[derive(Entity)]`, LINQ queries, change tracking and
     /// `services.add_db_context::<T>(...)`. Database providers are features,
-    /// `efcore-sqlite` and `efcore-in-memory`; their `use_*` methods are re-exported here, as
-    /// .NET puts `UseInMemoryDatabase` in this namespace.
+    /// `efcore-sqlite`, `efcore-postgresql` and `efcore-in-memory`; their
+    /// `use_*` methods are re-exported here, as .NET puts
+    /// `UseInMemoryDatabase` in this namespace.
     #[cfg(feature = "efcore")]
     pub mod entity_framework_core {
         pub use rustnet_entity_framework_core::*;
         #[cfg(feature = "efcore-in-memory")]
         pub use rustnet_entity_framework_core_in_memory::*;
+        #[cfg(feature = "efcore-postgresql")]
+        pub use rustnet_entity_framework_core_postgresql::*;
         #[cfg(feature = "efcore-sqlite")]
         pub use rustnet_entity_framework_core_sqlite::*;
     }
@@ -406,15 +409,21 @@ pub mod prelude {
     pub use crate::microsoft::asp_net_core::mvc::{FromBody, FromHeader, FromQuery, FromRoute, FromServices};
     #[cfg(feature = "efcore-in-memory")]
     pub use crate::microsoft::entity_framework_core::InMemoryDbContextOptionsExtensions;
+    #[cfg(any(feature = "efcore-sqlite", feature = "efcore-postgresql"))]
+    pub use crate::microsoft::entity_framework_core::RelationalDatabaseFacadeExtensions;
     #[cfg(feature = "efcore")]
     pub use crate::microsoft::entity_framework_core::{
         DbContext, DbContextOptions, DbContextOptionsBuilder, DbSet, Entity,
         EntityFrameworkServiceCollectionExtensions, EntityState, IDbContext, IDbContextFactory, ModelBuilder,
         Queryable, Tracked,
     };
+    #[cfg(feature = "efcore-postgresql")]
+    pub use crate::microsoft::entity_framework_core::{
+        NpgsqlDbContextOptionsExtensions, NpgsqlServiceCollectionExtensions,
+    };
     #[cfg(feature = "efcore-sqlite")]
     pub use crate::microsoft::entity_framework_core::{
-        RelationalDatabaseFacadeExtensions, SqliteDbContextOptionsExtensions, SqliteServiceCollectionExtensions,
+        SqliteDbContextOptionsExtensions, SqliteServiceCollectionExtensions,
     };
     #[cfg(feature = "configuration-command-line")]
     pub use crate::microsoft::extensions::configuration::CommandLineConfigurationExtensions;

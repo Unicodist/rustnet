@@ -403,8 +403,10 @@ pub trait IRelationalProvider: Send + Sync {
     -> DatabaseFuture<'a, bool>;
 
     /// `RelationalDatabaseCreator.Create()`: creates an empty database. The
-    /// connection isn't open, because there was nothing to connect to.
-    fn create<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
+    /// connection isn't open, because there was nothing to connect to. Returns
+    /// false if somebody else has created it meanwhile.
+    fn create<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken)
+    -> DatabaseFuture<'a, bool>;
 
     /// Prepares a database that has no tables yet, before the first are
     /// created. Not called in a transaction of the application. `timeout` is

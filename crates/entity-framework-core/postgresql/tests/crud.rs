@@ -322,14 +322,15 @@ async fn all_types_round_trip() -> Result<()> {
     assert_eq!(rows[0].read().local.kind(), DateTimeKind::Unspecified);
     assert_eq!(rows[0].read().price.unwrap().to_string(), "-12345678.90");
     assert_eq!(*rows[1].read(), Everything { id: 2, ..Default::default() });
-    let last = rows[2].read();
-    assert_eq!(
-        (last.date_time.ticks(), last.local.ticks()),
-        (DateTime::MAX_VALUE.ticks(), DateTime::MAX_VALUE.ticks())
-    );
-    assert_eq!((last.offset, last.date), (DateTimeOffset::MAX_VALUE, DateOnly::MAX_VALUE));
-    assert!(last.f64.is_nan() && last.f32 == f32::NEG_INFINITY);
-    drop(last);
+    {
+        let last = rows[2].read();
+        assert_eq!(
+            (last.date_time.ticks(), last.local.ticks()),
+            (DateTime::MAX_VALUE.ticks(), DateTime::MAX_VALUE.ticks())
+        );
+        assert_eq!((last.offset, last.date), (DateTimeOffset::MAX_VALUE, DateOnly::MAX_VALUE));
+        assert!(last.f64.is_nan() && last.f32 == f32::NEG_INFINITY);
+    }
     assert!(!other.change_tracker().has_changes()?);
     let raw = database.raw().await;
     let texts = raw
@@ -353,8 +354,6 @@ async fn all_types_round_trip() -> Result<()> {
         }
     };
     let is = |e: &rustnet_system::Exception, text: &str| assert!(e.message().contains(text), "{e}");
-    let now = |kind| DateTime::new(2026, 1, 1).unwrap().specify_kind(kind);
-    let _ = now;
     is(
         &error(|r| r.date_time = DateTime::new(2026, 1, 1).unwrap()).await,
         "Cannot write DateTime with Kind=Unspecified to PostgreSQL type 'timestamp with time zone', only UTC is supported.",

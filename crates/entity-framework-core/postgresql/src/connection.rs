@@ -28,7 +28,8 @@ use crate::session::Cancellation;
 /// # async fn example() -> rustnet_system::Result<()> {
 /// let connection = NpgsqlConnection::new("Host=localhost;Database=blogs;Username=app")?;
 /// connection.open_async().await?;
-/// let options = DbContextOptionsBuilder::new().use_npgsql_connection(&connection).options();
+/// let mut options = DbContextOptionsBuilder::new();
+/// options.use_npgsql_connection(&connection);
 /// # Ok(()) }
 /// ```
 ///
@@ -128,7 +129,9 @@ impl NpgsqlConnection {
     async fn open_for(&self, token: &CancellationToken, note: impl FnOnce(&mut State)) -> Result<()> {
         {
             let mut state = self.inner.state.lock();
-            if state.lease().is_some() {
+            // A lost one stays while somebody uses it, for example for a
+            // transaction. Statements fail with the reason then.
+            if state.lease().is_some() || state.users > 0 && state.lease.is_some() {
                 note(&mut state);
                 return Ok(());
             }

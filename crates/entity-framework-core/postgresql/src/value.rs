@@ -552,3 +552,88 @@ pub(crate) fn array_text(values: &[DbValue]) -> Option<String> {
     text.push('}');
     Some(text)
 }
+
+#[cfg(test)]
+mod tests {
+    use rustnet_system::decimal;
+
+    use super::*;
+
+    fn numeric(value: Decimal) -> Vec<u16> {
+        let mut buffer = BytesMut::new();
+        write(&DbValue::Decimal(value), oid::NUMERIC, &mut buffer).unwrap();
+        buffer.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect()
+    }
+
+    fn bytes(parts: &[u16]) -> Vec<u8> {
+        parts.iter().flat_map(|part| part.to_be_bytes()).collect()
+    }
+
+    /// As `numeric_send` of the server writes them.
+    #[test]
+    fn numeric_format() {
+        // The number of digits, the weight, the sign, the scale, the digits.
+        assert_eq!(numeric(decimal!(0.00)), [0, 0, 0, 2]);
+        assert_eq!(numeric(decimal!(-12345.678)), [3, 1, 0x4000, 3, 1, 2345, 6780]);
+        assert_eq!(numeric(decimal!(100000000)), [1, 2, 0, 0, 1]);
+        assert_eq!(numeric(decimal!(0.00001)), [1, 0xFFFE, 0, 5, 1000]);
+        for value in [Decimal::MAX_VALUE, Decimal::MIN_VALUE, decimal!(0.0000000000000000000000000001), decimal!(1.10)]
+        {
+            let read = read(oid::NUMERIC, &bytes(&numeric(value)), DbType::Decimal);
+            assert_eq!(read.to_string(), DbValue::Decimal(value).to_string());
+        }
+    }
+
+    #[test]
+    fn numbers_that_a_decimal_can_not_have() {
+        let read = |parts: &[u16], db_type| read(oid::NUMERIC, &bytes(parts), db_type);
+        let nan = [0, 0, 0xC000, 0];
+        assert!(matches!(read(&nan, DbType::Decimal), DbValue::Binary(_)));
+        assert!(matches!(read(&nan, DbType::Double), DbValue::Double(v) if v.is_nan()));
+        assert_eq!(read(&[0, 0, 0xF000, 0], DbType::Double), DbValue::Double(f64::NEG_INFINITY));
+        // 10^40 and 10^-40
+        assert!(matches!(read(&[1, 10, 0, 0, 1], DbType::Decimal), DbValue::Binary(_)));
+        assert_eq!(read(&[1, 10, 0, 0, 1], DbType::Double), DbValue::Double(1e40));
+        assert!(matches!(read(&[1, 0xFFF6, 0, 40, 1], DbType::Decimal), DbValue::Decimal(v) if v == Decimal::ZERO));
+        // Damaged.
+        for parts in [&[][..], &[1], &[2, 0, 0, 0, 1], &[0, 0, 1, 0], &[1, 0x7FFF, 0, 0, 1], &[1, 0x8000, 0, 0x7FFF, 1]]
+        {
+            let _ = read(parts, DbType::Decimal);
+            let _ = read(parts, DbType::Double);
+        }
+        assert!(matches!(super::read(oid::NUMERIC, &[1], DbType::Decimal), DbValue::Binary(_)));
+    }
+
+    /// Whatever arrives, reading it doesn't panic.
+    #[test]
+    fn values_of_any_length() {
+        use DbType::*;
+        let types = [Boolean, Int32, UInt64, Double, Decimal, String, Binary, Guid, DateTime, Date, Time, TimeSpan];
+        for oid in [16, 17, 20, 21, 23, 25, 26, 28, 700, 701, 790, 1042, 1082, 1083, 1114, 1184, 1186, 1700, 2950, 5069]
+        {
+            for length in 0..20 {
+                for byte in [0, 0x7F, 0xFF] {
+                    let _ = types.map(|db_type| read(oid, &vec![byte; length], db_type));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn literals_and_arrays() {
+        let literal = |value: DbValue| {
+            let mut sql = String::new();
+            append_literal(&mut sql, &value).unwrap();
+            sql
+        };
+        assert_eq!(literal(DbValue::String("it's".into())), "'it''s'");
+        assert_eq!(literal(DbValue::String("\\'".into())), " E'\\\\'''");
+        assert_eq!(literal(DbValue::Binary(vec![1, 255])), r"CAST( E'\\x01ff' AS bytea)");
+        assert_eq!(literal(DbValue::Decimal(decimal!(-1.50))), "-1.50");
+        assert_eq!(literal(DbValue::Double(f64::NAN)), "CAST('NaN' AS double precision)");
+        let texts = ["a\"b", "c\\", "", "NULL", "{,}"].map(|t| DbValue::String(t.into()));
+        assert_eq!(array_text(&texts).unwrap(), r#"{"a\"b","c\\","","NULL","{,}"}"#);
+        assert_eq!(array_text(&[DbValue::Int32(-1), DbValue::Int32(2)]).unwrap(), "{-1,2}");
+        assert_eq!(array_text(&[DbValue::Null]), None);
+    }
+}

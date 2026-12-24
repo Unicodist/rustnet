@@ -279,26 +279,30 @@ impl IRelationalProvider for NpgsqlProvider {
         })
     }
 
-    fn create<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
+    fn create<'a>(
+        &'a self,
+        connection: &'a dyn DbConnection,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, bool> {
         Box::pin(async move {
             let name = NpgsqlSqlGenerationHelper.delimit_identifier(connection.database());
             let admin = self.admin_connection()?;
             admin.open(token).await?;
             let _opened = Opened(&admin);
             let command = DbCommand::new(format!("CREATE DATABASE {name};"));
-            match run(&admin, command, connection.default_timeout(), token).await {
-                // Somebody else has created it meanwhile.
+            let is_new = match run(&admin, command, connection.default_timeout(), token).await {
                 Err(error)
                     if matches!(
                         error.sql_state(),
                         Some(PostgresErrorCodes::DUPLICATE_DATABASE | PostgresErrorCodes::UNIQUE_VIOLATION)
-                    ) => {}
-                result => {
-                    result?;
+                    ) =>
+                {
+                    false
                 }
-            }
+                result => result.map(|_| true)?,
+            };
             Pool::clear(self.settings()?);
-            Ok(())
+            Ok(is_new)
         })
     }
 
