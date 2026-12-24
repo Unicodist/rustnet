@@ -4,12 +4,13 @@ use crate::WebApplication;
 use crate::application::Parts;
 use crate::web_host_service::{GenericWebHostService, Pipeline};
 use rustnet_aspnetcore_http::IServer;
+use rustnet_aspnetcore_routing::RouteHandlerOptions;
 use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerOptions};
 use rustnet_extensions_hosting::{
     ConfigurationManager, EnvironmentVariablesExtensions, HostApplicationBuilder, HostApplicationBuilderSettings,
-    IConfiguration, IHostEnvironment, ILoggerFactory, LoggingBuilder, MemoryConfigurationBuilderExtensions,
-    OptionsServiceCollectionExtensions, ServiceCollection, ServiceCollectionHostedServiceExtensions,
-    ServiceProviderExt,
+    HostEnvironmentEnvExtensions, IConfiguration, IHostEnvironment, ILoggerFactory, LoggingBuilder,
+    MemoryConfigurationBuilderExtensions, OptionsServiceCollectionExtensions, ServiceCollection,
+    ServiceCollectionHostedServiceExtensions, ServiceProviderExt,
 };
 use rustnet_system::Result;
 use std::fmt;
@@ -70,6 +71,9 @@ impl WebApplicationBuilder {
             configuration: Some(configuration),
             ..Default::default()
         });
+        if host.environment.is_development() {
+            host.services.configure::<RouteHandlerOptions>(|options| options.throw_on_bad_request = true);
+        }
         host.services.add_options::<KestrelServerOptions>();
         host.services.add_singleton_factory::<dyn IServer, _>(|sp| Ok(Arc::new(KestrelServer::from_services(sp)?)));
         Self { host }
