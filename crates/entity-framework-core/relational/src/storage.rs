@@ -1,0 +1,275 @@
+//! What a provider for a SQL database implements: `System.Data.Common` and
+//! the storage services of EF Core, reduced to what the context needs.
+
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use rustnet_entity_framework_core::metadata::Property;
+use rustnet_entity_framework_core::storage::DatabaseFuture;
+use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
+use rustnet_system::{Exception, Result};
+use rustnet_threading::CancellationToken;
+
+use crate::metadata::{RelationalModel, Table};
+
+/// `DbCommand`: a statement with its parameters.
+#[derive(Clone)]
+pub struct DbCommand {
+    /// `CommandText`. Statements that are repeated share the text, so drivers
+    /// can recognize them.
+    pub text: Arc<str>,
+    /// The values of the parameters, in the order of
+    /// [`ISqlGenerationHelper::append_parameter`].
+    pub parameters: Vec<DbValue>,
+    /// The types to read the columns of the result as. The driver converts
+    /// what the database returns.
+    pub columns: Arc<[DbType]>,
+}
+
+impl DbCommand {
+    /// A statement without parameters and results.
+    pub fn new(text: impl Into<Arc<str>>) -> Self {
+        Self { text: text.into(), parameters: Vec::new(), columns: Arc::new([]) }
+    }
+}
+
+/// Doesn't show the values, which can be confidential.
+impl fmt::Debug for DbCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbCommand")
+            .field("text", &self.text)
+            .field("parameters", &self.parameters.len())
+            .field("columns", &self.columns)
+            .finish()
+    }
+}
+
+/// Identifies a transaction, so that a statement never runs outside of the
+/// transaction it belongs to, or in another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TransactionId(u64);
+
+impl TransactionId {
+    pub(crate) fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// What the statements of a [`DbBatch`] do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchKind {
+    /// They only read, so they can be interrupted at any time.
+    Query,
+    /// They change something.
+    Update,
+    /// The one statement starts the [transaction](DbBatch::transaction).
+    BeginTransaction,
+    /// The one statement rolls the [transaction](DbBatch::transaction) back.
+    /// If it is no longer active, there is nothing to do, and that is no
+    /// error.
+    Rollback,
+}
+
+/// `DbBatch`: statements to run one after the other, in one round trip if
+/// possible. They stop at the first one that fails.
+#[derive(Debug, Clone)]
+pub struct DbBatch {
+    /// The statements.
+    pub commands: Vec<DbCommand>,
+    /// What they do.
+    pub kind: BatchKind,
+    /// The transaction they are part of. When it is no longer active, for
+    /// example because the database rolled it back after an error, the driver
+    /// must fail instead of running them.
+    pub transaction: Option<TransactionId>,
+    /// `CommandTimeout` of each statement. Zero means no limit.
+    pub timeout: Duration,
+}
+
+/// What one statement did.
+#[derive(Debug, Clone, Default)]
+pub struct DbResult {
+    /// The rows it returned, with the requested columns.
+    pub rows: Vec<Vec<DbValue>>,
+    /// `RecordsAffected`: the rows it inserted, updated or deleted.
+    pub rows_affected: usize,
+    /// How long it took.
+    pub elapsed: Duration,
+}
+
+/// What a [`DbBatch`] did.
+#[derive(Debug, Default)]
+pub struct DbBatchResult {
+    /// The results of the statements that succeeded, in order.
+    pub results: Vec<DbResult>,
+    /// Why the statement after them failed.
+    pub error: Option<Exception>,
+}
+
+impl DbBatchResult {
+    /// A batch that failed before its first statement.
+    pub fn failed(error: Exception) -> Self {
+        Self { results: Vec::new(), error: Some(error) }
+    }
+}
+
+/// The future that [`DbConnection::execute`] returns.
+pub type ExecuteFuture<'a> = Pin<Box<dyn Future<Output = DbBatchResult> + Send + 'a>>;
+
+/// `DbConnection`: a connection to a database.
+///
+/// Batches run one at a time, in the order in which `execute` and `post` are
+/// called.
+pub trait DbConnection: Send + Sync {
+    /// `ConnectionString`
+    fn connection_string(&self) -> &str;
+
+    /// `Database`: the name of the database, for the log.
+    fn database(&self) -> &str;
+
+    /// `DataSource`: the server or file, for the log.
+    fn data_source(&self) -> &str;
+
+    /// `DefaultTimeout`: the timeout of batches when the options of the
+    /// context have none.
+    fn default_timeout(&self) -> Duration;
+
+    /// `State == ConnectionState.Open`
+    fn is_open(&self) -> bool;
+
+    /// `OpenAsync()`, if the connection isn't open. Contexts can share a
+    /// connection, so it stays open until [`close`](Self::close) was called as
+    /// often as this has succeeded.
+    fn open<'a>(&'a self, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
+
+    /// Takes back one [`open`](Self::open). The last one closes the
+    /// connection, after the batches that were posted. A transaction that is
+    /// still active is rolled back.
+    fn close(&self);
+
+    /// Closes the connection at once for everybody, to delete the database.
+    /// It counts as open still for those who opened it, and the next `open`
+    /// opens it again.
+    fn force_close(&self);
+
+    /// Runs a batch. When the future is dropped or `token` is canceled, the
+    /// batch stops as soon as it can, and the statements that haven't started
+    /// don't run.
+    fn execute<'a>(&'a self, batch: Arc<DbBatch>, token: &'a CancellationToken) -> ExecuteFuture<'a>;
+
+    /// Runs a batch without waiting for it, and ignores errors. Used to clean
+    /// up after an operation that was dropped.
+    fn post(&self, batch: DbBatch);
+}
+
+/// `ISqlGenerationHelper`: how the database writes SQL. The defaults are
+/// standard SQL.
+pub trait ISqlGenerationHelper: Send + Sync {
+    /// `DelimitIdentifier(name)`: `"name"`
+    fn delimit_identifier(&self, name: &str) -> String {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+
+    /// `DelimitIdentifier(name, schema)`: `"schema"."name"`
+    fn delimit_table(&self, name: &str, schema: Option<&str>) -> String {
+        match schema {
+            Some(schema) => format!("{}.{}", self.delimit_identifier(schema), self.delimit_identifier(name)),
+            None => self.delimit_identifier(name),
+        }
+    }
+
+    /// Whether `"Name"` and `"name"` are different columns.
+    fn are_identifiers_case_sensitive(&self) -> bool {
+        true
+    }
+
+    /// Writes the placeholder of the parameter at `index`: `@p0`
+    fn append_parameter(&self, sql: &mut String, index: usize) {
+        use fmt::Write;
+        let _ = write!(sql, "@p{index}");
+    }
+
+    /// `StartTransactionStatement`
+    fn begin_transaction_statement(&self) -> &str {
+        "BEGIN TRANSACTION;"
+    }
+
+    /// `CommitTransactionStatement`
+    fn commit_transaction_statement(&self) -> &str {
+        "COMMIT;"
+    }
+
+    /// The statement that rolls the transaction back.
+    fn rollback_transaction_statement(&self) -> &str {
+        "ROLLBACK;"
+    }
+
+    /// `GenerateCreateSavepointStatement(name)`
+    fn create_savepoint_statement(&self, name: &str) -> String {
+        format!("SAVEPOINT {};", self.delimit_identifier(name))
+    }
+
+    /// `GenerateRollbackToSavepointStatement(name)`
+    fn rollback_to_savepoint_statement(&self, name: &str) -> String {
+        format!("ROLLBACK TO SAVEPOINT {};", self.delimit_identifier(name))
+    }
+
+    /// `GenerateReleaseSavepointStatement(name)`
+    fn release_savepoint_statement(&self, name: &str) -> String {
+        format!("RELEASE SAVEPOINT {};", self.delimit_identifier(name))
+    }
+}
+
+/// The part of a database provider that differs between SQL databases. Pass
+/// it to [`RelationalDatabaseProvider::new`](crate::RelationalDatabaseProvider::new).
+pub trait IRelationalProvider: Send + Sync {
+    /// The name of the provider, usually that of its crate.
+    fn name(&self) -> &str;
+
+    /// `ISqlGenerationHelper`
+    fn sql_generation_helper(&self) -> &dyn ISqlGenerationHelper;
+
+    /// Creates a connection for a context, without opening it.
+    fn create_connection(&self) -> Result<Arc<dyn DbConnection>>;
+
+    /// `IRelationalTypeMappingSource`: the type of a column that has none set
+    /// with `has_column_type`.
+    fn store_type(&self, property: &Property) -> String;
+
+    /// `ModelValidator.Validate(model)`: checks what the database can't do.
+    /// Called once for every model.
+    fn validate(&self, model: &RelationalModel, options: &CoreOptions) -> Result<()> {
+        let _ = (model, options);
+        Ok(())
+    }
+
+    /// Whether `CREATE TABLE` declares a key of one column with the column
+    /// and not after all columns.
+    fn is_primary_key_inline(&self) -> bool {
+        false
+    }
+
+    /// What follows the definition of a column whose values the database
+    /// generates, such as ` GENERATED BY DEFAULT AS IDENTITY`.
+    fn identity_clause(&self, table: &Table, property: &Property) -> &str;
+
+    /// A query that returns one `Boolean`: whether the database has tables.
+    fn has_tables_command(&self) -> DbCommand;
+
+    /// `RelationalDatabaseCreator.Exists()`: whether the database exists. The
+    /// connection may be open already.
+    fn exists<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken)
+    -> DatabaseFuture<'a, bool>;
+
+    /// `RelationalDatabaseCreator.Create()`: creates an empty database.
+    fn create<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
+
+    /// `RelationalDatabaseCreator.Delete()`: deletes the database. The
+    /// connection may be closed afterwards; the next operation opens it.
+    fn delete<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
+}

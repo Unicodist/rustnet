@@ -53,6 +53,8 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.EntityFrameworkCore", "efcore"),
     ("Microsoft.EntityFrameworkCore.Abstractions", "efcore"),
     ("Microsoft.EntityFrameworkCore.InMemory", "efcore-in-memory"),
+    ("Microsoft.EntityFrameworkCore.Sqlite", "efcore-sqlite"),
+    ("Microsoft.EntityFrameworkCore.Sqlite.Core", "efcore-sqlite"),
     ("Microsoft.Extensions.Hosting", "hosting"),
     ("Microsoft.Extensions.Hosting.Abstractions", "hosting"),
 ];
@@ -94,6 +96,7 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("http-client-factory", &["http", "logging"]),
     ("efcore", &["threading", "collections", "dependency-injection"]),
     ("efcore-in-memory", &["efcore"]),
+    ("efcore-sqlite", &["efcore"]),
     ("logging", &["options"]),
     ("logging-console", &["logging"]),
     ("logging-debug", &["logging"]),

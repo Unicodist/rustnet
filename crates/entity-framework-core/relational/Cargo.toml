@@ -1,0 +1,15 @@
+[package]
+name = "rustnet-entity-framework-core-relational"
+description = "Microsoft.EntityFrameworkCore.Relational for Rust: what database providers that speak SQL have in common."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-threading.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
+rustnet-entity-framework-core.workspace = true
+parking_lot.workspace = true

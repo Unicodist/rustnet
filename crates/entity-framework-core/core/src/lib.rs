@@ -4,7 +4,8 @@
 //! over plain structs. A context tracks the entities it reads, finds out what
 //! changed, and writes it with one call.
 //!
-//! This crate has no database of its own. Add a provider, such as
+//! This crate has no database of its own. Add a provider:
+//! `rustnet-entity-framework-core-sqlite`, or
 //! `rustnet-entity-framework-core-in-memory` for tests.
 //!
 //! ```
@@ -44,6 +45,7 @@
 //! | `blog.Url = "..."` | `blog.write().url = ...`; see [`Tracked`] |
 //! | `context.Entry(blog).Property(b => b.Url).IsModified = true` | `context.entry(&blog)?.property(\|b\| b.url).set_is_modified(true)?` |
 //! | `context.ChangeTracker`, `context.Database`, `context.Model` | [`change_tracker()`](DbContext::change_tracker), [`database()`](DbContext::database), [`model()`](DbContext::model) |
+//! | `await using var t = await context.Database.BeginTransactionAsync()` | `let t = context.database().begin_transaction_async().await?`, see [`DbContextTransaction`] |
 //! | `services.AddDbContext<T>(...)`, `AddDbContextFactory<T>(...)` | [`add_db_context`](EntityFrameworkServiceCollectionExtensions::add_db_context), [`add_db_context_factory`](EntityFrameworkServiceCollectionExtensions::add_db_context_factory) |
 //! | `catch (DbUpdateConcurrencyException e) { e.Entries }` | `e.is(&ExceptionKind::DbUpdateConcurrencyException)`, [`context.failed_entries(&e)`](DbContext::failed_entries) |
 //!
@@ -123,7 +125,7 @@ pub mod storage;
 mod value;
 
 pub use change_tracking::EntityState;
-pub use context::{DatabaseFacade, DbContext, IDbContext};
+pub use context::{DatabaseFacade, DbContext, DbContextTransaction, IDbContext};
 pub use entity::{Entity, MemberExpression, MemberSelection, Tracked};
 pub use metadata::ModelBuilder;
 pub use options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};

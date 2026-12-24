@@ -1,0 +1,224 @@
+//! # rustnet-entity-framework-core-sqlite
+//!
+//! `Microsoft.EntityFrameworkCore.Sqlite` for Rust: keeps the entities of a
+//! context in a SQLite database. SQLite is compiled into the application, so
+//! there is nothing to install.
+//!
+//! ```
+//! use rustnet_entity_framework_core::*;
+//! use rustnet_entity_framework_core_sqlite::*;
+//!
+//! #[derive(Entity, Default)]
+//! struct Blog {
+//!     blog_id: i32,
+//!     url: String,
+//! }
+//!
+//! #[derive(DbContext)]
+//! struct BloggingContext {
+//!     context: DbContext,
+//!     blogs: DbSet<Blog>,
+//! }
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> rustnet_system::Result<()> {
+//! # let path = std::env::temp_dir().join(format!("rustnet-doc-{}.db", rustnet_system::Guid::new_guid()));
+//! # let connection_string = format!("Data Source={}", path.display());
+//! // let connection_string = "Data Source=blogs.db";
+//! let options = DbContextOptionsBuilder::new().use_sqlite(connection_string).options();
+//!
+//! let context = BloggingContext::new(options)?;
+//! context.database().ensure_created_async().await?; // creates the file and the tables
+//!
+//! let blog = context.blogs.add(Blog { url: "https://a.example".into(), ..Default::default() })?.entity();
+//! context.save_changes_async().await?;
+//! assert_eq!(blog.read().blog_id, 1);
+//! # context.database().ensure_deleted_async().await?;
+//! # Ok(()) }
+//! ```
+//!
+//! In an application with a container, use
+//! [`services.add_sqlite::<BloggingContext>("Data Source=blogs.db")`](SqliteServiceCollectionExtensions::add_sqlite),
+//! or `add_db_context` with [`use_sqlite`](SqliteDbContextOptionsExtensions::use_sqlite).
+//!
+//! | .NET | rustnet |
+//! |---|---|
+//! | `options.UseSqlite("Data Source=blogs.db")` | [`options.use_sqlite("Data Source=blogs.db")`](SqliteDbContextOptionsExtensions::use_sqlite) |
+//! | `options.UseSqlite(connection)` | [`options.use_sqlite_connection(&connection)`](SqliteDbContextOptionsExtensions::use_sqlite_connection) |
+//! | `options.UseSqlite(..., o => o.CommandTimeout(60))` | [`options.use_sqlite_with(..., \|o\| o.command_timeout(60))`](SqliteDbContextOptionsExtensions::use_sqlite_with) |
+//! | `services.AddSqlite<T>("...")` | [`services.add_sqlite::<T>("...")`](SqliteServiceCollectionExtensions::add_sqlite) |
+//! | `new SqliteConnection("Data Source=:memory:")` | [`SqliteConnection::new("Data Source=:memory:")?`](SqliteConnection::new) |
+//! | `catch (SqliteException e) { e.SqliteErrorCode }` | [`e.sqlite_error_code()`](SqliteExceptionExtensions::sqlite_error_code), on the inner exception of a `DbUpdateException` |
+//! | `context.Database.GenerateCreateScript()` | [`context.database().generate_create_script()?`](RelationalDatabaseFacadeExtensions::generate_create_script) |
+//!
+//! ## How values are stored
+//!
+//! The formats are those of .NET, so both can use the same database.
+//!
+//! | Type | Column |
+//! |---|---|
+//! | `bool`, integers | `INTEGER`; a `u64` above `i64::MAX` is stored as a negative number |
+//! | `f32`, `f64` | `REAL`; `NaN` can't be stored |
+//! | `String` | `TEXT` |
+//! | `Vec<u8>` | `BLOB` |
+//! | `Guid` | `TEXT`, in upper case |
+//! | `DateTime`, `DateTimeOffset` | `TEXT`, `2026-02-03 04:05:06.7` and `2026-02-03 04:05:06.7+01:00`. The `kind` of a `DateTime` isn't stored |
+//! | `DateOnly`, `TimeOnly`, `TimeSpan` | `TEXT`, `2026-02-03`, `04:05:06` and `1.02:03:04` |
+//!
+//! An integer key gets its value from SQLite (`AUTOINCREMENT`), unless it is
+//! set. SQLite generates no other values: a `#[timestamp]` or
+//! `#[database_generated(...)]` column is left out of the `INSERT` and read
+//! back, so the table needs a default value for it that
+//! `ensure_created_async` can't declare yet. SQLite reads it back before an
+//! `AFTER` trigger runs, so a value that such a trigger sets isn't seen.
+//!
+//! ## Several connections
+//!
+//! - One connection writes at a time. Others wait for it, up to the
+//!   `Default Timeout` of the connection string (30 seconds).
+//! - `ensure_created_async` turns on write-ahead logging for a new database,
+//!   so reading and writing don't wait for each other.
+//! - Every connection has its own thread, and closed connections are reused.
+//!   Waiting for the disk or for a lock doesn't block the async runtime.
+//!
+//! ## Differences from .NET
+//!
+//! - Canceling the token stops a query that is running, and a wait for a
+//!   lock. .NET only looks at it before.
+//! - A generated integer in a composite key is an error and not a warning.
+//! - Not implemented yet: SQL of your own, `|DataDirectory|` in the
+//!   connection string, encryption, and what the core lacks, such as queries,
+//!   relationships and migrations. See `ROADMAP.md`.
+//!
+//! ## The SQLite library
+//!
+//! Compiling it needs a C compiler. Without the default feature `bundled`, the
+//! library of the system is used, which must be version 3.35 or later.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod connection;
+mod connection_string;
+mod exception;
+mod pool;
+mod provider;
+mod value;
+mod worker;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustnet_entity_framework_core::{DbContextOptionsBuilder, EntityFrameworkServiceCollectionExtensions, IDbContext};
+use rustnet_entity_framework_core_relational::{RelationalDatabaseProvider, RelationalOptions};
+use rustnet_extensions_dependency_injection_abstractions::ServiceCollection;
+
+pub use connection::SqliteConnection;
+pub use connection_string::{SqliteCacheMode, SqliteConnectionStringBuilder, SqliteOpenMode};
+pub use exception::SqliteExceptionExtensions;
+pub use rustnet_entity_framework_core_relational::RelationalDatabaseFacadeExtensions;
+
+use provider::{Source, SqliteProvider};
+
+/// `SqliteDbContextOptionsBuilder`
+#[derive(Debug, Default)]
+pub struct SqliteDbContextOptionsBuilder {
+    options: RelationalOptions,
+}
+
+impl SqliteDbContextOptionsBuilder {
+    /// `CommandTimeout(seconds)`: how long a statement waits for another
+    /// connection that has locked the database; 0 for no limit. The default
+    /// is the one of the connection string.
+    pub fn command_timeout(&mut self, seconds: u32) -> &mut Self {
+        self.options.command_timeout = Some(Duration::from_secs(seconds.into()));
+        self
+    }
+
+    /// `MaxBatchSize(size)`: how many statements of a save are sent to the
+    /// connection's thread at once. A save looks for cancellation of its
+    /// token between statements in any case.
+    pub fn max_batch_size(&mut self, size: usize) -> &mut Self {
+        self.options.max_batch_size = Some(size);
+        self
+    }
+}
+
+/// `SqliteDbContextOptionsBuilderExtensions`: `use_sqlite`.
+pub trait SqliteDbContextOptionsExtensions {
+    /// `UseSqlite(connectionString)`, for example `Data Source=blogs.db`. See
+    /// [`SqliteConnectionStringBuilder`] for the other keywords. A mistake in
+    /// it is an error of the context's `new`.
+    fn use_sqlite(&mut self, connection_string: impl Into<String>) -> &mut Self {
+        self.use_sqlite_with(connection_string, |options| options)
+    }
+
+    /// `UseSqlite(connectionString, options => ...)`
+    fn use_sqlite_with(
+        &mut self,
+        connection_string: impl Into<String>,
+        configure: impl FnOnce(&mut SqliteDbContextOptionsBuilder) -> &mut SqliteDbContextOptionsBuilder,
+    ) -> &mut Self;
+
+    /// `UseSqlite(connection)`: all contexts use this connection. One that is
+    /// open stays open, so a database in memory lives on; see
+    /// [`SqliteConnection`].
+    fn use_sqlite_connection(&mut self, connection: &SqliteConnection) -> &mut Self {
+        self.use_sqlite_connection_with(connection, |options| options)
+    }
+
+    /// `UseSqlite(connection, options => ...)`
+    fn use_sqlite_connection_with(
+        &mut self,
+        connection: &SqliteConnection,
+        configure: impl FnOnce(&mut SqliteDbContextOptionsBuilder) -> &mut SqliteDbContextOptionsBuilder,
+    ) -> &mut Self;
+}
+
+fn use_source(
+    builder: &mut DbContextOptionsBuilder,
+    source: Source,
+    configure: impl FnOnce(&mut SqliteDbContextOptionsBuilder) -> &mut SqliteDbContextOptionsBuilder,
+) -> &mut DbContextOptionsBuilder {
+    let mut options = SqliteDbContextOptionsBuilder::default();
+    configure(&mut options);
+    let provider = Arc::new(SqliteProvider { source });
+    builder.use_provider(Arc::new(RelationalDatabaseProvider::new(provider, options.options)))
+}
+
+impl SqliteDbContextOptionsExtensions for DbContextOptionsBuilder {
+    fn use_sqlite_with(
+        &mut self,
+        connection_string: impl Into<String>,
+        configure: impl FnOnce(&mut SqliteDbContextOptionsBuilder) -> &mut SqliteDbContextOptionsBuilder,
+    ) -> &mut Self {
+        let text = connection_string.into();
+        let source = match text.parse() {
+            Ok(settings) => Source::ConnectionString { settings: Arc::new(settings), text },
+            Err(error) => Source::Invalid(error),
+        };
+        use_source(self, source, configure)
+    }
+
+    fn use_sqlite_connection_with(
+        &mut self,
+        connection: &SqliteConnection,
+        configure: impl FnOnce(&mut SqliteDbContextOptionsBuilder) -> &mut SqliteDbContextOptionsBuilder,
+    ) -> &mut Self {
+        use_source(self, Source::Connection(connection.clone()), configure)
+    }
+}
+
+/// `SqliteServiceCollectionExtensions`
+pub trait SqliteServiceCollectionExtensions {
+    /// `AddSqlite<TContext>(connectionString)`: short for `add_db_context`
+    /// with `use_sqlite`.
+    fn add_sqlite<TContext: IDbContext>(&mut self, connection_string: impl Into<String>) -> &mut Self;
+}
+
+impl SqliteServiceCollectionExtensions for ServiceCollection {
+    fn add_sqlite<TContext: IDbContext>(&mut self, connection_string: impl Into<String>) -> &mut Self {
+        let connection_string = connection_string.into();
+        self.add_db_context::<TContext>(move |options| options.use_sqlite(connection_string.as_str()))
+    }
+}

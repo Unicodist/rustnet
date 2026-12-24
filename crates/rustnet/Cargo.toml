@@ -115,11 +115,14 @@ http-json = ["http", "dep:rustnet-net-http-json"]
 ## typed clients, handler lifetimes and request logging; implies `http` and `logging`.
 http-client-factory = ["http", "logging", "dep:rustnet-extensions-http"]
 ## `Microsoft.EntityFrameworkCore`: `DbContext`, `DbSet`, `#[derive(Entity)]`, change tracking
-## and `services.add_db_context::<T>(...)`; add a provider such as `efcore-in-memory`.
+## and `services.add_db_context::<T>(...)`; add a provider such as `efcore-sqlite`.
 ## Implies `threading`, `collections` and `dependency-injection`
 efcore = ["threading", "collections", "dependency-injection", "dep:rustnet-entity-framework-core"]
 ## `Microsoft.EntityFrameworkCore.InMemory`: `use_in_memory_database(name)`, for tests; implies `efcore`
 efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
+## `Microsoft.EntityFrameworkCore.Sqlite`: `use_sqlite("Data Source=app.db")`; implies `efcore`.
+## Compiles SQLite, which needs a C compiler
+efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-entity-framework-core-sqlite/bundled"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -156,6 +159,7 @@ rustnet-extensions-hosting = { workspace = true, optional = true }
 rustnet-extensions-hosting-abstractions = { workspace = true, optional = true }
 rustnet-entity-framework-core = { workspace = true, optional = true }
 rustnet-entity-framework-core-in-memory = { workspace = true, optional = true }
+rustnet-entity-framework-core-sqlite = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
@@ -297,3 +301,7 @@ required-features = ["http-client-factory", "logging-console"]
 [[example]]
 name = "entity_framework_core"
 required-features = ["efcore-in-memory", "logging-console"]
+
+[[example]]
+name = "entity_framework_core_sqlite"
+required-features = ["efcore-sqlite", "logging-console"]
