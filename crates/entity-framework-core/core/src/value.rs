@@ -1,0 +1,685 @@
+//! Database values and the Rust types that map to them.
+
+use std::hash::{Hash, Hasher};
+
+use rustnet_system::{DateOnly, DateTime, DateTimeOffset, Exception, ExceptionKind, Guid, Result, TimeOnly, TimeSpan};
+
+/// `System.Data.DbType`: the type of a database value, independent of the
+/// database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DbType {
+    /// `bool`
+    Boolean,
+    /// `i8`, C#'s `sbyte`
+    SByte,
+    /// `u8`, C#'s `byte`
+    Byte,
+    /// `i16`, C#'s `short`
+    Int16,
+    /// `u16`, C#'s `ushort`
+    UInt16,
+    /// `i32`, C#'s `int`
+    Int32,
+    /// `u32`, C#'s `uint`
+    UInt32,
+    /// `i64`, C#'s `long`
+    Int64,
+    /// `u64`, C#'s `ulong`
+    UInt64,
+    /// `f32`, C#'s `float`
+    Single,
+    /// `f64`, C#'s `double`
+    Double,
+    /// `String`
+    String,
+    /// `Vec<u8>`, C#'s `byte[]`
+    Binary,
+    /// `Guid`
+    Guid,
+    /// `DateTime`
+    DateTime,
+    /// `DateTimeOffset`
+    DateTimeOffset,
+    /// `DateOnly`
+    Date,
+    /// `TimeOnly`
+    Time,
+    /// `TimeSpan`
+    TimeSpan,
+}
+
+impl DbType {
+    /// True for the signed and unsigned integer types.
+    pub fn is_integer(self) -> bool {
+        self.integer_range().is_some()
+    }
+
+    fn integer_range(self) -> Option<(i128, i128)> {
+        Some(match self {
+            Self::SByte => (i8::MIN.into(), i8::MAX.into()),
+            Self::Byte => (0, u8::MAX.into()),
+            Self::Int16 => (i16::MIN.into(), i16::MAX.into()),
+            Self::UInt16 => (0, u16::MAX.into()),
+            Self::Int32 => (i32::MIN.into(), i32::MAX.into()),
+            Self::UInt32 => (0, u32::MAX.into()),
+            Self::Int64 => (i64::MIN.into(), i64::MAX.into()),
+            Self::UInt64 => (0, u64::MAX.into()),
+            _ => return None,
+        })
+    }
+
+    /// The `n`th temporary key of an integer type: counted up from the
+    /// smallest value for signed types and down from the largest one for
+    /// unsigned types, away from the keys a database hands out.
+    pub(crate) fn temporary_value(self, n: u64) -> Option<DbValue> {
+        let (min, max) = self.integer_range()?;
+        let value = if min < 0 { min + i128::from(n) } else { max - i128::from(n) };
+        // Signed values stop at -1: 0 means "no key yet".
+        if (min < 0 && value >= 0) || (min == 0 && value <= 0) {
+            return None;
+        }
+        DbValue::from_integer(value, self)
+    }
+
+    /// The name of the Rust type, for messages.
+    pub fn type_name(self) -> &'static str {
+        match self {
+            Self::Boolean => "bool",
+            Self::SByte => "i8",
+            Self::Byte => "u8",
+            Self::Int16 => "i16",
+            Self::UInt16 => "u16",
+            Self::Int32 => "i32",
+            Self::UInt32 => "u32",
+            Self::Int64 => "i64",
+            Self::UInt64 => "u64",
+            Self::Single => "f32",
+            Self::Double => "f64",
+            Self::String => "String",
+            Self::Binary => "Vec<u8>",
+            Self::Guid => "Guid",
+            Self::DateTime => "DateTime",
+            Self::DateTimeOffset => "DateTimeOffset",
+            Self::Date => "DateOnly",
+            Self::Time => "TimeOnly",
+            Self::TimeSpan => "TimeSpan",
+        }
+    }
+}
+
+/// A value on its way to or from the database: what .NET passes around as
+/// `object?`.
+///
+/// Equality is what change tracking needs, not IEEE or calendar equality:
+/// `NaN` equals `NaN`, and two `DateTimeOffset`s are equal when their offsets
+/// are equal too.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+#[allow(missing_docs)] // The variants are those of DbType.
+pub enum DbValue {
+    /// `null`
+    Null,
+    Boolean(bool),
+    SByte(i8),
+    Byte(u8),
+    Int16(i16),
+    UInt16(u16),
+    Int32(i32),
+    UInt32(u32),
+    Int64(i64),
+    UInt64(u64),
+    Single(f32),
+    Double(f64),
+    String(String),
+    Binary(Vec<u8>),
+    Guid(Guid),
+    DateTime(DateTime),
+    DateTimeOffset(DateTimeOffset),
+    Date(DateOnly),
+    Time(TimeOnly),
+    TimeSpan(TimeSpan),
+}
+
+/// Bits that are equal when .NET's `double.Equals` says the values are.
+fn double_bits(value: f64) -> u64 {
+    if value.is_nan() {
+        f64::NAN.to_bits()
+    } else if value == 0.0 {
+        0
+    } else {
+        value.to_bits()
+    }
+}
+
+impl PartialEq for DbValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Boolean(a), Self::Boolean(b)) => a == b,
+            (Self::SByte(a), Self::SByte(b)) => a == b,
+            (Self::Byte(a), Self::Byte(b)) => a == b,
+            (Self::Int16(a), Self::Int16(b)) => a == b,
+            (Self::UInt16(a), Self::UInt16(b)) => a == b,
+            (Self::Int32(a), Self::Int32(b)) => a == b,
+            (Self::UInt32(a), Self::UInt32(b)) => a == b,
+            (Self::Int64(a), Self::Int64(b)) => a == b,
+            (Self::UInt64(a), Self::UInt64(b)) => a == b,
+            (Self::Single(a), Self::Single(b)) => a.equals_value(b),
+            (Self::Double(a), Self::Double(b)) => a.equals_value(b),
+            (Self::String(a), Self::String(b)) => a == b,
+            (Self::Binary(a), Self::Binary(b)) => a == b,
+            (Self::Guid(a), Self::Guid(b)) => a == b,
+            (Self::DateTime(a), Self::DateTime(b)) => a == b,
+            (Self::DateTimeOffset(a), Self::DateTimeOffset(b)) => a.equals_exact(b),
+            (Self::Date(a), Self::Date(b)) => a == b,
+            (Self::Time(a), Self::Time(b)) => a == b,
+            (Self::TimeSpan(a), Self::TimeSpan(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for DbValue {}
+
+impl Hash for DbValue {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Null => {}
+            Self::Boolean(v) => v.hash(state),
+            Self::SByte(v) => v.hash(state),
+            Self::Byte(v) => v.hash(state),
+            Self::Int16(v) => v.hash(state),
+            Self::UInt16(v) => v.hash(state),
+            Self::Int32(v) => v.hash(state),
+            Self::UInt32(v) => v.hash(state),
+            Self::Int64(v) => v.hash(state),
+            Self::UInt64(v) => v.hash(state),
+            Self::Single(v) => double_bits(f64::from(*v)).hash(state),
+            Self::Double(v) => double_bits(*v).hash(state),
+            Self::String(v) => v.hash(state),
+            Self::Binary(v) => v.hash(state),
+            Self::Guid(v) => v.hash(state),
+            Self::DateTime(v) => v.hash(state),
+            Self::DateTimeOffset(v) => v.hash(state),
+            Self::Date(v) => v.hash(state),
+            Self::Time(v) => v.hash(state),
+            Self::TimeSpan(v) => v.hash(state),
+        }
+    }
+}
+
+impl DbValue {
+    /// True for [`Null`](Self::Null).
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    /// The type of the value, or `None` for null.
+    pub fn db_type(&self) -> Option<DbType> {
+        Some(match self {
+            Self::Null => return None,
+            Self::Boolean(_) => DbType::Boolean,
+            Self::SByte(_) => DbType::SByte,
+            Self::Byte(_) => DbType::Byte,
+            Self::Int16(_) => DbType::Int16,
+            Self::UInt16(_) => DbType::UInt16,
+            Self::Int32(_) => DbType::Int32,
+            Self::UInt32(_) => DbType::UInt32,
+            Self::Int64(_) => DbType::Int64,
+            Self::UInt64(_) => DbType::UInt64,
+            Self::Single(_) => DbType::Single,
+            Self::Double(_) => DbType::Double,
+            Self::String(_) => DbType::String,
+            Self::Binary(_) => DbType::Binary,
+            Self::Guid(_) => DbType::Guid,
+            Self::DateTime(_) => DbType::DateTime,
+            Self::DateTimeOffset(_) => DbType::DateTimeOffset,
+            Self::Date(_) => DbType::Date,
+            Self::Time(_) => DbType::Time,
+            Self::TimeSpan(_) => DbType::TimeSpan,
+        })
+    }
+
+    /// True for null and for the default of the type (`0`, `false`, `""`,
+    /// the empty `Guid`, ...). [`Property::is_unset`](crate::metadata::Property::is_unset)
+    /// says whether that means that a value has to be generated.
+    pub fn is_default(&self) -> bool {
+        match self {
+            Self::Null => true,
+            Self::Boolean(v) => !v,
+            Self::SByte(v) => *v == 0,
+            Self::Byte(v) => *v == 0,
+            Self::Int16(v) => *v == 0,
+            Self::UInt16(v) => *v == 0,
+            Self::Int32(v) => *v == 0,
+            Self::UInt32(v) => *v == 0,
+            Self::Int64(v) => *v == 0,
+            Self::UInt64(v) => *v == 0,
+            Self::Single(v) => *v == 0.0,
+            Self::Double(v) => *v == 0.0,
+            Self::String(v) => v.is_empty(),
+            Self::Binary(v) => v.is_empty(),
+            Self::Guid(v) => *v == Guid::default(),
+            Self::DateTime(v) => *v == DateTime::default(),
+            Self::DateTimeOffset(v) => *v == DateTimeOffset::default(),
+            Self::Date(v) => *v == DateOnly::default(),
+            Self::Time(v) => *v == TimeOnly::default(),
+            Self::TimeSpan(v) => *v == TimeSpan::default(),
+        }
+    }
+
+    /// The value of an integer variant.
+    pub fn as_integer(&self) -> Option<i128> {
+        Some(match self {
+            Self::SByte(v) => i128::from(*v),
+            Self::Byte(v) => i128::from(*v),
+            Self::Int16(v) => i128::from(*v),
+            Self::UInt16(v) => i128::from(*v),
+            Self::Int32(v) => i128::from(*v),
+            Self::UInt32(v) => i128::from(*v),
+            Self::Int64(v) => i128::from(*v),
+            Self::UInt64(v) => i128::from(*v),
+            _ => return None,
+        })
+    }
+
+    /// An integer as a value of `db_type`, or `None` if it doesn't fit or the
+    /// type isn't an integer type.
+    pub fn from_integer(value: i128, db_type: DbType) -> Option<Self> {
+        Some(match db_type {
+            DbType::SByte => Self::SByte(value.try_into().ok()?),
+            DbType::Byte => Self::Byte(value.try_into().ok()?),
+            DbType::Int16 => Self::Int16(value.try_into().ok()?),
+            DbType::UInt16 => Self::UInt16(value.try_into().ok()?),
+            DbType::Int32 => Self::Int32(value.try_into().ok()?),
+            DbType::UInt32 => Self::UInt32(value.try_into().ok()?),
+            DbType::Int64 => Self::Int64(value.try_into().ok()?),
+            DbType::UInt64 => Self::UInt64(value.try_into().ok()?),
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for DbValue {
+    /// The value as it appears in messages when sensitive data logging is on.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Null => f.write_str("<null>"),
+            Self::Boolean(true) => f.write_str("True"),
+            Self::Boolean(false) => f.write_str("False"),
+            Self::SByte(v) => v.fmt(f),
+            Self::Byte(v) => v.fmt(f),
+            Self::Int16(v) => v.fmt(f),
+            Self::UInt16(v) => v.fmt(f),
+            Self::Int32(v) => v.fmt(f),
+            Self::UInt32(v) => v.fmt(f),
+            Self::Int64(v) => v.fmt(f),
+            Self::UInt64(v) => v.fmt(f),
+            Self::Single(v) => v.fmt(f),
+            Self::Double(v) => v.fmt(f),
+            Self::String(v) => v.fmt(f),
+            Self::Binary(v) => {
+                f.write_str("0x")?;
+                v.iter().try_for_each(|b| write!(f, "{b:02X}"))
+            }
+            Self::Guid(v) => v.fmt(f),
+            Self::DateTime(v) => v.fmt(f),
+            Self::DateTimeOffset(v) => v.fmt(f),
+            Self::Date(v) => v.fmt(f),
+            Self::Time(v) => v.fmt(f),
+            Self::TimeSpan(v) => v.fmt(f),
+        }
+    }
+}
+
+/// A type that a property of an entity can have: the primitives, `String`,
+/// `Vec<u8>`, `Guid`, the date and time types, and `Option` of them for
+/// nullable columns.
+///
+/// Implement it to store a type of your own as one of the built-in ones,
+/// which is what `HasConversion` is for in .NET:
+///
+/// ```
+/// use rustnet_entity_framework_core::{DbType, DbValue, PropertyValue};
+/// use rustnet_system::{Exception, Result};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq)]
+/// enum Status { Draft, Published }
+///
+/// impl PropertyValue for Status {
+///     const DB_TYPE: DbType = DbType::Int32;
+///     fn to_db_value(&self) -> DbValue {
+///         DbValue::Int32(*self as i32)
+///     }
+///     fn from_db_value(value: &DbValue) -> Result<Self> {
+///         match i32::from_db_value(value)? {
+///             0 => Ok(Status::Draft),
+///             1 => Ok(Status::Published),
+///             other => Err(Exception::invalid_cast(format!("{other} is not a Status."))),
+///         }
+///     }
+/// }
+/// assert_eq!(Status::from_db_value(&Status::Published.to_db_value())?, Status::Published);
+/// # Ok::<(), Exception>(())
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be stored in a database column",
+    label = "not a property type",
+    note = "implement `PropertyValue` for `{Self}`, or mark the field `#[not_mapped]`"
+)]
+pub trait PropertyValue: Sized + Send + Sync + 'static {
+    /// The type of the stored value.
+    const DB_TYPE: DbType;
+    /// Whether the type has a value for null.
+    const IS_NULLABLE: bool = false;
+
+    /// The value to store.
+    fn to_db_value(&self) -> DbValue;
+
+    /// Reads a stored value. Integers convert between sizes when the value fits.
+    fn from_db_value(value: &DbValue) -> Result<Self>;
+
+    /// Whether this is the given stored value. Change detection calls this
+    /// for every property, so override it when it can avoid a copy.
+    fn equals_db_value(&self, value: &DbValue) -> bool {
+        self.to_db_value() == *value
+    }
+}
+
+/// .NET's `Equals`, where it differs from `==`.
+trait EqualsValue {
+    fn equals_value(&self, other: &Self) -> bool;
+}
+
+impl EqualsValue for f32 {
+    fn equals_value(&self, other: &Self) -> bool {
+        self == other || (self.is_nan() && other.is_nan())
+    }
+}
+
+impl EqualsValue for f64 {
+    fn equals_value(&self, other: &Self) -> bool {
+        self == other || (self.is_nan() && other.is_nan())
+    }
+}
+
+fn cast_error(value: &DbValue, target: DbType) -> Exception {
+    match value.db_type() {
+        // SqlNullValueException's message.
+        None => Exception::invalid_cast("Data is Null. This method or property cannot be called on Null values."),
+        Some(source) => Exception::invalid_cast(format!(
+            "Unable to cast a value of type '{}' to type '{}'.",
+            source.type_name(),
+            target.type_name()
+        )),
+    }
+}
+
+macro_rules! integer_property {
+    ($($ty:ty => $variant:ident),*) => {$(
+        impl PropertyValue for $ty {
+            const DB_TYPE: DbType = DbType::$variant;
+
+            fn to_db_value(&self) -> DbValue {
+                DbValue::$variant(*self)
+            }
+
+            fn from_db_value(value: &DbValue) -> Result<Self> {
+                if let DbValue::$variant(v) = value {
+                    return Ok(*v);
+                }
+                let integer = value.as_integer().ok_or_else(|| cast_error(value, Self::DB_TYPE))?;
+                integer.try_into().map_err(|_| {
+                    Exception::overflow_with_message(format!(
+                        "Value was either too large or too small for '{}'.", stringify!($ty)
+                    ))
+                })
+            }
+
+            fn equals_db_value(&self, value: &DbValue) -> bool {
+                matches!(value, DbValue::$variant(v) if v == self)
+            }
+        }
+    )*};
+}
+integer_property!(i8 => SByte, u8 => Byte, i16 => Int16, u16 => UInt16, i32 => Int32, u32 => UInt32, i64 => Int64, u64 => UInt64);
+
+macro_rules! copy_property {
+    ($($ty:ty => $variant:ident, $eq:expr;)*) => {$(
+        impl PropertyValue for $ty {
+            const DB_TYPE: DbType = DbType::$variant;
+
+            fn to_db_value(&self) -> DbValue {
+                DbValue::$variant(*self)
+            }
+
+            fn from_db_value(value: &DbValue) -> Result<Self> {
+                match value {
+                    DbValue::$variant(v) => Ok(*v),
+                    _ => Err(cast_error(value, Self::DB_TYPE)),
+                }
+            }
+
+            fn equals_db_value(&self, value: &DbValue) -> bool {
+                let equals: fn(&$ty, &$ty) -> bool = $eq;
+                matches!(value, DbValue::$variant(v) if equals(self, v))
+            }
+        }
+    )*};
+}
+copy_property! {
+    bool => Boolean, PartialEq::eq;
+    f32 => Single, EqualsValue::equals_value;
+    f64 => Double, EqualsValue::equals_value;
+    Guid => Guid, PartialEq::eq;
+    DateTime => DateTime, PartialEq::eq;
+    DateTimeOffset => DateTimeOffset, DateTimeOffset::equals_exact;
+    DateOnly => Date, PartialEq::eq;
+    TimeOnly => Time, PartialEq::eq;
+    TimeSpan => TimeSpan, PartialEq::eq;
+}
+
+macro_rules! clone_property {
+    ($($ty:ty => $variant:ident),*) => {$(
+        impl PropertyValue for $ty {
+            const DB_TYPE: DbType = DbType::$variant;
+
+            fn to_db_value(&self) -> DbValue {
+                DbValue::$variant(self.clone())
+            }
+
+            fn from_db_value(value: &DbValue) -> Result<Self> {
+                match value {
+                    DbValue::$variant(v) => Ok(v.clone()),
+                    _ => Err(cast_error(value, Self::DB_TYPE)),
+                }
+            }
+
+            fn equals_db_value(&self, value: &DbValue) -> bool {
+                matches!(value, DbValue::$variant(v) if v == self)
+            }
+        }
+    )*};
+}
+clone_property!(String => String, Vec<u8> => Binary);
+
+impl<T: PropertyValue> PropertyValue for Option<T> {
+    const DB_TYPE: DbType = T::DB_TYPE;
+    const IS_NULLABLE: bool = true;
+
+    fn to_db_value(&self) -> DbValue {
+        self.as_ref().map_or(DbValue::Null, T::to_db_value)
+    }
+
+    fn from_db_value(value: &DbValue) -> Result<Self> {
+        if value.is_null() { Ok(None) } else { T::from_db_value(value).map(Some) }
+    }
+
+    fn equals_db_value(&self, value: &DbValue) -> bool {
+        match self {
+            Some(v) => v.equals_db_value(value),
+            None => value.is_null(),
+        }
+    }
+}
+
+/// The primary key passed to `find_async`: one value, or a tuple in the order
+/// of the key's properties for a composite key.
+///
+/// Integers convert to the type of the key when they fit, so `find_async(7)`
+/// also finds an `i64` key.
+pub trait KeyValues {
+    /// The values in order.
+    fn into_key_values(self) -> Vec<DbValue>;
+}
+
+impl<T: PropertyValue> KeyValues for T {
+    fn into_key_values(self) -> Vec<DbValue> {
+        vec![self.to_db_value()]
+    }
+}
+
+impl KeyValues for &str {
+    fn into_key_values(self) -> Vec<DbValue> {
+        vec![DbValue::String(self.to_owned())]
+    }
+}
+
+/// One value of a composite key.
+#[doc(hidden)]
+pub trait KeyPart {
+    fn into_db_value(self) -> DbValue;
+}
+
+impl<T: PropertyValue> KeyPart for T {
+    fn into_db_value(self) -> DbValue {
+        self.to_db_value()
+    }
+}
+
+impl KeyPart for &str {
+    fn into_db_value(self) -> DbValue {
+        DbValue::String(self.to_owned())
+    }
+}
+
+macro_rules! tuple_keys {
+    ($($name:ident)+) => {
+        impl<$($name: KeyPart),+> KeyValues for ($($name,)+) {
+            #[allow(non_snake_case)]
+            fn into_key_values(self) -> Vec<DbValue> {
+                let ($($name,)+) = self;
+                vec![$($name.into_db_value()),+]
+            }
+        }
+    };
+}
+tuple_keys!(A B);
+tuple_keys!(A B C);
+tuple_keys!(A B C D);
+tuple_keys!(A B C D E);
+tuple_keys!(A B C D E F);
+
+/// Converts a key value to the type of its property.
+pub(crate) fn convert_key(value: DbValue, target: DbType) -> std::result::Result<DbValue, DbValue> {
+    if value.db_type() == Some(target) {
+        return Ok(value);
+    }
+    match value.as_integer().filter(|_| target.is_integer()) {
+        // An integer that doesn't fit can't be the key of any row, but the
+        // caller has to know: it is not the same as a mismatched type.
+        Some(integer) => DbValue::from_integer(integer, target).ok_or(value),
+        None => Err(value),
+    }
+}
+
+/// `DbUpdateException` and `DbUpdateConcurrencyException` name the entries
+/// they are about in the exception's `Data`, under this key.
+pub(crate) const ENTRIES_DATA_KEY: &str = "Entries";
+
+pub(crate) fn update_exception(kind: ExceptionKind, message: String, ids: &[u64]) -> Exception {
+    let list = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+    Exception::of_kind(kind, message).with_data(ENTRIES_DATA_KEY, list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_round_trip() {
+        fn check<T: PropertyValue + PartialEq + std::fmt::Debug>(value: T) {
+            let db = value.to_db_value();
+            assert_eq!(db.db_type().unwrap_or(T::DB_TYPE), T::DB_TYPE);
+            assert!(value.equals_db_value(&db));
+            assert_eq!(T::from_db_value(&db).unwrap(), value);
+        }
+        check(true);
+        check(-5i8);
+        check(5u8);
+        check(-5i16);
+        check(5u16);
+        check(-5i32);
+        check(5u32);
+        check(i64::MIN);
+        check(u64::MAX);
+        check(1.5f32);
+        check(-1.5f64);
+        check("text".to_owned());
+        check(vec![1u8, 2]);
+        check(Guid::new_guid());
+        check(DateTime::utc_now());
+        check(DateTimeOffset::utc_now());
+        check(DateOnly::new(2026, 2, 3).unwrap());
+        check(TimeOnly::default());
+        check(TimeSpan::from_hms(1, 2, 3));
+        check(Some(3i32));
+        check(None::<String>);
+    }
+
+    #[test]
+    fn integers_convert_when_they_fit() {
+        assert_eq!(i32::from_db_value(&DbValue::Int64(7)).unwrap(), 7);
+        assert_eq!(u64::from_db_value(&DbValue::SByte(7)).unwrap(), 7);
+        let error = u8::from_db_value(&DbValue::Int64(300)).unwrap_err();
+        assert!(error.is(&ExceptionKind::OverflowException));
+        assert!(i32::from_db_value(&DbValue::Null).unwrap_err().is(&ExceptionKind::InvalidCastException));
+        assert!(i32::from_db_value(&DbValue::String("1".into())).is_err());
+    }
+
+    #[test]
+    fn equality_is_that_of_dotnet_equals() {
+        assert_eq!(DbValue::Double(f64::NAN), DbValue::Double(-f64::NAN));
+        assert_eq!(DbValue::Double(0.0), DbValue::Double(-0.0));
+        assert!(f32::NAN.equals_db_value(&DbValue::Single(f32::NAN)));
+        assert_ne!(DbValue::Int32(1), DbValue::Int64(1));
+        let hash = |v: &DbValue| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            v.hash(&mut hasher);
+            hasher.finish()
+        };
+        assert_eq!(hash(&DbValue::Double(0.0)), hash(&DbValue::Double(-0.0)));
+        assert_eq!(hash(&DbValue::Double(f64::NAN)), hash(&DbValue::Double(-f64::NAN)));
+    }
+
+    #[test]
+    fn offsets_are_part_of_equality() {
+        let utc = DateTimeOffset::parse("2026-01-01T12:00:00+00:00").unwrap();
+        let paris = DateTimeOffset::parse("2026-01-01T13:00:00+01:00").unwrap();
+        assert_eq!(utc, paris);
+        assert_ne!(DbValue::DateTimeOffset(utc), DbValue::DateTimeOffset(paris));
+        assert!(!utc.equals_db_value(&DbValue::DateTimeOffset(paris)));
+    }
+
+    #[test]
+    fn temporary_values_stay_clear_of_real_keys() {
+        assert_eq!(DbType::Int32.temporary_value(1), Some(DbValue::Int32(i32::MIN + 1)));
+        assert_eq!(DbType::UInt64.temporary_value(1), Some(DbValue::UInt64(u64::MAX - 1)));
+        assert_eq!(DbType::SByte.temporary_value(127), Some(DbValue::SByte(-1)));
+        assert_eq!(DbType::SByte.temporary_value(128), None);
+        assert_eq!(DbType::Byte.temporary_value(255), None);
+        assert_eq!(DbType::String.temporary_value(1), None);
+    }
+}

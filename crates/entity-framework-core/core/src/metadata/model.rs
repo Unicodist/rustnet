@@ -1,0 +1,229 @@
+//! The finished model.
+
+use std::any::TypeId;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rustnet_system::{Exception, Result};
+
+use crate::entity::Entity;
+use crate::property_set::PropertySet;
+use crate::value::{DbType, DbValue};
+
+/// `ValueGenerated`: when the value of a property comes from a value
+/// generator or the database instead of the entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ValueGenerated {
+    /// Never: the entity always has the value.
+    #[default]
+    Never,
+    /// When the entity is added.
+    OnAdd,
+    /// When the entity is updated.
+    OnUpdate,
+    /// When the entity is added or updated.
+    OnAddOrUpdate,
+}
+
+impl ValueGenerated {
+    /// `ForAdd()`: whether the value is generated when the entity is added.
+    pub fn for_add(self) -> bool {
+        matches!(self, Self::OnAdd | Self::OnAddOrUpdate)
+    }
+
+    /// `ForUpdate()`: whether the value is generated when the entity is
+    /// updated.
+    pub fn for_update(self) -> bool {
+        matches!(self, Self::OnUpdate | Self::OnAddOrUpdate)
+    }
+}
+
+/// `IModel`: the entity types of a context.
+#[derive(Debug)]
+pub struct Model {
+    entity_types: Vec<Arc<EntityType>>,
+    by_type: HashMap<TypeId, usize>,
+}
+
+impl Model {
+    pub(crate) fn new(entity_types: Vec<EntityType>) -> Self {
+        let by_type = entity_types.iter().enumerate().map(|(i, e)| (e.type_id, i)).collect();
+        Self { entity_types: entity_types.into_iter().map(Arc::new).collect(), by_type }
+    }
+
+    /// `GetEntityTypes()`
+    pub fn entity_types(&self) -> &[Arc<EntityType>] {
+        &self.entity_types
+    }
+
+    /// `FindEntityType(typeof(T))`
+    pub fn find_entity_type<T: Entity>(&self) -> Option<&Arc<EntityType>> {
+        self.by_type.get(&TypeId::of::<T>()).map(|i| &self.entity_types[*i])
+    }
+}
+
+/// `IEntityType`: an entity type and its mapping.
+#[derive(Debug)]
+pub struct EntityType {
+    pub(crate) name: &'static str,
+    pub(crate) full_name: &'static str,
+    pub(crate) type_id: TypeId,
+    /// The position in the model.
+    pub(crate) index: usize,
+    pub(crate) table_name: String,
+    pub(crate) schema: Option<String>,
+    pub(crate) properties: Vec<Property>,
+    pub(crate) key: Vec<usize>,
+    pub(crate) key_set: PropertySet,
+    /// The properties an update can write.
+    pub(crate) updatable: PropertySet,
+}
+
+impl EntityType {
+    /// `DisplayName()`: the name of the Rust type, without modules.
+    pub fn name(&self) -> &str {
+        self.name
+    }
+
+    /// `Name`: the name of the Rust type with its modules.
+    pub fn full_name(&self) -> &str {
+        self.full_name
+    }
+
+    /// `GetTableName()`
+    pub fn table_name(&self) -> &str {
+        &self.table_name
+    }
+
+    /// `GetSchema()`
+    pub fn schema(&self) -> Option<&str> {
+        self.schema.as_deref()
+    }
+
+    /// `GetProperties()`, in the order of their indexes. Rows and value lists
+    /// have the same order.
+    pub fn properties(&self) -> &[Property] {
+        &self.properties
+    }
+
+    /// `FindProperty(name)`
+    pub fn find_property(&self, name: &str) -> Option<&Property> {
+        self.properties.iter().find(|p| p.name == name)
+    }
+
+    /// `FindPrimaryKey().Properties`
+    pub fn key_properties(&self) -> impl ExactSizeIterator<Item = &Property> + Clone {
+        self.key.iter().map(|i| &self.properties[*i])
+    }
+
+    /// Converts a value from the database to the type of its property.
+    /// Databases with fewer integer types than Rust return wider ones.
+    pub(crate) fn normalize(&self, index: usize, value: &mut DbValue) -> Result<()> {
+        let property = &self.properties[index];
+        let is_valid = match value.db_type() {
+            Some(db_type) => db_type == property.db_type,
+            None => property.type_is_nullable,
+        };
+        if is_valid {
+            return Ok(());
+        }
+        let converted = value.as_integer().and_then(|v| DbValue::from_integer(v, property.db_type));
+        *value = converted.ok_or_else(|| {
+            Exception::invalid_cast(format!(
+                "The database value of type '{}' for the property '{}.{}' can't be converted to type '{}'.",
+                value.db_type().map_or("null", DbType::type_name),
+                self.name,
+                property.name,
+                property.db_type.type_name()
+            ))
+        })?;
+        Ok(())
+    }
+
+    /// The primary key among the values of all properties.
+    pub fn key_values(&self, values: &[DbValue]) -> Vec<DbValue> {
+        self.key.iter().map(|i| values[*i].clone()).collect()
+    }
+}
+
+/// `IProperty`: a property and its mapping.
+#[derive(Debug, Clone)]
+pub struct Property {
+    pub(crate) name: &'static str,
+    pub(crate) index: usize,
+    pub(crate) db_type: DbType,
+    pub(crate) type_is_nullable: bool,
+    pub(crate) is_nullable: bool,
+    pub(crate) is_key: bool,
+    pub(crate) value_generated: ValueGenerated,
+    pub(crate) is_concurrency_token: bool,
+    pub(crate) max_length: Option<usize>,
+    pub(crate) column_name: String,
+    pub(crate) column_type: Option<String>,
+}
+
+impl Property {
+    /// `Name`: the name of the field.
+    pub fn name(&self) -> &str {
+        self.name
+    }
+
+    /// `GetIndex()`: the position in rows and value lists.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// The type of the stored value.
+    pub fn db_type(&self) -> DbType {
+        self.db_type
+    }
+
+    /// `IsNullable`: whether the column accepts null.
+    pub fn is_nullable(&self) -> bool {
+        self.is_nullable
+    }
+
+    /// `IsPrimaryKey()`: whether the property is part of the key.
+    pub fn is_primary_key(&self) -> bool {
+        self.is_key
+    }
+
+    /// `ValueGenerated`
+    pub fn value_generated(&self) -> ValueGenerated {
+        self.value_generated
+    }
+
+    /// `IsConcurrencyToken`: whether an update checks that the stored value
+    /// is still the one that was read.
+    pub fn is_concurrency_token(&self) -> bool {
+        self.is_concurrency_token
+    }
+
+    /// `GetMaxLength()`
+    pub fn max_length(&self) -> Option<usize> {
+        self.max_length
+    }
+
+    /// `GetColumnName()`
+    pub fn column_name(&self) -> &str {
+        &self.column_name
+    }
+
+    /// The column type set with `has_column_type`; otherwise the provider
+    /// chooses one.
+    pub fn column_type(&self) -> Option<&str> {
+        self.column_type.as_deref()
+    }
+
+    /// Whether a value counts as not set, so that one is generated: null for
+    /// an `Option`, and the default of any other type, such as `0`.
+    pub fn is_unset(&self, value: &DbValue) -> bool {
+        if self.type_is_nullable { value.is_null() } else { value.is_default() }
+    }
+
+    /// The type as written in Rust, for messages.
+    pub(crate) fn type_name(&self) -> String {
+        let name = self.db_type.type_name();
+        if self.type_is_nullable { format!("Option<{name}>") } else { name.to_owned() }
+    }
+}

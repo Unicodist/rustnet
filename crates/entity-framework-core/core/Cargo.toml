@@ -1,0 +1,22 @@
+[package]
+name = "rustnet-entity-framework-core"
+description = "Microsoft.EntityFrameworkCore for Rust: DbContext, DbSet, change tracking and SaveChanges over plain structs, with pluggable database providers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-collections.workspace = true
+rustnet-threading.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
+rustnet-entity-framework-core-macros.workspace = true
+hashbrown.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }

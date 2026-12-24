@@ -1,0 +1,365 @@
+//! The tables.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::{Arc, LazyLock};
+
+use parking_lot::Mutex;
+use rustnet_entity_framework_core::metadata::{EntityType, Property};
+use rustnet_entity_framework_core::storage::{
+    GeneratedValues, Query, SaveResult, UpdateEntry, db_update_concurrency_exception, db_update_exception,
+    format_properties, format_values,
+};
+use rustnet_entity_framework_core::{DbType, DbValue, EntityState};
+use rustnet_system::{Exception, Guid, Result};
+
+type Row = Vec<DbValue>;
+type Key = Vec<DbValue>;
+
+/// `InMemoryDatabaseRoot`: a place for databases. Contexts share a database
+/// when their options have the same root and the same name.
+#[derive(Clone, Default)]
+pub struct InMemoryDatabaseRoot {
+    stores: Arc<Mutex<HashMap<String, Arc<Mutex<Store>>>>>,
+}
+
+impl InMemoryDatabaseRoot {
+    /// `new InMemoryDatabaseRoot()`: without any databases.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The root that is used when the options don't have one.
+    pub(crate) fn shared() -> Self {
+        static SHARED: LazyLock<InMemoryDatabaseRoot> = LazyLock::new(InMemoryDatabaseRoot::new);
+        SHARED.clone()
+    }
+
+    pub(crate) fn store(&self, name: String) -> Arc<Mutex<Store>> {
+        self.stores.lock().entry(name).or_default().clone()
+    }
+}
+
+impl fmt::Debug for InMemoryDatabaseRoot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.stores.lock().keys()).finish()
+    }
+}
+
+/// `InMemoryStore`: a database.
+#[derive(Default)]
+pub(crate) struct Store {
+    /// By the full name of the entity type.
+    tables: HashMap<String, Table>,
+    is_created: bool,
+    /// The last row version, for the whole database like in SQL Server.
+    row_version: u64,
+}
+
+#[derive(Default)]
+struct Table {
+    /// By insertion number, so that rows are read in the order they were
+    /// added.
+    rows: BTreeMap<u64, Row>,
+    by_key: HashMap<Key, u64>,
+    next_row: u64,
+    /// The largest integer handed out or stored, by property.
+    last_integers: HashMap<usize, i128>,
+}
+
+/// How to take back a change.
+enum Undo {
+    Insert(u64),
+    Restore(u64, Row),
+}
+
+/// What [`Store::save`] needs to know about the options.
+#[derive(Clone, Copy)]
+pub(crate) struct SaveOptions {
+    pub(crate) null_checks: bool,
+    pub(crate) sensitive: bool,
+}
+
+impl Store {
+    pub(crate) fn ensure_created(&mut self) -> bool {
+        !std::mem::replace(&mut self.is_created, true)
+    }
+
+    /// `Clear()`
+    pub(crate) fn clear(&mut self) -> bool {
+        let existed = self.is_created || !self.tables.is_empty();
+        *self = Self::default();
+        existed
+    }
+
+    pub(crate) fn query(&self, query: &Query) -> Vec<Row> {
+        let Some(table) = self.tables.get(query.entity_type.full_name()) else { return Vec::new() };
+        match &query.key {
+            Some(key) => table.by_key.get(key).map(|id| table.rows[id].clone()).into_iter().collect(),
+            None => table.rows.values().cloned().collect(),
+        }
+    }
+
+    /// `InMemoryIntegerValueGenerator.Next`
+    pub(crate) fn next_integer(&mut self, entity_type: &EntityType, property: &Property) -> Result<DbValue> {
+        let table = self.table(entity_type);
+        let next = table.last_integer(property.index()) + 1;
+        let value = DbValue::from_integer(next, property.db_type()).ok_or_else(|| {
+            Exception::overflow_with_message(format!(
+                "There are no values of type '{}' left for the property '{}.{}'.",
+                property.db_type().type_name(),
+                entity_type.name(),
+                property.name()
+            ))
+        })?;
+        table.last_integers.insert(property.index(), next);
+        Ok(value)
+    }
+
+    fn table(&mut self, entity_type: &EntityType) -> &mut Table {
+        if !self.tables.contains_key(entity_type.full_name()) {
+            self.tables.insert(entity_type.full_name().to_owned(), Table::default());
+        }
+        self.tables.get_mut(entity_type.full_name()).expect("inserted above")
+    }
+
+    /// `ExecuteTransaction`: applies all entries, or none.
+    pub(crate) fn save(&mut self, entries: &[UpdateEntry], options: SaveOptions) -> Result<SaveResult> {
+        self.is_created = true;
+        let mut undo = Vec::new();
+        let mut generated_values = Vec::new();
+        // Deletions first: an added entity can take over a unique key.
+        for deletions in [true, false] {
+            for (position, entry) in entries.iter().enumerate() {
+                if (entry.entity_state() == EntityState::Deleted) != deletions {
+                    continue;
+                }
+                let result = self.generate_values(entry).and_then(|values| {
+                    self.table(entry.entity_type())
+                        .apply(entry, &values, options, |change| undo.push((entry, change)))
+                        .map(|()| values)
+                });
+                match result {
+                    Ok(values) if values.is_empty() => {}
+                    Ok(values) => generated_values.push(GeneratedValues { entry: position, values }),
+                    Err(error) => {
+                        for (entry, change) in undo.into_iter().rev() {
+                            self.table(entry.entity_type()).undo(entry.entity_type(), change);
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(SaveResult { rows_affected: entries.len(), generated_values })
+    }
+
+    /// The values that a database would generate for an entry: numbers and
+    /// `Guid`s for identity columns, and new versions for concurrency tokens.
+    /// There are no expressions to compute other values, so the entity's stay.
+    fn generate_values(&mut self, entry: &UpdateEntry) -> Result<Vec<(usize, DbValue)>> {
+        let mut values = Vec::new();
+        for property in entry.entity_type().properties().iter().filter(|p| entry.is_store_generated(p)) {
+            let is_version = property.value_generated().for_update();
+            if is_version && !property.is_concurrency_token() {
+                continue;
+            }
+            let value = match property.db_type() {
+                DbType::Binary if is_version => {
+                    self.row_version += 1;
+                    DbValue::Binary(self.row_version.to_be_bytes().to_vec())
+                }
+                DbType::Guid => DbValue::Guid(Guid::create_version7()),
+                db_type if db_type.is_integer() => self.next_integer(entry.entity_type(), property)?,
+                _ => continue,
+            };
+            values.push((property.index(), value));
+        }
+        Ok(values)
+    }
+}
+
+impl Table {
+    /// Starts at the largest stored value, for tables whose rows were added
+    /// with explicit keys.
+    fn last_integer(&mut self, property: usize) -> i128 {
+        *self.last_integers.entry(property).or_insert_with(|| {
+            self.rows.values().filter_map(|row| row[property].as_integer()).max().unwrap_or(0).max(0)
+        })
+    }
+
+    fn apply(
+        &mut self,
+        entry: &UpdateEntry,
+        generated: &[(usize, DbValue)],
+        options: SaveOptions,
+        mut undo: impl FnMut(Undo),
+    ) -> Result<()> {
+        match entry.entity_state() {
+            EntityState::Added => {
+                if let Some(replaced) = entry.replaced_values() {
+                    let (id, row) = self.delete(entry, replaced, options)?;
+                    undo(Undo::Restore(id, row));
+                }
+                undo(Undo::Insert(self.insert(entry, generated, options)?));
+            }
+            EntityState::Modified => {
+                let (id, row) = self.update(entry, generated, options)?;
+                undo(Undo::Restore(id, row));
+            }
+            EntityState::Deleted => {
+                let (id, row) = self.delete(entry, entry.original_values(), options)?;
+                undo(Undo::Restore(id, row));
+            }
+            // The context doesn't pass other entries.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, entity_type: &EntityType, change: Undo) {
+        match change {
+            Undo::Insert(id) => {
+                if let Some(row) = self.rows.remove(&id) {
+                    self.by_key.remove(&entity_type.key_values(&row));
+                }
+            }
+            Undo::Restore(id, row) => {
+                self.by_key.insert(entity_type.key_values(&row), id);
+                self.rows.insert(id, row);
+            }
+        }
+    }
+
+    fn insert(&mut self, entry: &UpdateEntry, generated: &[(usize, DbValue)], options: SaveOptions) -> Result<u64> {
+        let mut row = entry.current_values().to_vec();
+        set_values(&mut row, generated);
+        check_nulls(entry, &row, options)?;
+        let key = entry.entity_type().key_values(&row);
+        if self.by_key.contains_key(&key) {
+            return Err(db_update_exception(
+                "An error occurred while saving the entity changes. See the inner exception for details.",
+                &[entry],
+            )
+            // Dictionary.Add's message.
+            .with_inner(Exception::argument(
+                "key",
+                if options.sensitive {
+                    let key = format_values(entry.entity_type().key_properties().zip(&key));
+                    format!("An item with the same key has already been added. Key: {key}")
+                } else {
+                    "An item with the same key has already been added.".to_owned()
+                },
+            )));
+        }
+        let id = self.next_row;
+        self.next_row += 1;
+        // `Bump`: generated keys continue after explicit ones.
+        for (property, last) in &mut self.last_integers {
+            if let Some(value) = row[*property].as_integer() {
+                *last = (*last).max(value);
+            }
+        }
+        self.by_key.insert(key, id);
+        self.rows.insert(id, row);
+        Ok(id)
+    }
+
+    fn update(
+        &mut self,
+        entry: &UpdateEntry,
+        generated: &[(usize, DbValue)],
+        options: SaveOptions,
+    ) -> Result<(u64, Row)> {
+        let id = self.find(entry, entry.original_values(), options)?;
+        let stored = self.rows.get_mut(&id).expect("by_key refers to rows");
+        let mut row = stored.clone();
+        for property in entry.entity_type().properties().iter().filter(|p| entry.is_modified(p)) {
+            row[property.index()].clone_from(&entry.current_values()[property.index()]);
+        }
+        set_values(&mut row, generated);
+        check_nulls(entry, &row, options)?;
+        Ok((id, std::mem::replace(stored, row)))
+    }
+
+    fn delete(&mut self, entry: &UpdateEntry, original: &[DbValue], options: SaveOptions) -> Result<(u64, Row)> {
+        let id = self.find(entry, original, options)?;
+        let row = self.rows.remove(&id).expect("by_key refers to rows");
+        self.by_key.remove(&entry.entity_type().key_values(&row));
+        Ok((id, row))
+    }
+
+    /// The row an entry is about, if its concurrency tokens still have the
+    /// original values.
+    fn find(&self, entry: &UpdateEntry, original: &[DbValue], options: SaveOptions) -> Result<u64> {
+        let entity_type = entry.entity_type();
+        let key = entity_type.key_values(original);
+        let Some(&id) = self.by_key.get(&key) else {
+            return Err(db_update_concurrency_exception(
+                "Attempted to update or delete an entity that does not exist in the store.",
+                &[entry],
+            ));
+        };
+        let row = &self.rows[&id];
+        let conflicts: Vec<_> = entity_type
+            .properties()
+            .iter()
+            .filter(|p| p.is_concurrency_token() && row[p.index()] != original[p.index()])
+            .collect();
+        if conflicts.is_empty() {
+            return Ok(id);
+        }
+        let name = entity_type.name();
+        let message = if options.sensitive {
+            let values = |values: &[DbValue]| format_values(conflicts.iter().map(|p| (*p, &values[p.index()])));
+            format!(
+                "Conflicts were detected for instance of entity type '{name}' with the key value '{}' on the \
+                 concurrency token property values {}, with corresponding database values {}.",
+                format_values(entity_type.key_properties().zip(&key)),
+                values(original),
+                values(row)
+            )
+        } else {
+            format!(
+                "Conflicts were detected for instance of entity type '{name}' on the concurrency token properties {}. \
+                 Consider using 'DbContextOptionsBuilder.enable_sensitive_data_logging' to see the conflicting values.",
+                format_properties(conflicts.iter().copied())
+            )
+        };
+        Err(db_update_concurrency_exception(message, &[entry]))
+    }
+}
+
+fn set_values(row: &mut Row, values: &[(usize, DbValue)]) {
+    for (index, value) in values {
+        row[*index].clone_from(value);
+    }
+}
+
+fn check_nulls(entry: &UpdateEntry, row: &Row, options: SaveOptions) -> Result<()> {
+    if !options.null_checks {
+        return Ok(());
+    }
+    let entity_type = entry.entity_type();
+    let missing: Vec<_> =
+        entity_type.properties().iter().filter(|p| !p.is_nullable() && row[p.index()].is_null()).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let missing = format_properties(missing);
+    let name = entity_type.name();
+    let message = if options.sensitive {
+        let key = entry.key_values();
+        format!(
+            "Required properties '{missing}' are missing for the instance of entity type '{name}' with the key value \
+             '{}'.",
+            format_values(entity_type.key_properties().zip(&key))
+        )
+    } else {
+        format!(
+            "Required properties '{missing}' are missing for the instance of entity type '{name}'. Consider using \
+             'DbContextOptionsBuilder.enable_sensitive_data_logging' to see the entity key values."
+        )
+    };
+    Err(db_update_exception(message, &[entry]))
+}

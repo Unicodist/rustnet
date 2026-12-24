@@ -1331,6 +1331,8 @@ dependencies = [
  "rustnet-collections",
  "rustnet-collections-concurrent",
  "rustnet-collections-immutable",
+ "rustnet-entity-framework-core",
+ "rustnet-entity-framework-core-in-memory",
  "rustnet-extensions-configuration",
  "rustnet-extensions-configuration-binder",
  "rustnet-extensions-configuration-command-line",
@@ -1401,6 +1403,46 @@ version = "0.1.0"
 dependencies = [
  "imbl",
  "rustnet-system",
+]
+
+[[package]]
+name = "rustnet-entity-framework-core"
+version = "0.1.0"
+dependencies = [
+ "hashbrown 0.16.1",
+ "parking_lot",
+ "rustnet-collections",
+ "rustnet-entity-framework-core-macros",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-system",
+ "rustnet-threading",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-entity-framework-core-in-memory"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "parking_lot",
+ "rustnet-entity-framework-core",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-logging",
+ "rustnet-system",
+ "rustnet-threading",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-entity-framework-core-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

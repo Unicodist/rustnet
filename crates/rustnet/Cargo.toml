@@ -114,6 +114,12 @@ http-json = ["http", "dep:rustnet-net-http-json"]
 ## `Microsoft.Extensions.Http`: `IHttpClientFactory`, `services.add_http_client_named(...)`,
 ## typed clients, handler lifetimes and request logging; implies `http` and `logging`.
 http-client-factory = ["http", "logging", "dep:rustnet-extensions-http"]
+## `Microsoft.EntityFrameworkCore`: `DbContext`, `DbSet`, `#[derive(Entity)]`, change tracking
+## and `services.add_db_context::<T>(...)`; add a provider such as `efcore-in-memory`.
+## Implies `threading`, `collections` and `dependency-injection`
+efcore = ["threading", "collections", "dependency-injection", "dep:rustnet-entity-framework-core"]
+## `Microsoft.EntityFrameworkCore.InMemory`: `use_in_memory_database(name)`, for tests; implies `efcore`
+efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -148,6 +154,8 @@ rustnet-extensions-logging-log = { workspace = true, optional = true }
 rustnet-extensions-logging-configuration = { workspace = true, optional = true }
 rustnet-extensions-hosting = { workspace = true, optional = true }
 rustnet-extensions-hosting-abstractions = { workspace = true, optional = true }
+rustnet-entity-framework-core = { workspace = true, optional = true }
+rustnet-entity-framework-core-in-memory = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
@@ -285,3 +293,7 @@ required-features = ["hosting"]
 [[example]]
 name = "http_client_factory"
 required-features = ["http-client-factory", "logging-console"]
+
+[[example]]
+name = "entity_framework_core"
+required-features = ["efcore-in-memory", "logging-console"]

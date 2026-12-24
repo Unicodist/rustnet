@@ -1,0 +1,224 @@
+//! `#[derive(Entity)]`
+
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
+use syn::spanned::Spanned;
+use syn::{Attribute, DeriveInput, Field, Ident, LitInt, LitStr, Path, Token, Type, Visibility};
+
+use crate::{crate_path, named_fields};
+
+struct Property<'a> {
+    ident: &'a Ident,
+    vis: &'a Visibility,
+    ty: &'a Type,
+    name: String,
+    /// Calls on `PropertyDefinition`.
+    config: TokenStream,
+}
+
+const PROPERTY_ATTRIBUTES: [&str; 7] =
+    ["key", "column", "required", "max_length", "database_generated", "concurrency_check", "timestamp"];
+
+pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
+    let krate = crate_path(&input, "entity")?;
+    let fields = named_fields(&input, "Entity")?;
+    if let Some(param) = input.generics.params.iter().find(|p| matches!(p, syn::GenericParam::Lifetime(_))) {
+        return Err(syn::Error::new_spanned(param, "an entity owns its data, so it can't have lifetime parameters"));
+    }
+
+    let mut properties = Vec::new();
+    let mut not_mapped = Vec::new();
+    for field in &fields.named {
+        let ident = field.ident.as_ref().expect("fields are named");
+        if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("not_mapped")) {
+            attr.meta.require_path_only()?;
+            if let Some(other) =
+                field.attrs.iter().find(|a| PROPERTY_ATTRIBUTES.iter().any(|name| a.path().is_ident(name)))
+            {
+                return Err(syn::Error::new_spanned(other, "a `#[not_mapped]` field can't have a mapping"));
+            }
+            not_mapped.push(ident);
+        } else {
+            properties.push(property(field, ident, &krate)?);
+        }
+    }
+
+    let table = table(&input.attrs)?;
+    let name = &input.ident;
+    let name_text = name.unraw().to_string();
+    let members = format_ident!("{}Properties", name.unraw());
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let index: Vec<usize> = (0..properties.len()).collect();
+    let ident: Vec<_> = properties.iter().map(|p| p.ident).collect();
+    let vis: Vec<_> = properties.iter().map(|p| p.vis).collect();
+    let ty: Vec<_> = properties.iter().map(|p| p.ty).collect();
+    let property_name: Vec<_> = properties.iter().map(|p| &p.name).collect();
+    // Spanned to the type, so that a type that isn't a `PropertyValue` is
+    // reported at the field.
+    let definitions = properties.iter().map(|p| {
+        let Property { ty, name, config, .. } = p;
+        quote_spanned!(ty.span()=> #krate::metadata::PropertyDefinition::new::<#ty>(#name) #config)
+    });
+    let members_doc = format!("The properties of [`{name_text}`].");
+
+    Ok(quote! {
+        const _: () = {
+            #[doc = #members_doc]
+            #[allow(dead_code, missing_docs)]
+            pub struct #members #impl_generics #where_clause {
+                #(#vis #ident: #krate::MemberExpression<#name #ty_generics, #ty>,)*
+                __entity: ::core::marker::PhantomData<fn() -> #name #ty_generics>,
+            }
+
+            impl #impl_generics ::core::clone::Clone for #members #ty_generics #where_clause {
+                fn clone(&self) -> Self {
+                    *self
+                }
+            }
+
+            impl #impl_generics ::core::marker::Copy for #members #ty_generics #where_clause {}
+
+            impl #impl_generics #krate::Entity for #name #ty_generics #where_clause {
+                type Properties = #members #ty_generics;
+
+                fn properties() -> Self::Properties {
+                    #members {
+                        #(#ident: #krate::MemberExpression::new(#index, #property_name),)*
+                        __entity: ::core::marker::PhantomData,
+                    }
+                }
+
+                fn definition() -> #krate::metadata::EntityDefinition {
+                    #krate::metadata::EntityDefinition::new(#name_text, ::std::vec![#(#definitions),*]) #table
+                }
+
+                fn get_value(&self, index: usize) -> #krate::DbValue {
+                    match index {
+                        #(#index => <#ty as #krate::PropertyValue>::to_db_value(&self.#ident),)*
+                        _ => ::core::panic!("'{}' has no property with index {}", #name_text, index),
+                    }
+                }
+
+                #[allow(unused_variables)]
+                fn set_value(&mut self, index: usize, value: &#krate::DbValue) -> #krate::__private::Result<()> {
+                    match index {
+                        #(#index => {
+                            self.#ident = #krate::__private::convert_property(value, #name_text, #property_name)?;
+                        })*
+                        _ => ::core::panic!("'{}' has no property with index {}", #name_text, index),
+                    }
+                    #[allow(unreachable_code)]
+                    ::core::result::Result::Ok(())
+                }
+
+                #[allow(unused_variables)]
+                fn detect_changes(&self, original: &[#krate::DbValue], changed: &mut #krate::PropertySet) {
+                    #(
+                        if !<#ty as #krate::PropertyValue>::equals_db_value(&self.#ident, &original[#index]) {
+                            changed.insert(#index);
+                        }
+                    )*
+                }
+
+                #[allow(unused_variables)]
+                fn from_values(values: &[#krate::DbValue]) -> #krate::__private::Result<Self> {
+                    ::core::result::Result::Ok(Self {
+                        #(#ident: #krate::__private::read_property(values, #index, #name_text, #property_name)?,)*
+                        #(#not_mapped: ::core::default::Default::default(),)*
+                    })
+                }
+            }
+        };
+    })
+}
+
+/// `#[table("name", schema = "name")]` as calls on `EntityDefinition`.
+fn table(attrs: &[Attribute]) -> syn::Result<TokenStream> {
+    let mut calls = TokenStream::new();
+    for attr in attrs {
+        if attr.path().is_ident("table") {
+            attr.parse_args_with(|input: syn::parse::ParseStream| {
+                let name: LitStr = input.parse()?;
+                calls.extend(quote!(.table(#name)));
+                if input.is_empty() {
+                    return Ok(());
+                }
+                input.parse::<Token![,]>()?;
+                let key: Ident = input.parse()?;
+                if key != "schema" {
+                    return Err(syn::Error::new_spanned(key, "expected `schema = \"...\"`"));
+                }
+                input.parse::<Token![=]>()?;
+                let schema: LitStr = input.parse()?;
+                calls.extend(quote!(.schema(#schema)));
+                Ok(())
+            })?;
+        } else if let Some(name) = PROPERTY_ATTRIBUTES.iter().find(|name| attr.path().is_ident(name)) {
+            return Err(syn::Error::new_spanned(attr, format!("`#[{name}]` belongs on a field")));
+        }
+    }
+    Ok(calls)
+}
+
+/// `"name"`, `"name", type_name = "type"` or `type_name = "type"`.
+fn column(input: syn::parse::ParseStream) -> syn::Result<(Option<LitStr>, Option<LitStr>)> {
+    let name: Option<LitStr> = if input.peek(LitStr) { Some(input.parse()?) } else { None };
+    if name.is_some() {
+        if input.is_empty() {
+            return Ok((name, None));
+        }
+        input.parse::<Token![,]>()?;
+    }
+    let key: Ident = input.parse()?;
+    if key != "type_name" {
+        return Err(syn::Error::new_spanned(key, "expected `type_name = \"...\"`"));
+    }
+    input.parse::<Token![=]>()?;
+    let type_name = input.parse()?;
+    Ok((name, Some(type_name)))
+}
+
+fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result<Property<'a>> {
+    let mut config = TokenStream::new();
+    for attr in &field.attrs {
+        let path = attr.path();
+        if path.is_ident("key") {
+            attr.meta.require_path_only()?;
+            config.extend(quote!(.key()));
+        } else if path.is_ident("required") {
+            attr.meta.require_path_only()?;
+            config.extend(quote!(.required()));
+        } else if path.is_ident("concurrency_check") {
+            attr.meta.require_path_only()?;
+            config.extend(quote!(.concurrency_check()));
+        } else if path.is_ident("timestamp") {
+            attr.meta.require_path_only()?;
+            config.extend(quote!(.timestamp()));
+        } else if path.is_ident("max_length") {
+            let length: LitInt = attr.parse_args()?;
+            let length: usize = length.base10_parse()?;
+            config.extend(quote!(.max_length(#length)));
+        } else if path.is_ident("database_generated") {
+            let option: Ident = attr.parse_args_with(Ident::parse_any)?;
+            let value = match option.to_string().as_str() {
+                "none" => quote!(Never),
+                "identity" => quote!(OnAdd),
+                "computed" => quote!(OnAddOrUpdate),
+                _ => return Err(syn::Error::new_spanned(option, "expected `none`, `identity` or `computed`")),
+            };
+            config.extend(quote!(.value_generated(#krate::metadata::ValueGenerated::#value)));
+        } else if path.is_ident("column") {
+            let (name, type_name) = attr.parse_args_with(column)?;
+            if let Some(name) = name {
+                config.extend(quote!(.column(#name)));
+            }
+            if let Some(type_name) = type_name {
+                config.extend(quote!(.column_type(#type_name)));
+            }
+        } else if path.is_ident("table") {
+            return Err(syn::Error::new_spanned(attr, "`#[table]` belongs on the struct"));
+        }
+    }
+    Ok(Property { ident, vis: &field.vis, ty: &field.ty, name: ident.unraw().to_string(), config })
+}

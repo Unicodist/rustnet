@@ -92,6 +92,13 @@ pub enum ExceptionKind {
     /// match the type it is read into. Derives from `System.Exception`
     /// directly.
     JsonException,
+    /// `Microsoft.EntityFrameworkCore.DbUpdateException`: saving changes to a
+    /// database failed. Derives from `System.Exception` directly.
+    DbUpdateException,
+    /// `Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException`: a saved
+    /// row was changed or deleted by someone else since it was read. Derives
+    /// from `DbUpdateException`.
+    DbUpdateConcurrencyException,
     /// A user-defined exception type, identified by its full name
     /// (for example `"MyApp.OrderRejectedException"`).
     Custom(String),
@@ -137,6 +144,8 @@ impl ExceptionKind {
             Self::HttpIOException => "System.Net.Http.HttpIOException",
             Self::CookieException => "System.Net.CookieException",
             Self::JsonException => "System.Text.Json.JsonException",
+            Self::DbUpdateException => "Microsoft.EntityFrameworkCore.DbUpdateException",
+            Self::DbUpdateConcurrencyException => "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException",
             Self::UnauthorizedAccessException => "System.UnauthorizedAccessException",
             Self::Custom(name) => name,
         }
@@ -190,6 +199,12 @@ impl ExceptionKind {
             Self::HttpIOException => "An error occurred while reading or writing the message body.",
             Self::CookieException => "One of the identified items was in an invalid format.",
             Self::JsonException => "Exception of type 'System.Text.Json.JsonException' was thrown.",
+            Self::DbUpdateException => {
+                "Exception of type 'Microsoft.EntityFrameworkCore.DbUpdateException' was thrown."
+            }
+            Self::DbUpdateConcurrencyException => {
+                "Exception of type 'Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException' was thrown."
+            }
             Self::SystemException => "System error.",
             Self::Exception | Self::Custom(_) => "Exception of type 'System.Exception' was thrown.",
         }
@@ -218,6 +233,7 @@ impl ExceptionKind {
             (Self::TaskCanceledException, Self::OperationCanceledException) => true,
             (Self::ChannelClosedException, Self::InvalidOperationException) => true,
             (Self::UriFormatException | Self::CookieException, Self::FormatException) => true,
+            (Self::DbUpdateConcurrencyException, Self::DbUpdateException) => true,
             (Self::Custom(_), _) | (_, Self::Custom(_)) => false,
             (Self::Exception, _) => false,
             // These derive from System.Exception directly.
@@ -225,7 +241,9 @@ impl ExceptionKind {
                 Self::TimeZoneNotFoundException
                 | Self::InvalidTimeZoneException
                 | Self::HttpRequestException
-                | Self::JsonException,
+                | Self::JsonException
+                | Self::DbUpdateException
+                | Self::DbUpdateConcurrencyException,
                 _,
             ) => false,
             (_, Self::SystemException) => true,
@@ -686,6 +704,9 @@ mod tests {
         assert!(!Exception::operation_canceled().is(&ExceptionKind::TaskCanceledException));
         assert!(Exception::channel_closed().is(&ExceptionKind::InvalidOperationException));
         assert!(Exception::uri_format("bad").is(&ExceptionKind::FormatException));
+        let conflict = Exception::with_default_message(ExceptionKind::DbUpdateConcurrencyException);
+        assert!(conflict.is(&ExceptionKind::DbUpdateException));
+        assert!(!conflict.is(&ExceptionKind::SystemException));
         assert_eq!(t.to_string(), "System.Threading.Tasks.TaskCanceledException: A task was canceled.");
     }
 
