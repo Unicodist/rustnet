@@ -57,11 +57,18 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.EntityFrameworkCore.Sqlite.Core", "efcore-sqlite"),
     ("Microsoft.Extensions.Hosting", "hosting"),
     ("Microsoft.Extensions.Hosting.Abstractions", "hosting"),
+    ("Microsoft.Extensions.FileProviders.Abstractions", "file-providers"),
+    ("Microsoft.Extensions.FileProviders.Physical", "file-providers"),
+    ("Microsoft.Extensions.FileProviders.Composite", "file-providers"),
+    ("Microsoft.Extensions.Diagnostics.HealthChecks", "health-checks"),
+    ("Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions", "health-checks"),
     ("Microsoft.AspNetCore.App", "aspnetcore"),
     ("Microsoft.AspNetCore", "aspnetcore"),
     ("Microsoft.AspNetCore.Http", "aspnetcore"),
     ("Microsoft.AspNetCore.Routing", "aspnetcore"),
     ("Microsoft.AspNetCore.Server.Kestrel", "aspnetcore"),
+    ("Microsoft.AspNetCore.StaticFiles", "aspnetcore"),
+    ("Microsoft.AspNetCore.Diagnostics.HealthChecks", "aspnetcore"),
 ];
 
 /// The `rustnet` crate's default features (kept in sync with
@@ -120,7 +127,8 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
             "logging-debug",
         ],
     ),
-    ("aspnetcore", &["hosting"]),
+    ("health-checks", &["threading", "logging"]),
+    ("aspnetcore", &["hosting", "file-providers", "health-checks"]),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).

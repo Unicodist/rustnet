@@ -1,5 +1,5 @@
 //! A minimal web API: `cargo run --example web_api --features aspnetcore`,
-//! then `curl http://localhost:5000/todos`.
+//! then `curl http://localhost:5000/todos` and `curl http://localhost:5000/healthz`.
 
 use rustnet::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,7 @@ impl ITodoStore for TodoStore {
 fn main() -> Result<()> {
     let mut builder = WebApplication::create_builder_with_args(std::env::args().skip(1));
     builder.services.add_singleton::<dyn ITodoStore, TodoStore>();
+    builder.services.add_health_checks();
     let app = builder.build()?;
 
     // Middleware: every response says how long it took.
@@ -79,6 +80,7 @@ fn main() -> Result<()> {
     });
 
     app.map_get("/", || "Try /todos");
+    app.map_health_checks("/healthz");
 
     let todos = app.map_group("/todos");
     todos.map_get("/", |FromQuery(query): FromQuery<TodoFilter>, store: Arc<dyn ITodoStore>| {

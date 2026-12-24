@@ -108,14 +108,18 @@ container.
 | [`rustnet-net-http`](crates/net-http) | `System.Net.Http` | `HttpClient`, `SocketsHttpHandler`, `DelegatingHandler`, `HttpContent` types, typed headers, `CookieContainer` (feature `http`) |
 | [`rustnet-net-http-json`](crates/net-http-json) | `System.Net.Http.Json` | `get_from_json_async`, `post_as_json_async`, `read_from_json_async`, `JsonContent` over serde types (feature `http-json`) |
 | [`rustnet-extensions-http`](crates/extensions/http) | `Microsoft.Extensions.Http` | `IHttpClientFactory`, `add_http_client_named`, typed clients, handler lifetimes, request logging (feature `http-client-factory`) |
+| [`rustnet-extensions-file-providers`](crates/extensions/file-providers) | `Microsoft.Extensions.FileProviders.*` | `IFileProvider`, `PhysicalFileProvider`, `CompositeFileProvider` (feature `file-providers`) |
+| [`rustnet-extensions-diagnostics-health-checks`](crates/extensions/diagnostics-health-checks) | `Microsoft.Extensions.Diagnostics.HealthChecks` | `add_health_checks`, `IHealthCheck`, `IHealthCheckPublisher` (feature `health-checks`) |
 | [`rustnet-entity-framework-core`](crates/entity-framework-core/core) | `Microsoft.EntityFrameworkCore` | `DbContext`, `DbSet`, `#[derive(Entity)]`, `ModelBuilder`, change tracking, `save_changes_async`, `add_db_context`, `IDbContextFactory` (feature `efcore`) |
 | [`rustnet-entity-framework-core-in-memory`](crates/entity-framework-core/in-memory) | `Microsoft.EntityFrameworkCore.InMemory` | `use_in_memory_database(name)`, for tests (feature `efcore-in-memory`) |
 | [`rustnet-entity-framework-core-relational`](crates/entity-framework-core/relational) | `Microsoft.EntityFrameworkCore.Relational` | What SQL providers share: table creation, batched updates, transactions, SQL logging, `RelationalDatabaseFacadeExtensions` (comes with a SQL provider) |
 | [`rustnet-entity-framework-core-sqlite`](crates/entity-framework-core/sqlite) | `Microsoft.EntityFrameworkCore.Sqlite` | `use_sqlite("Data Source=app.db")`, `add_sqlite`, `SqliteConnection` with pooling, `SqliteConnectionStringBuilder` (feature `efcore-sqlite`) |
-| [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next three) |
+| [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next five) |
 | [`rustnet-aspnetcore-http`](crates/aspnetcore/http) | `Microsoft.AspNetCore.Http` | `HttpContext`, middleware, `Results` |
 | [`rustnet-aspnetcore-routing`](crates/aspnetcore/routing) | `Microsoft.AspNetCore.Routing` | Route templates and constraints, `map_get` and friends, `map_group`, parameter binding |
 | [`rustnet-aspnetcore-server-kestrel`](crates/aspnetcore/kestrel) | `Microsoft.AspNetCore.Server.Kestrel` | `KestrelServer` (HTTP/1.1), limits, graceful shutdown |
+| [`rustnet-aspnetcore-static-files`](crates/aspnetcore/static-files) | `Microsoft.AspNetCore.StaticFiles` | `use_static_files`, `use_default_files`, `map_fallback_to_file`, `IWebHostEnvironment`; ETags, conditional requests, ranges |
+| [`rustnet-aspnetcore-health-checks`](crates/aspnetcore/health-checks) | `Microsoft.AspNetCore.Diagnostics.HealthChecks` | `map_health_checks`, `HealthCheckOptions` |
 
 ## Coming from C#
 

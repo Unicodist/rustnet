@@ -123,9 +123,15 @@ efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
 ## `Microsoft.EntityFrameworkCore.Sqlite`: `use_sqlite("Data Source=app.db")`; implies `efcore`.
 ## Compiles SQLite, which needs a C compiler
 efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-entity-framework-core-sqlite/bundled"]
-## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing and minimal APIs
-## (`app.map_get(...)`) on the Kestrel server; implies `hosting`
-aspnetcore = ["hosting", "dep:rustnet-aspnetcore"]
+## `Microsoft.Extensions.FileProviders`: `IFileProvider`, `PhysicalFileProvider`, `CompositeFileProvider`
+file-providers = ["dep:rustnet-extensions-file-providers"]
+## `Microsoft.Extensions.Diagnostics.HealthChecks`: `services.add_health_checks()`, `IHealthCheck`,
+## publishers; implies `threading` and `logging`
+health-checks = ["threading", "logging", "dep:rustnet-extensions-diagnostics-health-checks"]
+## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing, minimal APIs
+## (`app.map_get(...)`), static files and health check endpoints on the Kestrel server;
+## implies `hosting`, `file-providers` and `health-checks`
+aspnetcore = ["hosting", "file-providers", "health-checks", "dep:rustnet-aspnetcore"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -163,6 +169,8 @@ rustnet-extensions-hosting-abstractions = { workspace = true, optional = true }
 rustnet-entity-framework-core = { workspace = true, optional = true }
 rustnet-entity-framework-core-in-memory = { workspace = true, optional = true }
 rustnet-entity-framework-core-sqlite = { workspace = true, optional = true }
+rustnet-extensions-file-providers = { workspace = true, optional = true }
+rustnet-extensions-diagnostics-health-checks = { workspace = true, optional = true }
 rustnet-aspnetcore = { workspace = true, optional = true }
 
 [dev-dependencies]

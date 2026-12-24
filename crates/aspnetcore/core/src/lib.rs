@@ -35,6 +35,8 @@
 //! | `app.Urls` | [`WebApplication::urls`] |
 //! | `app.Use`, `app.Map(path, branch)`, `app.Run(handler)` | [`IApplicationBuilder`] (`run_terminal` is the last one) |
 //! | `app.MapGet`, `app.MapGroup`, ... | [`IEndpointRouteBuilder`] |
+//! | `app.UseStaticFiles()`, `app.MapFallbackToFile(...)` | [`StaticFilesApplicationBuilderExtensions`], [`StaticFilesEndpointRouteBuilderExtensions`] |
+//! | `services.AddHealthChecks()`, `app.MapHealthChecks(...)` | [`HealthCheckServiceCollectionExtensions`], [`HealthCheckEndpointRouteBuilderExtensions`] |
 //!
 //! ## Addresses
 //!
@@ -44,23 +46,34 @@
 //! `ASPNETCORE_URLS`, `use_urls`), then `http_ports` (`ASPNETCORE_HTTP_PORTS`).
 //! Several URLs are separated by semicolons.
 //!
+//! ## Static files
+//!
+//! [`use_static_files`](StaticFilesApplicationBuilderExtensions::use_static_files)
+//! serves the web root: `wwwroot` in the content root (the current
+//! directory by default), or the `webroot` setting (`--webroot`,
+//! `ASPNETCORE_WEBROOT`). A directory named by the setting is created if it
+//! doesn't exist.
+//!
 //! ## Differences from .NET
 //!
 //! - Middleware and endpoints are checked when the application starts, so a
 //!   malformed route template fails `run_async`, not `map_get`.
 //! - Not available yet: HTTPS and HTTP/2, the developer exception page, host
-//!   filtering (`AllowedHosts`), forwarded headers and static files.
+//!   filtering (`AllowedHosts`) and forwarded headers.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod application;
 mod builder;
+mod environment;
 mod web_host_service;
 
 pub use application::{ServerAddresses, WebApplication};
 pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplicationOptions};
+pub use rustnet_aspnetcore_health_checks::*;
 pub use rustnet_aspnetcore_http::*;
 pub use rustnet_aspnetcore_routing::*;
 pub use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
+pub use rustnet_aspnetcore_static_files::*;
 pub use rustnet_extensions_hosting::*;

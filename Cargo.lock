@@ -1519,6 +1519,8 @@ dependencies = [
  "rustnet-extensions-configuration-file-extensions",
  "rustnet-extensions-configuration-json",
  "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-diagnostics-health-checks",
+ "rustnet-extensions-file-providers",
  "rustnet-extensions-hosting",
  "rustnet-extensions-hosting-abstractions",
  "rustnet-extensions-http",
@@ -1552,9 +1554,11 @@ name = "rustnet-aspnetcore"
 version = "0.1.0"
 dependencies = [
  "parking_lot",
+ "rustnet-aspnetcore-health-checks",
  "rustnet-aspnetcore-http",
  "rustnet-aspnetcore-routing",
  "rustnet-aspnetcore-server-kestrel",
+ "rustnet-aspnetcore-static-files",
  "rustnet-extensions-dependency-injection",
  "rustnet-extensions-hosting",
  "rustnet-extensions-hosting-abstractions",
@@ -1563,6 +1567,24 @@ dependencies = [
  "rustnet-system",
  "rustnet-threading",
  "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-health-checks"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "http-body-util",
+ "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-routing",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-diagnostics-health-checks",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-system",
  "serde_json",
  "tokio",
 ]
@@ -1629,6 +1651,29 @@ dependencies = [
  "socket2",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-static-files"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "httpdate",
+ "rustix",
+ "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-routing",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-file-providers",
+ "rustnet-extensions-hosting-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-io",
+ "rustnet-system",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1831,6 +1876,32 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "rustnet-extensions-diagnostics-health-checks"
+version = "0.1.0"
+dependencies = [
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-hosting",
+ "rustnet-extensions-hosting-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-system",
+ "rustnet-threading",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-extensions-file-providers"
+version = "0.1.0"
+dependencies = [
+ "rustnet-io",
+ "rustnet-system",
+ "tempfile",
 ]
 
 [[package]]
