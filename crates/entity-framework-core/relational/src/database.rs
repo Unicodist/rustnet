@@ -176,7 +176,7 @@ impl RelationalDatabase {
                 (current.id(), SaveScope::Savepoint(SavepointScope::create(connection, current.id(), token).await?))
             }
             None => {
-                self.provider().initialize(&*connection.db, token).await?;
+                self.provider().initialize(&*connection.db, connection.command_timeout, token).await?;
                 let scope = TransactionScope::begin(connection.clone(), token).await?;
                 if self.has_tables(Some(scope.id), token).await? {
                     return Ok(false);
@@ -211,7 +211,11 @@ impl RelationalDatabase {
         if !self.exists(token).await? {
             return Ok(false);
         }
-        self.provider().delete(&*self.connection.db, token).await?;
+        // It would end with the database.
+        if let Some(transaction) = self.connection.current_transaction() {
+            transaction.rollback(token).await?;
+        }
+        self.provider().delete(&*self.connection.db, self.connection.command_timeout, token).await?;
         Ok(true)
     }
 }

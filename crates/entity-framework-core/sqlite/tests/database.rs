@@ -517,6 +517,7 @@ async fn a_context_does_not_write_in_the_transaction_of_another() -> Result<()> 
     let (a, b) = (Db::new(options.clone())?, Db::new(options)?);
     a.database().ensure_created_async().await?;
     let transaction = a.database().begin_transaction_async().await?;
+    assert_eq!(b.blogs.to_list_async().await?.len(), 0);
     b.blogs.add(Blog::default())?;
     let error = b.save_changes_async().await.unwrap_err();
     let message = "Execute requires the command to have a transaction object";
@@ -651,5 +652,64 @@ async fn a_new_database_gets_write_ahead_logging_also_if_it_is_open() -> Result<
     assert!(db.database().ensure_created_async().await?);
     let mode: String = database.raw().query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
     assert_eq!(mode, "wal");
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_a_database_rolls_its_transaction_back() -> Result<()> {
+    let database = TempDatabase::new();
+    let db = Db::new(database.options())?;
+    db.database().ensure_created_async().await?;
+    let transaction = db.database().begin_transaction_async().await?;
+    assert!(db.database().ensure_deleted_async().await?);
+    assert!(!database.path().exists());
+    assert!(db.database().ensure_created_async().await?);
+    assert!(transaction.commit_async().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn tables_that_refer_to_each_other_are_dropped_together() -> Result<()> {
+    let name = Guid::new_guid();
+    let raw = rusqlite::Connection::open(format!("file:{name}?mode=memory&cache=shared")).unwrap();
+    raw.execute_batch(
+        "PRAGMA foreign_keys = 1;
+         CREATE TABLE a (id INTEGER PRIMARY KEY, b REFERENCES b (id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TABLE b (id INTEGER PRIMARY KEY, a REFERENCES a (id));
+         CREATE VIEW v AS SELECT * FROM a;
+         BEGIN; INSERT INTO a VALUES (1, 1); INSERT INTO b VALUES (1, 1); COMMIT;
+         CREATE TABLE \"q\"\"\" (x);",
+    )
+    .unwrap();
+    let text = format!("Data Source={name};Mode=Memory;Cache=Shared");
+    let options = |timeout: u32| {
+        DbContextOptionsBuilder::new().use_sqlite_with(text.as_str(), |o| o.command_timeout(timeout)).options::<Db>()
+    };
+    let count = || raw.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).unwrap();
+
+    // While another connection writes, none can be dropped.
+    raw.execute_batch("BEGIN; INSERT INTO b VALUES (2, 1);").unwrap();
+    let db = Db::new(options(1))?;
+    assert!(db.database().ensure_deleted_async().await.is_err());
+    assert_eq!(count(), 4);
+    raw.execute_batch("COMMIT").unwrap();
+
+    assert!(db.database().ensure_deleted_async().await?);
+    assert_eq!(count(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn creating_tables_waits_as_long_as_the_context_wants() -> Result<()> {
+    let database = TempDatabase::new();
+    let raw = database.raw();
+    raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let options = DbContextOptionsBuilder::new()
+        .use_sqlite_with(database.connection_string(), |o| o.command_timeout(1))
+        .options();
+    let start = std::time::Instant::now();
+    let error = Db::new(options)?.database().ensure_created_async().await.unwrap_err();
+    assert_eq!(error.sqlite_error_code(), Some(5));
+    assert!(start.elapsed().as_secs() < 20, "the default is 30 seconds");
     Ok(())
 }

@@ -44,9 +44,10 @@ impl SqliteExceptionExtensions for Exception {
 /// The extended code of an error of SQLite itself.
 pub(crate) fn extended_code(error: &rusqlite::Error) -> Option<i32> {
     match error {
-        rusqlite::Error::SqliteFailure(error, _) | rusqlite::Error::SqlInputError { error, .. } => {
-            Some(error.extended_code)
-        }
+        rusqlite::Error::SqliteFailure(error, _) => Some(error.extended_code),
+        // Without `bundled`, it is a `SqliteFailure`.
+        #[cfg(feature = "bundled")]
+        rusqlite::Error::SqlInputError { error, .. } => Some(error.extended_code),
         _ => None,
     }
 }
@@ -57,6 +58,7 @@ pub(crate) fn sqlite_exception(error: rusqlite::Error) -> Exception {
     };
     let message = match error {
         rusqlite::Error::SqliteFailure(_, Some(message)) => message,
+        #[cfg(feature = "bundled")]
         rusqlite::Error::SqlInputError { msg, .. } => msg,
         _ => ffi::code_to_str(extended).to_owned(),
     };

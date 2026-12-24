@@ -44,7 +44,9 @@ use crate::worker::{Cancellation, Worker};
 ///
 /// Clones refer to the same connection. It is closed when the last one is
 /// dropped. A connection has one transaction at a time, so contexts that
-/// share it must not save at the same time.
+/// share it must not save at the same time: the second one gets an error. A
+/// query sees what the other context has saved in a transaction that is still
+/// open.
 #[derive(Clone)]
 pub struct SqliteConnection {
     inner: Arc<Inner>,

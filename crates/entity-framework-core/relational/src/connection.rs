@@ -21,7 +21,7 @@ use crate::storage::{BatchKind, DbBatch, DbBatchResult, DbCommand, DbConnection,
 pub(crate) struct RelationalConnection {
     pub(crate) provider: Arc<dyn IRelationalProvider>,
     pub(crate) db: Arc<dyn DbConnection>,
-    command_timeout: Duration,
+    pub(crate) command_timeout: Duration,
     sensitive: bool,
     connection_logger: Arc<dyn ILogger>,
     command_logger: Arc<dyn ILogger>,

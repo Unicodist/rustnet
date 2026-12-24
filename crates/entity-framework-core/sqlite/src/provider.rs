@@ -3,6 +3,7 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rusqlite::ffi::SQLITE_CANTOPEN;
 use rustnet_entity_framework_core::metadata::Property;
@@ -10,7 +11,7 @@ use rustnet_entity_framework_core::storage::DatabaseFuture;
 use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
 use rustnet_entity_framework_core_relational::metadata::{RelationalModel, Table};
 use rustnet_entity_framework_core_relational::storage::{
-    BatchKind, DbBatch, DbCommand, DbConnection, IRelationalProvider, ISqlGenerationHelper,
+    BatchKind, DbBatch, DbCommand, DbConnection, IRelationalProvider, ISqlGenerationHelper, TransactionId,
 };
 use rustnet_extensions_logging_abstractions::log_warning;
 use rustnet_system::{Exception, ExceptionKind, Result};
@@ -193,6 +194,7 @@ impl IRelationalProvider for SqliteProvider {
     fn initialize<'a>(
         &'a self,
         connection: &'a dyn DbConnection,
+        timeout: Duration,
         token: &'a CancellationToken,
     ) -> DatabaseFuture<'a, ()> {
         Box::pin(async move {
@@ -201,23 +203,28 @@ impl IRelationalProvider for SqliteProvider {
             }
             // Readers and a writer don't wait for each other then.
             let command = DbCommand::new("PRAGMA journal_mode = 'wal';");
-            run(connection, command, BatchKind::Update, token).await.map(drop)
+            run(connection, command, BatchKind::Update, timeout, token).await.map(drop)
         })
     }
 
-    fn delete<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
+    fn delete<'a>(
+        &'a self,
+        connection: &'a dyn DbConnection,
+        timeout: Duration,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, ()> {
         Box::pin(async move {
-            connection.open(token).await?;
             // Not a query of `pragma_database_list`, which would read the
             // schema and fail for a damaged file. The first row is `main`.
             let command = DbCommand {
                 columns: Arc::new([DbType::Int64, DbType::String, DbType::String]),
                 ..DbCommand::new("PRAGMA database_list;")
             };
-            let rows = run(connection, command, BatchKind::Query, token).await;
-            connection.close();
-            let path = rows?.into_iter().next().and_then(|row| row.into_iter().nth(2));
-            let path = match path {
+            let rows = {
+                let _opened = Opened::open(connection, token).await?;
+                run(connection, command, BatchKind::Query, timeout, token).await?
+            };
+            let path = match rows.into_iter().next().and_then(|row| row.into_iter().nth(2)) {
                 Some(DbValue::String(path)) => path,
                 _ => String::new(),
             };
@@ -229,17 +236,44 @@ impl IRelationalProvider for SqliteProvider {
             }
             // A database in memory is gone now, unless another connection
             // shares it. Those who keep this one open get a new one.
-            connection.open(token).await?;
-            let foreign_keys = self.settings()?.foreign_keys.unwrap_or(true);
-            let result = drop_everything(connection, foreign_keys, token).await;
-            connection.close();
-            result
+            let _opened = Opened::open(connection, token).await?;
+            drop_everything(connection, timeout, token).await
         })
     }
 }
 
+/// Takes back one `open` when it is dropped.
+struct Opened<'a>(&'a dyn DbConnection);
+
+impl<'a> Opened<'a> {
+    async fn open(connection: &'a dyn DbConnection, token: &CancellationToken) -> Result<Self> {
+        connection.open(token).await?;
+        Ok(Self(connection))
+    }
+}
+
+impl Drop for Opened<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// Rolls a transaction back when it is dropped, if it hasn't ended.
+struct RollbackOnDrop<'a>(&'a dyn DbConnection, TransactionId);
+
+impl Drop for RollbackOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.post(DbBatch {
+            commands: vec![DbCommand::new("ROLLBACK;")],
+            kind: BatchKind::Rollback,
+            transaction: Some(self.1),
+            timeout: Duration::ZERO,
+        });
+    }
+}
+
 /// Empties a database in memory.
-async fn drop_everything(connection: &dyn DbConnection, foreign_keys: bool, token: &CancellationToken) -> Result<()> {
+async fn drop_everything(connection: &dyn DbConnection, timeout: Duration, token: &CancellationToken) -> Result<()> {
     // Virtual tables first, because they drop the tables they consist of.
     let command = DbCommand {
         columns: Arc::new([DbType::String, DbType::String]),
@@ -248,28 +282,23 @@ async fn drop_everything(connection: &dyn DbConnection, foreign_keys: bool, toke
              AND \"name\" NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY \"rootpage\" <> 0;",
         )
     };
-    let rows = run(connection, command, BatchKind::Query, token).await?;
+    let rows = run(connection, command, BatchKind::Query, timeout, token).await?;
     if rows.is_empty() {
         return Ok(());
     }
-    let mut commands = vec![DbCommand::new("PRAGMA foreign_keys = 0;")];
+    // Foreign keys are checked at the end, when no table is left.
+    let mut commands = vec![DbCommand::new("BEGIN IMMEDIATE;"), DbCommand::new("PRAGMA defer_foreign_keys = 1;")];
     for row in rows {
         if let [DbValue::String(kind), DbValue::String(name)] = &row[..] {
             let name = SqliteSqlGenerationHelper.delimit_identifier(name);
             commands.push(DbCommand::new(format!("DROP {kind} IF EXISTS {name};")));
         }
     }
-    if foreign_keys {
-        commands.push(DbCommand::new("PRAGMA foreign_keys = 1;"));
-    }
-    let timeout = connection.default_timeout();
-    let batch = DbBatch { commands, kind: BatchKind::Update, transaction: None, timeout };
-    let error = connection.execute(Arc::new(batch), token).await.error;
-    error.map_or(Ok(()), |error| {
-        // The next operation opens it with foreign keys as they should be.
-        connection.force_close();
-        Err(error)
-    })
+    commands.push(DbCommand::new("COMMIT;"));
+    let id = TransactionId::next();
+    let _rollback = RollbackOnDrop(connection, id);
+    let batch = DbBatch { commands, kind: BatchKind::BeginTransaction, transaction: Some(id), timeout };
+    connection.execute(Arc::new(batch), token).await.error.map_or(Ok(()), Err)
 }
 
 /// A `file:` URI without the parameters that the flags for opening replace.
@@ -297,9 +326,9 @@ async fn run(
     connection: &dyn DbConnection,
     command: DbCommand,
     kind: BatchKind,
+    timeout: Duration,
     token: &CancellationToken,
 ) -> Result<Vec<Vec<DbValue>>> {
-    let timeout = connection.default_timeout();
     let batch = Arc::new(DbBatch { commands: vec![command], kind, transaction: None, timeout });
     let mut result = connection.execute(batch, token).await;
     match result.error {

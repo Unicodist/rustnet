@@ -54,7 +54,9 @@ impl fmt::Debug for DbCommand {
 pub struct TransactionId(u64);
 
 impl TransactionId {
-    pub(crate) fn next() -> Self {
+    /// For a new transaction.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
@@ -67,7 +69,8 @@ pub enum BatchKind {
     Query,
     /// They change something.
     Update,
-    /// The one statement starts the [transaction](DbBatch::transaction).
+    /// The first statement starts the [transaction](DbBatch::transaction).
+    /// The others change something in it, and can end it.
     BeginTransaction,
     /// The one statement rolls the [transaction](DbBatch::transaction) back.
     /// If it is no longer active, there is nothing to do: that is no error,
@@ -85,9 +88,9 @@ pub struct DbBatch {
     pub kind: BatchKind,
     /// The transaction they are part of. When it is no longer active, for
     /// example because the database rolled it back after an error, the driver
-    /// must fail instead of running them. Without one, it must fail if a
-    /// transaction is active: another context, which shares the connection,
-    /// could roll them back.
+    /// must fail instead of running them. Without one, an update must fail if
+    /// a transaction is active: another context, which shares the connection,
+    /// could roll it back.
     pub transaction: Option<TransactionId>,
     /// `CommandTimeout` of each statement. Zero means no limit.
     pub timeout: Duration,
@@ -272,17 +275,25 @@ pub trait IRelationalProvider: Send + Sync {
     fn create<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
 
     /// Prepares a database that has no tables yet, before the first are
-    /// created. Not called in a transaction of the application.
+    /// created. Not called in a transaction of the application. `timeout` is
+    /// the one for statements.
     fn initialize<'a>(
         &'a self,
         connection: &'a dyn DbConnection,
+        timeout: Duration,
         token: &'a CancellationToken,
     ) -> DatabaseFuture<'a, ()> {
-        let _ = (connection, token);
+        let _ = (connection, timeout, token);
         Box::pin(async { Ok(()) })
     }
 
     /// `RelationalDatabaseCreator.Delete()`: deletes the database. The
     /// connection may be closed afterwards; the next operation opens it.
-    fn delete<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
+    /// `timeout` is the one for statements.
+    fn delete<'a>(
+        &'a self,
+        connection: &'a dyn DbConnection,
+        timeout: Duration,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, ()>;
 }

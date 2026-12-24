@@ -167,7 +167,8 @@ fn wait_for_lock(attempt: i32) -> bool {
         delay = delay.min(left);
     }
     thread::sleep(delay);
-    true
+    // Again, so that a save that was dropped meanwhile isn't written.
+    !is_canceled()
 }
 
 fn open(settings: &SqliteConnectionStringBuilder) -> Result<Connection> {
@@ -277,7 +278,7 @@ fn run_batch(
             BatchKind::Rollback => DbBatchResult::default(),
             _ => DbBatchResult::failed(transaction_completed()),
         };
-    } else if batch.transaction.is_none() && is_in_transaction {
+    } else if batch.transaction.is_none() && is_in_transaction && batch.kind != BatchKind::Query {
         // Of another context, which can roll it back.
         return DbBatchResult::failed(Exception::invalid_operation(
             "Execute requires the command to have a transaction object when the connection assigned to the command is \
