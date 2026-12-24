@@ -3,18 +3,19 @@
 use crate::error::{Code, Error, Result};
 use crate::number::{Float, append_float};
 use crate::{
-    JavaScriptEncoder, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling, JsonSerializerOptions, NUMBER,
-    SERDE_JSON_NUMBER, SERDE_JSON_RAW_VALUE,
+    DEFAULT_VALUE, ENUM, JavaScriptEncoder, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling,
+    JsonSerializerOptions, NUMBER, SERDE_JSON_NUMBER, SERDE_JSON_RAW_VALUE, VALUE,
 };
 use rustnet_system::Convert;
 use serde::ser::{self, Impossible, Serialize};
 use std::any::type_name;
+use std::ops::Range;
 
 /// What was written last, for `default_ignore_condition`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Last {
     Null,
-    /// Zero or `false`.
+    /// Zero, `false` or the default of another value type.
     Default,
     Other,
 }
@@ -27,6 +28,8 @@ enum Text {
     Number,
     /// It is JSON.
     Raw,
+    /// It is a number that is never put in quotes.
+    Enum,
 }
 
 pub(crate) struct Serializer<'o> {
@@ -37,39 +40,92 @@ pub(crate) struct Serializer<'o> {
     last: Last,
     text: Text,
     names: NameCache,
+    /// Names are written as serde has them, because reading can only find
+    /// those.
+    keeps_names: bool,
 }
 
 /// Property names after the naming policy, quoted and escaped. Conversion
 /// takes much longer than writing the name, and lists repeat it.
 struct NameCache {
     text: String,
-    /// The name of a field and where it is in `text`, by its address.
-    slots: Vec<(&'static str, usize, usize)>,
+    /// Where each converted name is in `text`.
+    names: Vec<Range<usize>>,
+    /// The fields seen so far and the index of their name.
+    fields: Vec<(&'static str, usize)>,
+    /// Where to look for a field first: one more than its index, by address.
+    slots: [u16; 64],
 }
 
 impl NameCache {
-    const SLOTS: usize = 64;
-    /// Names that share a slot replace each other, and `text` grows.
-    const MAX_TEXT: usize = 16 * 1024;
+    fn new() -> Self {
+        Self { text: String::new(), names: Vec::new(), fields: Vec::new(), slots: [0; 64] }
+    }
 
-    fn get(&mut self, name: &'static str, policy: &JsonNamingPolicy, encoder: JavaScriptEncoder) -> &str {
-        if self.slots.is_empty() || self.text.len() > Self::MAX_TEXT {
-            self.text.clear();
-            self.slots.clear();
-            self.slots.resize(Self::SLOTS, ("", 0, 0));
-        }
+    /// The index of the converted name of a field.
+    #[inline]
+    fn find(&mut self, field: &'static str, policy: &JsonNamingPolicy, encoder: JavaScriptEncoder) -> usize {
         // Names are often next to each other in memory.
-        let slot = &mut self.slots[(name.as_ptr() as usize ^ name.len() << 3) % Self::SLOTS];
-        if !std::ptr::eq(slot.0, name) || name.is_empty() {
+        let slot = (field.as_ptr() as usize ^ (field.len() << 3)) % self.slots.len();
+        match self.fields.get(usize::from(self.slots[slot]).wrapping_sub(1)) {
+            Some(&(known, name)) if std::ptr::eq(known, field) => name,
+            _ => self.find_or_add(field, slot, policy, encoder),
+        }
+    }
+
+    fn find_or_add(
+        &mut self,
+        field: &'static str,
+        slot: usize,
+        policy: &JsonNamingPolicy,
+        encoder: JavaScriptEncoder,
+    ) -> usize {
+        let index = self.fields.iter().position(|(known, _)| std::ptr::eq(*known, field)).unwrap_or_else(|| {
             let mut converted = String::new();
-            policy.append_member_name(name, &mut converted);
+            policy.append_member_name(field, &mut converted);
             let start = self.text.len();
             self.text.push('"');
             encoder.append(&converted, &mut self.text);
             self.text.push('"');
-            *slot = (name, start, self.text.len());
+            let (known, new) = self.text.split_at(start);
+            let name = self.names.iter().position(|range| known[range.clone()] == *new);
+            if name.is_some() {
+                self.text.truncate(start);
+            } else {
+                self.names.push(start..self.text.len());
+            }
+            self.fields.push((field, name.unwrap_or(self.names.len() - 1)));
+            self.fields.len() - 1
+        });
+        self.slots[slot] = u16::try_from(index + 1).unwrap_or(0);
+        self.fields[index].1
+    }
+
+    fn text(&self, name: usize) -> &str {
+        &self.text[self.names[name].clone()]
+    }
+}
+
+/// The names of the properties an object has so far, by their index.
+#[derive(Default)]
+struct UsedNames {
+    first: u128,
+    others: Vec<usize>,
+}
+
+impl UsedNames {
+    /// `false` if the name has been used.
+    #[inline]
+    fn insert(&mut self, name: usize) -> bool {
+        if name < 128 {
+            let bit = 1 << name;
+            let is_new = self.first & bit == 0;
+            self.first |= bit;
+            return is_new;
         }
-        &self.text[slot.1..slot.2]
+        let is_new = !self.others.contains(&name);
+        self.others.push(name);
+        is_new
     }
 }
 
@@ -82,7 +138,8 @@ impl<'o> Serializer<'o> {
             max_depth: options.effective_max_depth(),
             last: Last::Other,
             text: Text::String,
-            names: NameCache { text: String::new(), slots: Vec::new() },
+            names: NameCache::new(),
+            keeps_names: false,
         }
     }
 
@@ -109,7 +166,8 @@ impl<'o> Serializer<'o> {
     /// Writes a number with `write`.
     #[inline]
     fn number(&mut self, is_zero: bool, write: impl FnOnce(&mut String)) {
-        let quoted = self.options.number_handling.intersects(JsonNumberHandling::WRITE_AS_STRING);
+        let quoted =
+            self.options.number_handling.intersects(JsonNumberHandling::WRITE_AS_STRING) && self.text != Text::Enum;
         if quoted {
             self.out.push('"');
         }
@@ -176,15 +234,6 @@ impl<'o> Serializer<'o> {
         self.out.push_str(if self.options.write_indented { ": " } else { ":" });
     }
 
-    /// The name of a struct field.
-    #[inline]
-    fn member_name(&mut self, name: &'static str) {
-        match &self.options.property_naming_policy {
-            Some(policy) => self.out.push_str(self.names.get(name, policy, self.options.encoder)),
-            None => self.string(name),
-        }
-    }
-
     /// `{"Variant":`
     fn begin_variant(&mut self, variant: &str) -> Result<()> {
         self.begin('{')?;
@@ -196,21 +245,17 @@ impl<'o> Serializer<'o> {
 
     fn compound(&mut self, bracket: char, is_variant: bool) -> Result<Compound<'_, 'o>> {
         self.begin(bracket)?;
-        Ok(Compound { serializer: self, is_first: true, is_variant, is_raw: false })
+        let kept_names = self.keeps_names;
+        Ok(Compound {
+            serializer: self,
+            is_first: true,
+            is_variant,
+            is_raw: false,
+            is_flattened: false,
+            kept_names,
+            used_names: UsedNames::default(),
+        })
     }
-}
-
-/// The text of the default of a value type of `rustnet-system`, which serde
-/// only shows as a string. The tests would notice if a name changed.
-fn default_text(type_name: &str) -> Option<&'static str> {
-    Some(match type_name.strip_prefix("rustnet_system::")?.rsplit("::").next()? {
-        "Guid" => "\"00000000-0000-0000-0000-000000000000\"",
-        "DateTime" => "\"0001-01-01T00:00:00\"",
-        "DateTimeOffset" => "\"0001-01-01T00:00:00\\u002B00:00\"",
-        "DateOnly" => "\"0001-01-01\"",
-        "TimeOnly" | "TimeSpan" => "\"00:00:00\"",
-        _ => return None,
-    })
 }
 
 macro_rules! integers {
@@ -273,7 +318,7 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
     #[inline]
     fn serialize_str(self, value: &str) -> Result<()> {
         match self.text {
-            Text::String => {
+            Text::String | Text::Enum => {
                 self.string(value);
                 self.last = Last::Other;
             }
@@ -323,13 +368,19 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(self, name: &'static str, value: &T) -> Result<()> {
-        if name != NUMBER {
-            return value.serialize(self);
-        }
-        self.text = Text::Number;
-        let result = value.serialize(&mut *self);
+        self.text = match name {
+            NUMBER => Text::Number,
+            ENUM => Text::Enum,
+            DEFAULT_VALUE => {
+                value.serialize(&mut *self)?;
+                self.last = Last::Default;
+                return Ok(());
+            }
+            _ => return value.serialize(self),
+        };
+        value.serialize(&mut *self)?;
         self.text = Text::String;
-        result
+        Ok(())
     }
 
     fn serialize_newtype_variant<T: Serialize + ?Sized>(
@@ -368,14 +419,30 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
         self.compound('[', true)
     }
 
-    fn serialize_map(self, _: Option<usize>) -> Result<Compound<'a, 'o>> {
-        self.compound('{', false)
+    /// serde writes a struct with a `#[serde(flatten)]` field as a map. It is
+    /// the only kind of map that doesn't say how long it is.
+    fn serialize_map(self, len: Option<usize>) -> Result<Compound<'a, 'o>> {
+        let mut map = self.compound('{', false)?;
+        if len.is_none() {
+            map.is_flattened = true;
+            map.serializer.keeps_names = true;
+        }
+        Ok(map)
     }
 
     fn serialize_struct(self, name: &'static str, _: usize) -> Result<Compound<'a, 'o>> {
         if name == SERDE_JSON_RAW_VALUE || name == SERDE_JSON_NUMBER {
             self.text = if name == SERDE_JSON_NUMBER { Text::Number } else { Text::Raw };
-            return Ok(Compound { serializer: self, is_first: true, is_variant: false, is_raw: true });
+            let kept_names = self.keeps_names;
+            return Ok(Compound {
+                serializer: self,
+                is_first: true,
+                is_variant: false,
+                is_raw: true,
+                is_flattened: false,
+                kept_names,
+                used_names: UsedNames::default(),
+            });
         }
         self.compound('{', false)
     }
@@ -400,6 +467,11 @@ pub(crate) struct Compound<'a, 'o> {
     is_variant: bool,
     /// It is a struct that `serde_json` wraps around JSON text.
     is_raw: bool,
+    /// It is a struct with a `#[serde(flatten)]` field.
+    is_flattened: bool,
+    /// `keeps_names` outside of it.
+    kept_names: bool,
+    used_names: UsedNames,
 }
 
 impl Compound<'_, '_> {
@@ -408,39 +480,68 @@ impl Compound<'_, '_> {
         value.serialize(&mut *self.serializer)
     }
 
-    fn property<T: Serialize + ?Sized>(&mut self, name: &'static str, value: &T) -> Result<()> {
-        if self.is_raw {
-            return value.serialize(&mut *self.serializer);
-        }
-        let serializer = &mut *self.serializer;
-        let options = serializer.options;
-        let (start, was_first) = (serializer.out.len(), self.is_first);
-        serializer.separate(&mut self.is_first);
-        serializer.member_name(name);
-        serializer.colon();
-        let value_start = serializer.out.len();
-        value.serialize(&mut *serializer)?;
+    /// Writes a property, unless `default_ignore_condition` leaves it out.
+    #[inline]
+    fn property<T: Serialize + ?Sized>(
+        &mut self,
+        write_name: impl FnOnce(&mut Self) -> Result<()>,
+        value: &T,
+    ) -> Result<()> {
+        let (start, was_first) = (self.serializer.out.len(), self.is_first);
+        self.serializer.separate(&mut self.is_first);
+        write_name(self)?;
+        self.serializer.colon();
+        value.serialize(&mut *self.serializer)?;
         // Only the value itself knows if it is null, so it is taken back.
-        let is_ignored = match options.default_ignore_condition {
+        let is_ignored = match self.serializer.options.default_ignore_condition {
             JsonIgnoreCondition::Never => false,
-            JsonIgnoreCondition::WhenWritingNull => serializer.last == Last::Null,
-            JsonIgnoreCondition::WhenWritingDefault => {
-                serializer.last != Last::Other
-                    || default_text(type_name::<T>()).is_some_and(|text| {
-                        // An encoder may leave the plus sign as it is.
-                        let written = &serializer.out[value_start..];
-                        written == text || written.replace('+', "\\u002B") == text
-                    })
-            }
+            JsonIgnoreCondition::WhenWritingNull => self.serializer.last == Last::Null,
+            JsonIgnoreCondition::WhenWritingDefault => self.serializer.last != Last::Other,
         };
         if is_ignored {
-            serializer.out.truncate(start);
+            self.serializer.out.truncate(start);
             self.is_first = was_first;
         }
         Ok(())
     }
 
+    #[inline]
+    fn field<T: Serialize + ?Sized>(&mut self, name: &'static str, value: &T) -> Result<()> {
+        if self.is_raw {
+            return value.serialize(&mut *self.serializer);
+        }
+        if self.is_first && is_tag::<T>() {
+            self.serializer.keeps_names = true;
+        }
+        self.property(|this| this.field_name(name), value)
+    }
+
+    #[inline]
+    fn field_name(&mut self, name: &'static str) -> Result<()> {
+        let serializer = &mut *self.serializer;
+        let options = serializer.options;
+        match &options.property_naming_policy {
+            Some(policy) if !serializer.keeps_names => {
+                let index = serializer.names.find(name, policy, options.encoder);
+                if !self.used_names.insert(index) {
+                    return Err(Error::new(Code::NameCollision(name)));
+                }
+                serializer.out.push_str(serializer.names.text(index));
+            }
+            _ => serializer.string(name),
+        }
+        Ok(())
+    }
+
+    fn key<K: Serialize + ?Sized>(&mut self, key: &K) -> Result<()> {
+        // As in .NET, the policy isn't for dictionaries with extension data.
+        let is_dictionary = !self.is_flattened && type_name::<K>() != "str";
+        let policy = self.serializer.options.dictionary_key_policy.as_ref().filter(|_| is_dictionary);
+        key.serialize(KeySerializer { serializer: self.serializer, policy })
+    }
+
     fn finish(self, bracket: char) -> Result<()> {
+        self.serializer.keeps_names = self.kept_names;
         if self.is_raw {
             self.serializer.text = Text::String;
             return Ok(());
@@ -451,6 +552,15 @@ impl Compound<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// Whether a value of type `T` is the name of the variant that serde adds to
+/// the content of an enum with `#[serde(tag = "...")]`, as the first field.
+/// Derived code never has a bare `str` as the value of a field. serde reads such an enum, and all that is in it,
+/// from a copy in memory, where only its own names are known.
+fn is_tag<T: ?Sized>() -> bool {
+    let name = type_name::<T>();
+    name == "str" || name.ends_with("::AdjacentlyTaggedEnumVariant")
 }
 
 macro_rules! arrays {
@@ -486,7 +596,7 @@ macro_rules! structs {
 
             #[inline]
             fn serialize_field<T: Serialize + ?Sized>(&mut self, name: &'static str, value: &T) -> Result<()> {
-                self.property(name, value)
+                self.field(name, value)
             }
 
             fn end(self) -> Result<()> {
@@ -504,12 +614,21 @@ impl ser::SerializeMap for Compound<'_, '_> {
 
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<()> {
         self.serializer.separate(&mut self.is_first);
-        // Dates and other value types write strings, but .NET applies the
-        // policy only to real ones.
-        let is_value_type = type_name::<T>().trim_start_matches('&').starts_with("rustnet_system::");
-        key.serialize(KeySerializer { serializer: self.serializer, is_value_type })?;
+        self.key(key)?;
         self.serializer.colon();
         Ok(())
+    }
+
+    /// The names of the fields of flattened structs, and the tag that serde
+    /// adds to a dictionary in an enum, are `str`s. The keys of dictionaries
+    /// aren't.
+    fn serialize_entry<K: Serialize + ?Sized, V: Serialize + ?Sized>(&mut self, key: &K, value: &V) -> Result<()> {
+        if type_name::<K>() == "str" {
+            self.serializer.keeps_names = true;
+            return self.property(|this| this.key(key), value);
+        }
+        self.serialize_key(key)?;
+        self.serialize_value(value)
     }
 
     #[inline]
@@ -527,7 +646,7 @@ impl ser::SerializeMap for Compound<'_, '_> {
 /// that they are one.
 struct KeySerializer<'a, 'o> {
     serializer: &'a mut Serializer<'o>,
-    is_value_type: bool,
+    policy: Option<&'o JsonNamingPolicy>,
 }
 
 impl KeySerializer<'_, '_> {
@@ -537,8 +656,7 @@ impl KeySerializer<'_, '_> {
     }
 
     fn with_policy(self, key: &str) -> Result<()> {
-        let policy = self.serializer.options.dictionary_key_policy.as_ref().filter(|_| !self.is_value_type);
-        match policy {
+        match self.policy {
             Some(policy) => self.plain(&policy.convert_name(key)),
             None => self.plain(key),
         }
@@ -635,8 +753,10 @@ impl ser::Serializer for KeySerializer<'_, '_> {
         self.with_policy(variant)
     }
 
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _: &'static str, value: &T) -> Result<()> {
-        value.serialize(self)
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, name: &'static str, value: &T) -> Result<()> {
+        // The text of a date or a Guid is not a name.
+        let policy = self.policy.filter(|_| ![VALUE, DEFAULT_VALUE, NUMBER].contains(&name));
+        value.serialize(KeySerializer { policy, ..self })
     }
 
     fn serialize_newtype_variant<T: Serialize + ?Sized>(

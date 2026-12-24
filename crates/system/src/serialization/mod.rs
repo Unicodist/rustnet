@@ -43,6 +43,23 @@ fn is_text_json<E>() -> bool {
     type_name::<E>() == "rustnet_text_json::error::Error"
 }
 
+/// The newtype structs in which value types hand their text to
+/// `JsonSerializer`, which has to tell them from other strings. The names
+/// have to be the same as in `rustnet-text-json`.
+const VALUE: &str = "$rustnet::json::Value";
+/// The same for the default of the type: all zero.
+const DEFAULT_VALUE: &str = "$rustnet::json::DefaultValue";
+/// The number of an enum.
+const ENUM: &str = "$rustnet::json::Enum";
+
+/// Writes the text of a value type.
+pub fn serialize_value<S: Serializer>(text: &str, is_default: bool, serializer: S) -> Result<S::Ok, S::Error> {
+    if !is_text_json::<S::Error>() {
+        return serializer.serialize_str(text);
+    }
+    serializer.serialize_newtype_struct(if is_default { DEFAULT_VALUE } else { VALUE }, text)
+}
+
 /// Whether `S` writes the keys of a JSON object, which have to be strings:
 /// it has no way to write a struct.
 #[inline]
@@ -72,6 +89,9 @@ trait JsonString: Sized {
     const NAME: &'static str;
 
     fn write(&self) -> Text;
+
+    /// Whether this is the type's `default` in .NET.
+    fn is_default(&self) -> bool;
 
     /// Reads what .NET's `JsonConverter` for the type reads.
     fn read_json(s: &str) -> Option<Self>;
@@ -115,7 +135,7 @@ macro_rules! json_strings {
         impl Serialize for $t {
             #[inline]
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(self.write().as_str())
+                serialize_value(self.write().as_str(), self.is_default(), serializer)
             }
         }
 
@@ -150,6 +170,10 @@ impl JsonString for DateTime {
         iso::write_date_time(*self)
     }
 
+    fn is_default(&self) -> bool {
+        self.ticks() == 0
+    }
+
     fn read_json(s: &str) -> Option<Self> {
         iso::read_date_time(s)
     }
@@ -176,6 +200,10 @@ impl JsonString for DateTimeOffset {
         iso::write_date_time_offset(*self)
     }
 
+    fn is_default(&self) -> bool {
+        self.utc_ticks() == 0
+    }
+
     fn read_json(s: &str) -> Option<Self> {
         iso::read_date_time_offset(s)
     }
@@ -198,6 +226,10 @@ impl JsonString for DateOnly {
 
     fn write(&self) -> Text {
         iso::write_date_only(*self)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::MIN_VALUE
     }
 
     fn read_json(s: &str) -> Option<Self> {
@@ -236,6 +268,10 @@ impl JsonString for TimeOnly {
         text::write_time_span(self.to_time_span())
     }
 
+    fn is_default(&self) -> bool {
+        *self == Self::MIN_VALUE
+    }
+
     fn read_json(s: &str) -> Option<Self> {
         // No sign and no days.
         let separator = s.bytes().find(|b| !b.is_ascii_digit());
@@ -257,6 +293,10 @@ impl JsonString for TimeSpan {
         text::write_time_span(*self)
     }
 
+    fn is_default(&self) -> bool {
+        *self == Self::ZERO
+    }
+
     fn read_json(s: &str) -> Option<Self> {
         read_constant_time_span(s)
     }
@@ -273,6 +313,10 @@ impl JsonString for Guid {
         let mut text = Text::new();
         text.push_str(&self.hyphenated());
         text
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::EMPTY
     }
 
     fn read_json(s: &str) -> Option<Self> {
@@ -297,6 +341,10 @@ impl JsonString for Version {
             }
         }
         text
+    }
+
+    fn is_default(&self) -> bool {
+        false
     }
 
     fn read_json(s: &str) -> Option<Self> {

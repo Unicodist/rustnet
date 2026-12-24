@@ -50,12 +50,21 @@
 //! the policy changes it too, unlike a `[JsonPropertyName]`. When reading,
 //! a field is also found by its serde name.
 //!
-//! serde treats a struct with a `#[serde(flatten)]` field as a map, and
-//! reads the variants of internally tagged (`#[serde(tag = "...")]`) and
-//! untagged enums from a copy in memory. Neither the policy nor
-//! [`property_name_case_insensitive`](JsonSerializerOptions::property_name_case_insensitive)
-//! reaches those names when reading. Give such types their JSON names with
-//! `#[serde(rename_all = "camelCase")]` (`rename_all_fields` on an enum).
+//! ### Tagged enums and flattened structs
+//!
+//! serde reads some types from a copy in memory or as a map, where the
+//! options have no effect on names: enums with `#[serde(tag = "...")]`,
+//! with or without `content`, and structs with a `#[serde(flatten)]` field.
+//! They and all structs inside of them are therefore written with the names
+//! serde has too, whatever the naming policy, and their names are read in
+//! the exact case. Give them their JSON names with
+//! `#[serde(rename_all = "camelCase")]` (`rename_all_fields` on an enum), and
+//! use `#[serde(deny_unknown_fields)]` in place of
+//! [`JsonUnmappedMemberHandling::Disallow`].
+//!
+//! The same goes for reading `#[serde(untagged)]` enums, but they can't be
+//! told from structs when writing and do get the names of the policy. With
+//! `rename_all_fields` both sides agree.
 //!
 //! ## Differences from .NET
 //!
@@ -98,6 +107,11 @@ pub use serializer::JsonSerializer;
 /// The name under which `rustnet-system` hands over a `Decimal`: a newtype
 /// struct around the text of a JSON number. Has to be the same as there.
 const NUMBER: &str = "$rustnet::json::Number";
+/// The same for the text of a value type such as `Guid`, for the text of its
+/// default, and for the number of an enum.
+const VALUE: &str = "$rustnet::json::Value";
+const DEFAULT_VALUE: &str = "$rustnet::json::DefaultValue";
+const ENUM: &str = "$rustnet::json::Enum";
 /// The names `serde_json` uses for a `RawValue` and, with its
 /// `arbitrary_precision` feature, a `Number`.
 const SERDE_JSON_RAW_VALUE: &str = "$serde_json::private::RawValue";

@@ -1792,6 +1792,9 @@ name = "rustnet-extensions-configuration-binder"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "rustnet-collections",
+ "rustnet-collections-concurrent",
+ "rustnet-collections-immutable",
  "rustnet-extensions-configuration",
  "rustnet-extensions-configuration-abstractions",
  "rustnet-system",
@@ -2147,6 +2150,7 @@ dependencies = [
  "itoa",
  "rustnet-collections",
  "rustnet-system",
+ "rustnet-uri",
  "serde",
  "serde_bytes",
  "serde_json",

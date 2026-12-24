@@ -57,7 +57,9 @@ pub enum JsonCommentHandling {
 
 /// `JsonIgnoreCondition`: which properties are left out when writing.
 ///
-/// Entries of dictionaries and elements of lists are always written.
+/// Entries of dictionaries and elements of lists are always written. (serde
+/// writes a struct with a `#[serde(flatten)]` field as a map with `str` keys,
+/// so an entry with a key of exactly that type counts as a property.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum JsonIgnoreCondition {
     /// `Never`: every property is written.
@@ -80,7 +82,9 @@ pub enum JsonUnmappedMemberHandling {
     /// `#[serde(deny_unknown_fields)]`.
     #[default]
     Skip,
-    /// `Disallow`: it is an error.
+    /// `Disallow`: it is an error. Has no effect on
+    /// [tagged enums and flattened structs](crate#tagged-enums-and-flattened-structs):
+    /// use `#[serde(deny_unknown_fields)]` there.
     Disallow,
 }
 
@@ -182,7 +186,8 @@ impl JsonSerializerOptions {
     }
 
     /// `JsonSerializerOptions.Strict`: properties the type doesn't have and
-    /// duplicate ones are errors.
+    /// duplicate ones are errors, with the exceptions of
+    /// [`JsonUnmappedMemberHandling::Disallow`].
     pub fn strict() -> Self {
         Self {
             unmapped_member_handling: JsonUnmappedMemberHandling::Disallow,

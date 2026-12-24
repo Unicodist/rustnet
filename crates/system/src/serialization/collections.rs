@@ -2,6 +2,7 @@
 //! `FromIterator`. For writing, serde's `collect_seq` and `collect_map` do.
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::ser::{Serialize, Serializer};
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -92,6 +93,20 @@ impl<'de, K: Deserialize<'de>, V: Deserialize<'de>, C: FromIterator<(K, V)>> Vis
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<C, A::Error> {
         collect(access.size_hint(), || access.next_entry())
     }
+}
+
+/// Writes a stack from the top down in JSON, as .NET does, although it can't
+/// be read back that way. Other formats get the order that reading expects:
+/// the configuration binder, for one, writes and reads the options it binds.
+pub fn serialize_stack<'a, T: Serialize + 'a, S: Serializer>(
+    top_down: impl Iterator<Item = &'a T>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if super::is_json::<S::Error>() {
+        return serializer.collect_seq(top_down);
+    }
+    let items: Vec<&T> = top_down.collect();
+    serializer.collect_seq(items.into_iter().rev())
 }
 
 /// Implements `Serialize` for collections whose references are iterators, and

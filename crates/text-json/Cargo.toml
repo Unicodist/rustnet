@@ -16,6 +16,7 @@ zmij = "1"
 
 [dev-dependencies]
 rustnet-collections = { workspace = true, features = ["serde"] }
+rustnet-uri = { workspace = true, features = ["serde"] }
 # raw_value: serde_json's own types work in rustnet's serializer too.
 serde_json = { version = "1", features = ["raw_value"] }
 serde_bytes = "0.11"

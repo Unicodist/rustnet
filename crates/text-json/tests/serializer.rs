@@ -1,14 +1,16 @@
 //! `JsonSerializer` with structs, enums and options. The expected JSON is
 //! what .NET 10 writes for the same types.
 
-use rustnet_collections::{Dictionary, List, SortedDictionary};
+use rustnet_collections::{Dictionary, List, SortedDictionary, Stack};
 use rustnet_system::{
-    DateOnly, DateTime, DateTimeOffset, DayOfWeek, Decimal, ExceptionKind, Guid, TimeOnly, TimeSpan, Version, decimal,
+    DateOnly, DateTime, DateTimeKind, DateTimeOffset, DayOfWeek, Decimal, ExceptionKind, Guid, TimeOnly, TimeSpan,
+    Version, decimal,
 };
 use rustnet_text_json::{
-    JavaScriptEncoder, JsonExceptionExt, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling, JsonSerializer,
-    JsonSerializerOptions, JsonUnmappedMemberHandling,
+    JavaScriptEncoder, JsonCommentHandling, JsonExceptionExt, JsonIgnoreCondition, JsonNamingPolicy,
+    JsonNumberHandling, JsonSerializer, JsonSerializerOptions, JsonUnmappedMemberHandling,
 };
+use rustnet_uri::Uri;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -585,4 +587,199 @@ fn agrees_with_serde_json() {
         }
     }
     assert!(valid > 1000, "{valid}");
+}
+
+/// serde reads tagged enums and flattened structs from a copy in memory, where
+/// only its own names are known. So those are written too.
+#[test]
+fn tagged_and_flattened_types_can_be_read_back() {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Inner {
+        first_name: String,
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "the_kind")]
+    enum Internal {
+        Dog { bark_volume: i32, owners: Vec<Inner> },
+        Cat(Inner),
+        Other(BTreeMap<String, String>),
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "the_kind", content = "the_content")]
+    enum Adjacent {
+        Dog { bark_volume: i32 },
+        Cat(Inner),
+        Unit,
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Paging {
+        page_size: i32,
+        next_page: Option<i32>,
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Flat {
+        #[serde(flatten)]
+        paging: Paging,
+        last_item: Inner,
+        #[serde(flatten)]
+        rest: BTreeMap<String, Inner>,
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct All {
+        all_internal: Vec<Internal>,
+        all_adjacent: Vec<Adjacent>,
+        all_flat: Flat,
+        after_them: Inner,
+    }
+    let inner = || Inner { first_name: "Ada".into() };
+    let all = All {
+        all_internal: vec![
+            Internal::Dog { bark_volume: 3, owners: vec![inner()] },
+            Internal::Cat(inner()),
+            Internal::Other([("some_key".to_owned(), "a".to_owned())].into()),
+        ],
+        all_adjacent: vec![Adjacent::Dog { bark_volume: 3 }, Adjacent::Cat(inner()), Adjacent::Unit],
+        all_flat: Flat {
+            paging: Paging { page_size: 10, next_page: None },
+            last_item: inner(),
+            rest: [("OneMore".to_owned(), inner())].into(),
+        },
+        after_them: inner(),
+    };
+    let mut options = JsonSerializerOptions::web();
+    options.default_ignore_condition = JsonIgnoreCondition::WhenWritingNull;
+    let json = write(&all, &options);
+    assert_eq!(
+        json,
+        concat!(
+            r#"{"allInternal":[{"the_kind":"Dog","bark_volume":3,"owners":[{"first_name":"Ada"}]},"#,
+            r#"{"the_kind":"Cat","first_name":"Ada"},{"the_kind":"Other","some_key":"a"}],"#,
+            r#""allAdjacent":[{"the_kind":"Dog","the_content":{"bark_volume":3}},"#,
+            r#"{"the_kind":"Cat","the_content":{"first_name":"Ada"}},{"the_kind":"Unit"}],"#,
+            r#""allFlat":{"page_size":10,"last_item":{"first_name":"Ada"},"OneMore":{"first_name":"Ada"}},"#,
+            r#""afterThem":{"firstName":"Ada"}}"#
+        )
+    );
+    assert_eq!(read::<All>(&json, &options), all);
+
+    // Fields are not keys of a dictionary, and neither is extension data.
+    options.dictionary_key_policy = Some(JsonNamingPolicy::KebabCaseUpper);
+    let json = write(&all.all_flat, &options);
+    assert_eq!(json, r#"{"page_size":10,"last_item":{"first_name":"Ada"},"OneMore":{"first_name":"Ada"}}"#);
+}
+
+#[test]
+fn keys_of_value_types_ignore_the_policy() {
+    #[derive(Serialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    struct UserId(Guid);
+    #[derive(Serialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    struct Name(String);
+    let options =
+        JsonSerializerOptions { dictionary_key_policy: Some(JsonNamingPolicy::SnakeCaseUpper), ..Default::default() };
+    let guid = Guid::parse("0f8fad5b-d9cb-469f-a165-70867728950e").unwrap();
+    assert_eq!(write(BTreeMap::from([(UserId(guid), 1)]), &options), r#"{"0f8fad5b-d9cb-469f-a165-70867728950e":1}"#);
+    assert_eq!(write(BTreeMap::from([(decimal!(1.5), 1)]), &options), r#"{"1.5":1}"#);
+    assert_eq!(write(BTreeMap::from([(Name("firstName".into()), 1)]), &options), r#"{"FIRST_NAME":1}"#);
+    let uri = Uri::new("https://example.com/SomePath").unwrap();
+    assert_eq!(write(Dictionary::<_, _>::from_iter([(uri, 1)]), &options), r#"{"https://example.com/SomePath":1}"#);
+    // Enums are names.
+    assert_eq!(write(Dictionary::<_, _>::from_iter([(DayOfWeek::Monday, 1)]), &options), r#"{"MONDAY":1}"#);
+}
+
+#[test]
+fn defaults_of_wrapped_value_types() {
+    #[derive(Serialize)]
+    struct UserId(Guid);
+    #[derive(Serialize)]
+    struct Values {
+        id: UserId,
+        utc: DateTime,
+        day: DayOfWeek,
+        other_day: DayOfWeek,
+        version: Version,
+    }
+    let values = Values {
+        id: UserId(Guid::EMPTY),
+        utc: DateTime::MIN_VALUE.specify_kind(DateTimeKind::Utc),
+        day: DayOfWeek::Sunday,
+        other_day: DayOfWeek::Monday,
+        version: Version::new(0, 0).unwrap(),
+    };
+    let mut options = JsonSerializerOptions {
+        default_ignore_condition: JsonIgnoreCondition::WhenWritingDefault,
+        ..Default::default()
+    };
+    assert_eq!(write(&values, &options), r#"{"other_day":1,"version":"0.0"}"#);
+    // An enum is not a number that is written as a string.
+    options.number_handling = JsonNumberHandling::WRITE_AS_STRING;
+    assert_eq!(write((DayOfWeek::Monday, 1), &options), r#"[1,"1"]"#);
+}
+
+#[test]
+fn colliding_names() {
+    #[derive(Serialize, Deserialize)]
+    #[allow(non_snake_case)]
+    struct Colliding {
+        first_name: Option<i32>,
+        firstName: i32,
+    }
+    let value = Colliding { first_name: None, firstName: 1 };
+    assert_eq!(write(&value, &JsonSerializerOptions::default()), r#"{"first_name":null,"firstName":1}"#);
+    let mut web = JsonSerializerOptions::web();
+    for condition in [JsonIgnoreCondition::Never, JsonIgnoreCondition::WhenWritingNull] {
+        web.default_ignore_condition = condition;
+        let ex = JsonSerializer::serialize_with_options(&value, &web).unwrap_err();
+        assert_eq!(ex.kind(), &ExceptionKind::InvalidOperationException);
+        assert_eq!(ex.message(), "The JSON property name for 'firstName' collides with another property.");
+    }
+
+    // More names than fit into the first set.
+    struct Many(&'static [String], usize);
+    impl Serialize for Many {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeStruct;
+            let mut state = serializer.serialize_struct("Many", self.1)?;
+            for i in 0..self.1 {
+                state.serialize_field(&self.0[i], &i)?;
+            }
+            state.end()
+        }
+    }
+    let mut names: Vec<String> = (0..300).map(|i| format!("some_field{i}")).collect();
+    names.push("someField299".to_owned());
+    let names: &'static [String] = names.leak();
+    let options = JsonSerializerOptions::web();
+    let expected: Vec<String> = (0..300).map(|i| format!("\"someField{i}\":{i}")).collect();
+    let expected = format!("{{{}}}", expected.join(","));
+    assert_eq!(write([Many(names, 300), Many(names, 300)], &options), format!("[{expected},{expected}]"));
+    assert!(JsonSerializer::serialize_with_options(&Many(names, 301), &options).is_err());
+}
+
+#[test]
+fn raw_values_are_strict_json() {
+    use serde_json::value::RawValue;
+    let options = JsonSerializerOptions {
+        allow_trailing_commas: true,
+        read_comment_handling: JsonCommentHandling::Skip,
+        ..Default::default()
+    };
+    for (json, expected) in [
+        ("[1, 2]", "[1, 2]"),
+        ("[1,2,]", "[1,2]"),
+        ("[1, /* , */ ]", "[1  ]"),
+        ("/*/ a */[/**/1,// ]\n{\"a\":1,\n},]", "[1,\n{\"a\":1\n}]"),
+        (r#"{"a,}//":"/*\",]*/\\",}"#, r#"{"a,}//":"/*\",]*/\\"}"#),
+        ("[[1,],[],{},]", "[[1],[],{}]"),
+    ] {
+        assert_eq!(read::<Box<RawValue>>(json, &options).get(), expected, "{json}");
+    }
+    assert_eq!(read::<&RawValue>("[1, \"/\"]", &options).get(), "[1, \"/\"]");
+}
+
+#[test]
+fn stacks_are_written_from_the_top() {
+    let stack: Stack<i32> = [1, 2, 3].into_iter().collect();
+    let options = JsonSerializerOptions::default();
+    assert_eq!(write(&stack, &options), "[3,2,1]");
+    assert_eq!(read::<Stack<i32>>("[1,2,3]", &options).peek().unwrap(), &3);
 }

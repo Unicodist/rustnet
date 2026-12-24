@@ -5,8 +5,9 @@ use crate::{
     Dictionary, HashSet, IComparer, LinkedList, List, ObservableCollection, Queue, ReadOnlyCollection,
     ReadOnlyDictionary, SortedDictionary, SortedList, SortedSet, Stack,
 };
+use rustnet_system::__serialization::serialize_stack;
 use rustnet_system::__serialize_collection as collection;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use std::hash::{BuildHasher, Hash};
 
 collection!(write elements [T: Serialize] List<T>, iter);
@@ -18,14 +19,17 @@ collection!(read elements [T: Deserialize<'de>] LinkedList<T>);
 collection!(write elements [T: Serialize] Queue<T>, iter);
 collection!(read elements [T: Deserialize<'de>] Queue<T>);
 
-collection!(
-    /// Writes the top of the stack first, like `System.Text.Json`. Reading
-    /// pushes the elements in order, so a stack that is written and read
-    /// again is upside down, as it is in .NET.
-    ///
-    /// Needs the `serde` feature.
-    write elements [T: Serialize] Stack<T>, iter
-);
+/// Writes the top of the stack first in JSON, like `System.Text.Json`.
+/// Reading pushes the elements in order, so a stack that is written to JSON
+/// and read again is upside down, as it is in .NET. Other formats keep the
+/// order.
+///
+/// Needs the `serde` feature.
+impl<T: Serialize> Serialize for Stack<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_stack(self.iter(), serializer)
+    }
+}
 collection!(
     /// Pushes the elements in order: the last one is on top.
     ///

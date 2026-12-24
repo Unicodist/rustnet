@@ -450,6 +450,61 @@ impl<'de> Reader<'de> {
             byte = self.value_start()?;
         }
     }
+
+    /// Takes the comments and trailing commas out of the text of a value that has
+    /// been read, so that it is JSON for others too.
+    pub(crate) fn clean<'a>(&self, json: &'a str) -> Cow<'a, str> {
+        if !self.skip_comments && !self.allow_trailing_commas {
+            return Cow::Borrowed(json);
+        }
+        let mut out = String::with_capacity(json.len());
+        // Where the last comma is, until a value follows.
+        let mut comma: Option<usize> = None;
+        let mut rest = json;
+        while let Some(c) = rest.chars().next() {
+            let len = match c {
+                '/' if rest.starts_with("//") => rest.find(['\n', '\r']).unwrap_or(rest.len()),
+                '/' => rest[2..].find("*/").map_or(rest.len(), |end| end + 4),
+                '"' => string_len(rest),
+                _ => c.len_utf8(),
+            };
+            match c {
+                '/' => {}
+                ',' => {
+                    comma = Some(out.len());
+                    out.push(',');
+                }
+                ']' | '}' => {
+                    if let Some(at) = comma.take() {
+                        out.remove(at);
+                    }
+                    out.push(c);
+                }
+                _ => {
+                    if !c.is_ascii_whitespace() {
+                        comma = None;
+                    }
+                    out.push_str(&rest[..len]);
+                }
+            }
+            rest = &rest[len..];
+        }
+        if out.len() == json.len() { Cow::Borrowed(json) } else { Cow::Owned(out) }
+    }
+}
+
+/// The length of the string that `text` starts with, with its quotes.
+fn string_len(text: &str) -> usize {
+    let mut is_escaped = false;
+    for (i, byte) in text.bytes().enumerate().skip(1) {
+        match byte {
+            _ if is_escaped => is_escaped = false,
+            b'\\' => is_escaped = true,
+            b'"' => return i + 1,
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 impl<'de> RawString<'de> {

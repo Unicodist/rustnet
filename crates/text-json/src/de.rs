@@ -164,7 +164,7 @@ impl<'de, 'o> Deserializer<'de, 'o> {
     /// it for its `RawValue`.
     fn raw_value<V: Visitor<'de>>(&mut self, visitor: V) -> Result<V::Value> {
         let text = self.reader.skip_value()?;
-        visitor.visit_map(RawValue { text: Some(text) })
+        visitor.visit_map(RawValue { text: Some(self.reader.clean(text)) })
     }
 
     /// Reads the text of a number for a `Decimal`.
@@ -713,7 +713,7 @@ impl<'de> de::VariantAccess<'de> for Variant<'_, 'de, '_> {
 /// What `serde_json::value::RawValue` expects: a map with its name as the
 /// key and the JSON text as the value.
 struct RawValue<'de> {
-    text: Option<&'de str>,
+    text: Option<Cow<'de, str>>,
 }
 
 impl<'de> de::MapAccess<'de> for RawValue<'de> {
@@ -727,6 +727,9 @@ impl<'de> de::MapAccess<'de> for RawValue<'de> {
     }
 
     fn next_value_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<T::Value> {
-        seed.deserialize(BorrowedStrDeserializer::new(self.text.take().unwrap_or_default()))
+        match self.text.take().unwrap_or_default() {
+            Cow::Borrowed(text) => seed.deserialize(BorrowedStrDeserializer::new(text)),
+            Cow::Owned(text) => seed.deserialize(text.into_deserializer()),
+        }
     }
 }

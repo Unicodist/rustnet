@@ -42,6 +42,8 @@ pub(crate) enum Code {
     WriteDepth,
     NotSupported(Cow<'static, str>),
     NonFiniteFloat,
+    /// The naming policy gives two fields the same name.
+    NameCollision(&'static str),
 }
 
 #[derive(Debug)]
@@ -125,6 +127,9 @@ impl Error {
                  larger than the maximum allowed depth of {}.",
                 options.map_or(64, JsonSerializerOptions::effective_max_depth)
             ),
+            Code::NameCollision(name) => {
+                format!("The JSON property name for '{name}' collides with another property.")
+            }
             Code::NonFiniteFloat => ".NET number values such as positive and negative infinity cannot be written as \
                  valid JSON. To make it work when using 'JsonSerializer', consider specifying \
                  'JsonNumberHandling::ALLOW_NAMED_FLOATING_POINT_LITERALS'."
@@ -152,6 +157,7 @@ impl Error {
         let kind = match self.0.code {
             Code::WriteDepth => ExceptionKind::JsonException,
             Code::NonFiniteFloat => ExceptionKind::ArgumentException,
+            Code::NameCollision(_) => ExceptionKind::InvalidOperationException,
             _ => ExceptionKind::NotSupportedException,
         };
         Exception::of_kind(kind, self.message(Some(options)))
