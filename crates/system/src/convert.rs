@@ -1,7 +1,7 @@
 //! `System.Convert`, `System.IConvertible` and `System.TypeCode`.
 
 use crate::globalization::IFormatProvider;
-use crate::{DateTime, Exception, IFormattable, IParsable, Result};
+use crate::{DateTime, Decimal, Exception, IFormattable, IParsable, Result};
 
 /// `System.TypeCode`: the type of an [`IConvertible`] value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,7 +70,7 @@ impl TypeCode {
     }
 }
 
-fn invalid_cast(from: TypeCode, to: TypeCode) -> Exception {
+pub(crate) fn invalid_cast(from: TypeCode, to: TypeCode) -> Exception {
     Exception::invalid_cast(format!("Invalid cast from '{}' to '{}'.", from.type_name(), to.type_name()))
 }
 
@@ -79,21 +79,21 @@ fn overflow(message: &str) -> Exception {
 }
 
 const OVERFLOW_CHAR: &str = "Value was either too large or too small for a character.";
-const OVERFLOW_SBYTE: &str = "Value was either too large or too small for a signed byte.";
-const OVERFLOW_BYTE: &str = "Value was either too large or too small for an unsigned byte.";
-const OVERFLOW_INT16: &str = "Value was either too large or too small for an Int16.";
-const OVERFLOW_UINT16: &str = "Value was either too large or too small for a UInt16.";
-const OVERFLOW_INT32: &str = "Value was either too large or too small for an Int32.";
-const OVERFLOW_UINT32: &str = "Value was either too large or too small for a UInt32.";
-const OVERFLOW_INT64: &str = "Value was either too large or too small for an Int64.";
-const OVERFLOW_UINT64: &str = "Value was either too large or too small for a UInt64.";
+pub(crate) const OVERFLOW_SBYTE: &str = "Value was either too large or too small for a signed byte.";
+pub(crate) const OVERFLOW_BYTE: &str = "Value was either too large or too small for an unsigned byte.";
+pub(crate) const OVERFLOW_INT16: &str = "Value was either too large or too small for an Int16.";
+pub(crate) const OVERFLOW_UINT16: &str = "Value was either too large or too small for a UInt16.";
+pub(crate) const OVERFLOW_INT32: &str = "Value was either too large or too small for an Int32.";
+pub(crate) const OVERFLOW_UINT32: &str = "Value was either too large or too small for a UInt32.";
+pub(crate) const OVERFLOW_INT64: &str = "Value was either too large or too small for an Int64.";
+pub(crate) const OVERFLOW_UINT64: &str = "Value was either too large or too small for a UInt64.";
 
 /// `System.IConvertible`: conversion of a value to each primitive type,
 /// with .NET's rules (range checks, round-half-to-even from floating point,
 /// `InvalidCastException` for meaningless conversions).
 ///
 /// Implemented for `bool`, `char`, the integer types up to 64 bits, `f32`,
-/// `f64`, `str`, `String` and [`DateTime`]. Usually called through
+/// `f64`, [`Decimal`], `str`, `String` and [`DateTime`]. Usually called through
 /// [`Convert`].
 ///
 /// `char` is a Unicode scalar value in Rust rather than a UTF-16 code unit,
@@ -126,6 +126,8 @@ pub trait IConvertible {
     fn to_single(&self, provider: Option<&dyn IFormatProvider>) -> Result<f32>;
     /// `ToDouble(provider)`
     fn to_double(&self, provider: Option<&dyn IFormatProvider>) -> Result<f64>;
+    /// `ToDecimal(provider)`
+    fn to_decimal(&self, provider: Option<&dyn IFormatProvider>) -> Result<Decimal>;
     /// `ToDateTime(provider)`
     fn to_date_time(&self, provider: Option<&dyn IFormatProvider>) -> Result<DateTime>;
     /// `ToString(provider)`
@@ -172,6 +174,9 @@ impl<T: IConvertible + ?Sized> IConvertible for &T {
     fn to_double(&self, p: Option<&dyn IFormatProvider>) -> Result<f64> {
         (**self).to_double(p)
     }
+    fn to_decimal(&self, p: Option<&dyn IFormatProvider>) -> Result<Decimal> {
+        (**self).to_decimal(p)
+    }
     fn to_date_time(&self, p: Option<&dyn IFormatProvider>) -> Result<DateTime> {
         (**self).to_date_time(p)
     }
@@ -205,6 +210,7 @@ macro_rules! integer_convertible {
             fn to_uint64(&self, _: Option<&dyn IFormatProvider>) -> Result<u64> { int_from(*self as i128, OVERFLOW_UINT64) }
             fn to_single(&self, _: Option<&dyn IFormatProvider>) -> Result<f32> { Ok(*self as f32) }
             fn to_double(&self, _: Option<&dyn IFormatProvider>) -> Result<f64> { Ok(*self as f64) }
+            fn to_decimal(&self, _: Option<&dyn IFormatProvider>) -> Result<Decimal> { Ok(Decimal::from(*self)) }
             fn to_date_time(&self, _: Option<&dyn IFormatProvider>) -> Result<DateTime> {
                 Err(invalid_cast(TypeCode::$code, TypeCode::DateTime))
             }
@@ -284,6 +290,7 @@ macro_rules! float_convertible {
             }
             fn to_single(&self, _: Option<&dyn IFormatProvider>) -> Result<f32> { Ok(*self as f32) }
             fn to_double(&self, _: Option<&dyn IFormatProvider>) -> Result<f64> { Ok(*self as f64) }
+            fn to_decimal(&self, _: Option<&dyn IFormatProvider>) -> Result<Decimal> { Decimal::try_from(*self) }
             fn to_date_time(&self, _: Option<&dyn IFormatProvider>) -> Result<DateTime> {
                 Err(invalid_cast(TypeCode::$code, TypeCode::DateTime))
             }
@@ -339,6 +346,9 @@ impl IConvertible for bool {
     fn to_double(&self, _: Option<&dyn IFormatProvider>) -> Result<f64> {
         Ok(f64::from(u8::from(*self)))
     }
+    fn to_decimal(&self, _: Option<&dyn IFormatProvider>) -> Result<Decimal> {
+        Ok(Decimal::from(u8::from(*self)))
+    }
     fn to_date_time(&self, _: Option<&dyn IFormatProvider>) -> Result<DateTime> {
         Err(invalid_cast(TypeCode::Boolean, TypeCode::DateTime))
     }
@@ -387,6 +397,9 @@ impl IConvertible for char {
     }
     fn to_double(&self, _: Option<&dyn IFormatProvider>) -> Result<f64> {
         Err(invalid_cast(TypeCode::Char, TypeCode::Double))
+    }
+    fn to_decimal(&self, _: Option<&dyn IFormatProvider>) -> Result<Decimal> {
+        Err(invalid_cast(TypeCode::Char, TypeCode::Decimal))
     }
     fn to_date_time(&self, _: Option<&dyn IFormatProvider>) -> Result<DateTime> {
         Err(invalid_cast(TypeCode::Char, TypeCode::DateTime))
@@ -453,6 +466,9 @@ impl IConvertible for str {
     fn to_double(&self, p: Option<&dyn IFormatProvider>) -> Result<f64> {
         f64::parse_provider(self, p)
     }
+    fn to_decimal(&self, p: Option<&dyn IFormatProvider>) -> Result<Decimal> {
+        Decimal::parse_provider(self, p)
+    }
     fn to_date_time(&self, _: Option<&dyn IFormatProvider>) -> Result<DateTime> {
         DateTime::parse(self)
     }
@@ -501,6 +517,9 @@ impl IConvertible for String {
     fn to_double(&self, p: Option<&dyn IFormatProvider>) -> Result<f64> {
         self.as_str().to_double(p)
     }
+    fn to_decimal(&self, p: Option<&dyn IFormatProvider>) -> Result<Decimal> {
+        self.as_str().to_decimal(p)
+    }
     fn to_date_time(&self, p: Option<&dyn IFormatProvider>) -> Result<DateTime> {
         self.as_str().to_date_time(p)
     }
@@ -548,6 +567,9 @@ impl IConvertible for DateTime {
     }
     fn to_double(&self, _: Option<&dyn IFormatProvider>) -> Result<f64> {
         Err(invalid_cast(TypeCode::DateTime, TypeCode::Double))
+    }
+    fn to_decimal(&self, _: Option<&dyn IFormatProvider>) -> Result<Decimal> {
+        Err(invalid_cast(TypeCode::DateTime, TypeCode::Decimal))
     }
     fn to_date_time(&self, _: Option<&dyn IFormatProvider>) -> Result<DateTime> {
         Ok(*self)
@@ -630,6 +652,9 @@ convert_methods! {
     to_single, to_single_provider -> f32;
     /// `Convert.ToDouble(value)`
     to_double, to_double_provider -> f64;
+    /// `Convert.ToDecimal(value)`: `f64` rounds to 15 significant digits,
+    /// `f32` to 7.
+    to_decimal, to_decimal_provider -> Decimal;
     /// `Convert.ToDateTime(value)`
     to_date_time, to_date_time_provider -> DateTime;
 }

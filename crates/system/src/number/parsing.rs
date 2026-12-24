@@ -313,7 +313,9 @@ pub(crate) fn try_parse_number(
 
         if state & STATE_PARENS == 0 {
             if state & STATE_NON_ZERO == 0 {
-                number.scale = 0;
+                if number.kind != NumberBufferKind::Decimal {
+                    number.scale = 0;
+                }
                 if number.kind == NumberBufferKind::Integer && state & STATE_DECIMAL == 0 {
                     number.is_negative = false;
                 }
