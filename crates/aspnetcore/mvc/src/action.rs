@@ -2,6 +2,8 @@
 
 // Most of this is for what the macro writes, and hidden from the docs.
 #![allow(missing_docs)]
+// `bind` has to say that its future is `Send`; see `AsResult::send`.
+#![allow(clippy::manual_async_fn)]
 
 use crate::ApiBehaviorOptions;
 use crate::shape::{Kind, Shape, shape_of};
@@ -509,7 +511,7 @@ returned! {
 pub trait ReturnValue: Serialize {}
 impl<T: Serialize> ReturnValue for T {}
 
-// These return a boxed future, and `bind` one that says it is `Send`, because
+// `send` returns a boxed future, and `bind` one that says it is `Send`, because
 // the compiler can't tell in the caller's `async` block that a future is
 // `Send` if a type in it has a lifetime, as `&'static str` does
 // (rust-lang/rust#110338).

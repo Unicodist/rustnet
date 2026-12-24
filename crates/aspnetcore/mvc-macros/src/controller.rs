@@ -3,7 +3,7 @@
 use crate::template;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::{
@@ -468,6 +468,10 @@ fn action(
     let mut names = Vec::new();
     for (index, parameter) in parameters.iter().enumerate() {
         let ty = &parameter.ty;
+        if matches!(ty, Type::Reference(_) | Type::ImplTrait(_)) {
+            errors.add(Error::new_spanned(ty, "an action takes owned values of a named type, such as `String`"));
+            continue;
+        }
         let in_route = route_parameters.contains(&parameter.name.to_lowercase());
         // Whether a struct takes the whole route, only its type says.
         if parameter.renamed && parameter.source == Some("Path") && !in_route {
@@ -506,6 +510,12 @@ fn action(
         }
         _ => quote!(let result = controller.#function_name(#(#names),*) #awaited;),
     };
+    // Errors about what the action returns point at its type.
+    let output = Span::call_site().located_at(match &signature.output {
+        ReturnType::Type(_, ty) => ty.span(),
+        ReturnType::Default => signature.ident.span(),
+    });
+    let send = quote_spanned!(output=> (&&&&&#krate::Returned::by(&result)).via().send(result, context).await);
     Some(quote! {
         #(#cfgs)*
         routes.map_action(
@@ -525,7 +535,7 @@ fn action(
                 let context = arguments.context;
                 let controller = <Self as #krate::Injectable>::create(context.request_services())?;
                 #result
-                (&&&&&#krate::Returned::by(&result)).via().send(result, context).await
+                #send
             },
         );
     })
@@ -670,6 +680,7 @@ mod tests {
         fails(quote!(impl X { #[http_get("a")] fn a() {} }), "takes `&self`");
         fails(quote!(impl X { #[http_get("a")] fn a(self) {} }), "takes `&self`");
         fails(quote!(impl X { #[http_get("a")] fn a<T>(&self) {} }), "cannot be generic");
+        fails(quote!(impl X { #[http_get("a")] fn a(&self, b: &str) {} }), "owned values");
         fails(quote!(impl X { #[authorize] fn a(&self) {} }), "no route: add");
         fails(quote!(impl X { fn a(&self, #[from_body] b: B) {} }), "no route: add");
         fails(quote!(impl X { #[http_get("a", nme = "x")] fn a(&self) {} }), "unexpected argument");

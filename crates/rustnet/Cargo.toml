@@ -325,6 +325,10 @@ required-features = ["logging"]
 name = "web_api"
 required-features = ["aspnetcore"]
 
+[[example]]
+name = "web_api_controllers"
+required-features = ["aspnetcore"]
+
 [[bench]]
 name = "aspnetcore"
 harness = false
