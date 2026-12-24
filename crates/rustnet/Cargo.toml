@@ -186,7 +186,7 @@ num-bigint = "0.4"
 rust_decimal = { version = "1.36", default-features = false, features = ["std"] }
 bytes = "1.7"
 http-body-util = "0.1.2"
-hyper = { version = "1.6", features = ["client", "server", "http1"] }
+hyper = { version = "1.6", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 
 [[bench]]
