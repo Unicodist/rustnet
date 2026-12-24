@@ -16,7 +16,7 @@ rustnet-extensions-dependency-injection-abstractions.workspace = true
 rustnet-extensions-logging-abstractions.workspace = true
 rustnet-extensions-options.workspace = true
 parking_lot.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 
 [dev-dependencies]
 rustnet-extensions-dependency-injection.workspace = true

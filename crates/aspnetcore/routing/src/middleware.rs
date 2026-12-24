@@ -3,8 +3,8 @@
 use crate::matcher::{Match, Matcher};
 use crate::{EndpointDataSource, RouteOptions};
 use rustnet_aspnetcore_http::{
-    AuthorizationInvoked, AuthorizationRequired, AuthorizeAttribute, Endpoint, EndpointMetadataCollection, HttpContext,
-    IApplicationBuilder, RequestDelegate, StatusCodes,
+    AuthorizationInvoked, Endpoint, EndpointMetadataCollection, HttpContext, IApplicationBuilder, RequestDelegate,
+    StatusCodes,
 };
 use rustnet_extensions_dependency_injection_abstractions::{IServiceProvider, ServiceProviderExt};
 use rustnet_extensions_logging_abstractions::{ILogger, ILoggerFactory, NullLogger, log_debug, log_information};
@@ -98,10 +98,7 @@ pub struct RoutingAdded;
 /// Never runs an endpoint that requires authorization unless the middleware
 /// that checks it has seen this very endpoint.
 fn check_authorization(context: &HttpContext, endpoint: &Arc<Endpoint>) -> Result<()> {
-    let metadata = endpoint.metadata();
-    let required = metadata.get_metadata::<AuthorizeAttribute>().is_some()
-        || metadata.get_metadata::<AuthorizationRequired>().is_some();
-    if !required
+    if !endpoint.metadata().requires_authorization()
         || context.features().get::<AuthorizationInvoked>().is_some_and(|invoked| Arc::ptr_eq(&invoked.0, endpoint))
     {
         return Ok(());

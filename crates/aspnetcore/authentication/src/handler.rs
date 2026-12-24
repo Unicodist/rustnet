@@ -8,7 +8,7 @@ use rustnet_extensions_logging_abstractions::{
 };
 use rustnet_extensions_options::IOptionsMonitor;
 use rustnet_security_claims::ClaimsPrincipal;
-use rustnet_system::Result;
+use rustnet_system::{Exception, Result};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -97,7 +97,8 @@ impl<O> AuthenticationHandlerContext<O> {
 
 /// `IClaimsTransformation`: changes the user after a scheme authenticated
 /// them, for example to add roles from a database. Register it as a service,
-/// of any lifetime. It runs once per request and scheme.
+/// of any lifetime. It runs once per request and scheme, and can't
+/// authenticate with that scheme itself, which fails.
 ///
 /// ```
 /// use rustnet_aspnetcore_authentication::{AuthenticationFuture, IClaimsTransformation};
@@ -223,9 +224,31 @@ impl<H: AuthenticationHandler> SchemeHandler<H> {
     }
 }
 
+tokio::task_local! {
+    /// The handlers that are authenticating around the current code, by
+    /// address.
+    static AUTHENTICATING: Vec<usize>;
+}
+
 impl<H: AuthenticationHandler> IAuthenticationHandler for SchemeHandler<H> {
     fn authenticate_async<'a>(&'a self, context: &'a HttpContext) -> AuthenticationFuture<'a, AuthenticateResult> {
-        Box::pin(async move { self.result.get_or_try_init(|| self.authenticate(context)).await.cloned() })
+        Box::pin(async move {
+            if let Some(result) = self.result.get() {
+                return Ok(result.clone());
+            }
+            let this = std::ptr::from_ref(self) as usize;
+            let mut around = AUTHENTICATING.try_with(Clone::clone).unwrap_or_default();
+            if around.contains(&this) {
+                // Would wait for itself forever.
+                return Err(Exception::invalid_operation(format!(
+                    "The scheme '{}' can't be asked to authenticate while it is authenticating the same request.",
+                    self.scheme.name()
+                )));
+            }
+            around.push(this);
+            let result = self.result.get_or_try_init(|| AUTHENTICATING.scope(around, self.authenticate(context)));
+            result.await.cloned()
+        })
     }
 
     fn challenge_async<'a>(

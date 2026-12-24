@@ -19,6 +19,8 @@ pub struct SecurityKey {
     key_id: Option<Arc<str>>,
     /// The only algorithm the key is for, from a JWK's `alg`.
     only: Option<Algorithm>,
+    /// The only issuer whose tokens the key may check.
+    issuer: Option<Arc<str>>,
 }
 
 // Always behind an `Arc`, so the size doesn't matter.
@@ -119,7 +121,7 @@ impl Ec {
 
 impl SecurityKey {
     pub(crate) fn new(material: Material) -> Self {
-        Self { material: Arc::new(material), key_id: None, only: None }
+        Self { material: Arc::new(material), key_id: None, only: None, issuer: None }
     }
 
     pub(crate) fn rsa_from_components(modulus: &[u8], exponent: &[u8]) -> Result<Self> {
@@ -144,6 +146,19 @@ impl SecurityKey {
     pub fn with_key_id(mut self, key_id: impl Into<String>) -> Self {
         self.key_id = Some(key_id.into().into());
         self
+    }
+
+    /// The key, but only for tokens whose `iss` is `issuer`. With several
+    /// issuers, this keeps the key of one from signing tokens in the name of
+    /// another.
+    pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
+        self.issuer = Some(issuer.into().into());
+        self
+    }
+
+    /// The issuer set by [`with_issuer`](Self::with_issuer).
+    pub fn issuer(&self) -> Option<&str> {
+        self.issuer.as_deref()
     }
 
     pub(crate) fn verify(&self, algorithm: Algorithm, message: &[u8], tag: &[u8]) -> Verification {

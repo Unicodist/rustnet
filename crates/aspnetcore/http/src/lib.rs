@@ -57,7 +57,7 @@ pub use collections::{QueryCollection, RouteValueDictionary};
 pub use context::{ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary};
 pub use endpoint::{AllowAnonymousAttribute, AuthorizeAttribute, Endpoint, EndpointMetadataCollection};
 #[doc(hidden)]
-pub use endpoint::{AuthorizationInvoked, AuthorizationRequired};
+pub use endpoint::{AuthorizationInvoked, AuthorizationRequired, set_authorization_policy_type};
 pub use error::{BadHttpRequestExceptionExt, bad_http_request_exception};
 pub use headers::HeaderDictionary;
 /// The request method, `HttpMethods` in .NET.

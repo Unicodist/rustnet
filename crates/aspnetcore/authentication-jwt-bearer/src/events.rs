@@ -17,6 +17,10 @@ type Event<C> = Option<Arc<dyn Fn(C) -> AuthenticationFuture<'static, ()> + Send
 /// `JwtBearerEvents`: functions called while a request is authenticated.
 /// Setting one replaces the one before.
 ///
+/// While the token is being checked, an event can't ask the `HttpContext` to
+/// authenticate or for the token with the same scheme, which fails: use
+/// [`TokenValidatedContext::security_token`].
+///
 /// ```
 /// use rustnet_aspnetcore_authentication_jwt_bearer::JwtBearerOptions;
 ///

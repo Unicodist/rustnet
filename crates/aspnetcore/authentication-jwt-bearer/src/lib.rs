@@ -62,6 +62,8 @@
 //!   example with [`JsonWebKeySet`].
 //! - In settings, issuer and audience are checked even if none is
 //!   configured, so that every token is refused. .NET turns the check off.
+//! - A key in the settings that names an `Issuer` only checks that issuer's
+//!   tokens. In .NET it checks those of every valid issuer.
 //! - Events are functions set with `on_...` methods.
 
 #![forbid(unsafe_code)]

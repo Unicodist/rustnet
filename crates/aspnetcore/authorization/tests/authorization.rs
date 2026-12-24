@@ -169,6 +169,8 @@ async fn endpoints_never_run_unchecked() {
         app.map_get("/plain", || "never").require_authorization();
         app.map_get("/in-place", || "never").require_authorization_with(|policy| policy.require_role(["a"]));
         app.map_get("/broken", || "never").require_authorization_with(|policy| policy);
+        let policy = AuthorizationPolicyBuilder::new().require_authenticated_user().build().unwrap();
+        app.map_get("/metadata", || "never").with_metadata(policy);
         app.map_get("/open", || "open");
     };
     let none = |_: &mut ServiceCollection| {};
@@ -178,7 +180,7 @@ async fn endpoints_never_run_unchecked() {
         (&plain, &["authentication", "authorization", "routing", "endpoints"]),
     ] {
         let app = try_start(services, map, order).unwrap();
-        for path in ["/plain", "/in-place", "/broken"] {
+        for path in ["/plain", "/in-place", "/broken", "/metadata"] {
             assert_eq!(app.status(path, "Ada a").await, 500, "{path}");
         }
         assert_eq!(app.status("/open", "").await, 200);

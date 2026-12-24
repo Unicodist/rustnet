@@ -1,7 +1,7 @@
 //! `Endpoint` and `EndpointMetadataCollection`.
 
 use crate::RequestDelegate;
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -36,6 +36,18 @@ impl EndpointMetadataCollection {
     /// `GetOrderedMetadata<T>()`: every value of type `T`, in the order added.
     pub fn get_ordered_metadata<T: Send + Sync + 'static>(&self) -> impl Iterator<Item = &T> + '_ {
         self.items.iter().filter_map(|item| item.downcast_ref())
+    }
+
+    /// Whether anything here requires authorization, so that the endpoint
+    /// must not run before it was checked.
+    #[doc(hidden)]
+    pub fn requires_authorization(&self) -> bool {
+        let policy = POLICY_TYPE.get();
+        self.items.iter().any(|item| {
+            item.is::<AuthorizeAttribute>()
+                || item.is::<AuthorizationRequired>()
+                || policy.is_some_and(|policy| (**item).type_id() == *policy)
+        })
     }
 
     /// `Count`
@@ -85,6 +97,16 @@ impl AuthorizeAttribute {
 /// whatever else its metadata requires. Normally set with `allow_anonymous`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AllowAnonymousAttribute;
+
+/// The type of authorization policies, which another crate defines. Set
+/// before there can be a policy.
+static POLICY_TYPE: OnceLock<TypeId> = OnceLock::new();
+
+/// Tells [`EndpointMetadataCollection::requires_authorization`] about `T`.
+#[doc(hidden)]
+pub fn set_authorization_policy_type<T: Send + Sync + 'static>() {
+    POLICY_TYPE.get_or_init(TypeId::of::<T>);
+}
 
 /// Metadata that says an endpoint has an authorization policy of its own, so
 /// that it never runs without the middleware that checks it.

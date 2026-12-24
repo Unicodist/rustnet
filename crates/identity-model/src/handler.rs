@@ -226,12 +226,12 @@ fn validate_signature(token: &JsonWebToken, parameters: &TokenValidationParamete
 
     let kid = token.kid();
     let matches = |key: &&crate::SecurityKey| kid.is_some() && key.key_id() == kid;
-    let kid_matched = parameters.keys().any(|key| matches(&key));
+    let issuer = token.issuer();
+    let keys = parameters.keys().filter(|key| key.issuer().is_none_or(|own| issuer == Some(own)));
+    let kid_matched = keys.clone().any(|key| matches(&key));
     let mut too_short = false;
     let mut tried = false;
-    for key in
-        parameters.keys().filter(|key| if kid_matched { matches(key) } else { parameters.try_all_issuer_signing_keys })
-    {
+    for key in keys.filter(|key| if kid_matched { matches(key) } else { parameters.try_all_issuer_signing_keys }) {
         match key.verify(algorithm, token.signed_part(), &token.signature) {
             Verification::Valid => return Ok(()),
             Verification::Invalid => tried = true,

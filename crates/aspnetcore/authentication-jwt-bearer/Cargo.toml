@@ -28,4 +28,4 @@ rustnet-extensions-configuration.workspace = true
 rustnet-extensions-dependency-injection.workspace = true
 http = "1.1"
 http-body-util = "0.1.2"
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }

@@ -324,6 +324,11 @@ async fn settings() {
     // Unless the checks are turned off.
     let off = [("ValidateIssuer", "False"), ("SigningKeys:0:Value", &*key), ("ValidAudience", AUDIENCE)];
     assert_eq!(status(&off).await, 200);
+    // The issuer comes from code, or isn't checked.
+    let (app, _) =
+        configured(&full[1..], |options| options.token_validation_parameters.valid_issuer = Some(ISSUER.into()));
+    assert_eq!(app.with_token("/me", &token).await.0, 200);
+    assert_eq!(status(&[&full[1..], &[("ValidateIssuer", "false")]].concat()).await, 200);
     // The key of an issuer that isn't valid.
     assert_eq!(status(&[&full[..], &[("SigningKeys:0:Issuer", "other")]].concat()).await, 401);
     for (name, value) in
@@ -334,6 +339,43 @@ async fn settings() {
     // Code wins.
     let (app, _) = configured(&full, |options| options.token_validation_parameters.valid_issuer = Some("other".into()));
     assert_eq!(app.with_token("/me", &token).await.0, 401);
+}
+
+#[tokio::test]
+async fn an_issuer_cannot_sign_for_another() {
+    let (own, partner) = (STANDARD.encode(SECRET), STANDARD.encode([1; 32]));
+    let settings = [
+        ("ValidIssuers:0", ISSUER),
+        ("ValidIssuers:1", "partner"),
+        ("ValidAudience", AUDIENCE),
+        ("SigningKeys:0:Issuer", ISSUER),
+        ("SigningKeys:0:Value", &*own),
+        ("SigningKeys:1:Issuer", "partner"),
+        ("SigningKeys:1:Value", &*partner),
+    ];
+    let (app, _) = configured(&settings, |_| {});
+    let by_partner = |issuer: &str| {
+        let key = SymmetricSecurityKey::new([1; 32]);
+        token(|t| {
+            t.issuer = Some(issuer.into());
+            t.signing_credentials = Some(SigningCredentials::new(key, SecurityAlgorithms::HMAC_SHA256));
+        })
+    };
+    assert_eq!(app.with_token("/me", &token(|_| {})).await.0, 200);
+    assert_eq!(app.with_token("/me", &by_partner("partner")).await.0, 200);
+    assert_eq!(app.with_token("/me", &by_partner(ISSUER)).await.0, 401);
+}
+
+#[tokio::test]
+async fn events_cannot_wait_for_themselves() {
+    let app = start(|options| {
+        options.events.on_token_validated(|context| async move {
+            context.http_context().get_token_async("access_token").await.map(drop)
+        });
+    });
+    let token = token(|_| {});
+    let response = tokio::time::timeout(std::time::Duration::from_secs(10), app.with_token("/me", &token));
+    assert_eq!(response.await.expect("an answer").0, 500);
 }
 
 #[tokio::test]

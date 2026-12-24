@@ -75,12 +75,6 @@ fn read(section: &dyn IConfigurationSection, options: &mut JwtBearerOptions) -> 
     flag("ValidateAudience", &mut parameters.validate_audience)?;
 
     for key in section.get_section("SigningKeys").get_children() {
-        // A key counts for its issuer only.
-        let issuer = key.get("Issuer").filter(|issuer| !issuer.is_empty());
-        let mut issuers = parameters.valid_issuer.iter().chain(&parameters.valid_issuers);
-        if issuer.is_some_and(|issuer| !issuers.any(|valid| *valid == issuer)) {
-            continue;
-        }
         let Some(value) = key.get("Value").filter(|value| !value.is_empty()) else { continue };
         // Without the value or the error, which could show it.
         let value = STANDARD.decode(value.trim()).map_err(|_| {
@@ -89,6 +83,10 @@ fn read(section: &dyn IConfigurationSection, options: &mut JwtBearerOptions) -> 
         let mut signing_key: SecurityKey = SymmetricSecurityKey::new(value).into();
         if let Some(id) = key.get("Id").filter(|id| !id.is_empty()) {
             signing_key = signing_key.with_key_id(id);
+        }
+        // A key counts for its issuer only: another's must not sign for it.
+        if let Some(issuer) = key.get("Issuer").filter(|issuer| !issuer.is_empty()) {
+            signing_key = signing_key.with_issuer(issuer);
         }
         parameters.issuer_signing_keys.push(signing_key);
     }
