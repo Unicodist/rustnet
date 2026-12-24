@@ -726,6 +726,18 @@ async fn disposing_a_buffered_pipe_does_not_wait() -> Result<()> {
     let mut stream = BufferedStream::new(open()?)?;
     abandon(stream.read_async(&mut [0; 4]));
     stream.dispose_async().await;
+    // An abandoned write is waited for.
+    let q = sb.path("fifo2");
+    assert!(std::process::Command::new("mkfifo").arg(&q).status()?.success());
+    let mut other = std::fs::OpenOptions::new().read(true).write(true).open(&q)?;
+    let mut stream = FileStream::with_access(&q, FileMode::Open, FileAccess::ReadWrite)?;
+    abandon(stream.write_async(&[7; 5000]));
+    stream.dispose_async().await;
+    let mut stream = BufferedStream::new(FileStream::with_access(&q, FileMode::Open, FileAccess::ReadWrite)?)?;
+    stream.write_async(&[7; 100]).await?;
+    abandon(stream.flush_async());
+    stream.dispose_async().await;
+    other.read_exact(&mut [0; 5100])?;
     // Unblock the pool threads, each of which takes up to 4096 bytes.
     keep.write_all(&[0; 8192])?;
     Ok(())

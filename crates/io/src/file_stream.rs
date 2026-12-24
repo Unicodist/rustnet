@@ -712,6 +712,7 @@ mod asynchronous {
         pub(super) buffer_size: usize,
         /// Whether the buffer held unwritten data before the operation.
         pub(super) pending_write: bool,
+        reading: bool,
     }
 
     struct Finished {
@@ -766,7 +767,7 @@ mod asynchronous {
         }
 
         /// Runs `operation` on a blocking thread and waits for it.
-        async fn run<F>(&mut self, operation: F) -> Result<usize>
+        async fn run<F>(&mut self, reading: bool, operation: F) -> Result<usize>
         where
             F: FnOnce(&mut Core) -> io::Result<usize> + Send + 'static,
         {
@@ -789,6 +790,7 @@ mod asynchronous {
                 position,
                 buffer_size,
                 pending_write,
+                reading,
             }));
             self.join().await
         }
@@ -813,7 +815,7 @@ mod asynchronous {
                 return Ok(n);
             }
             let wanted = buffer.len().min(MAX_TRANSFER);
-            stream.run(move |core| core.file.fill(wanted)).await?;
+            stream.run(true, move |core| core.file.fill(wanted)).await?;
             // Nothing in the buffer after filling it is the end of the file.
             Ok(stream.core_async().await?.file.try_read(buffer).unwrap_or(0))
         })
@@ -846,7 +848,7 @@ mod asynchronous {
                 bytes.clear();
                 bytes.extend_from_slice(chunk);
                 stream
-                    .run(move |core| {
+                    .run(false, move |core| {
                         let result = core.file.write_all(&bytes);
                         core.scratch = bytes;
                         result.map(|()| 0)
@@ -866,7 +868,7 @@ mod asynchronous {
         }
         IoFuture::new(async move {
             if stream.core_async().await?.file.pending_write() > 0 {
-                stream.run(|core| core.file.flush().map(|()| 0)).await?;
+                stream.run(false, |core| core.file.flush().map(|()| 0)).await?;
             }
             Ok(())
         })
@@ -878,9 +880,9 @@ mod asynchronous {
         /// [`flush_async`](Stream::flush_async) first to observe them.
         fn dispose_async(&mut self) -> DisposeAsyncFuture<'_> {
             Box::pin(async move {
-                // An abandoned read of a pipe or terminal may never end, so
-                // only wait for regular files.
-                if self.can_seek() {
+                // An abandoned read of a pipe or terminal may never end.
+                let endless_read = matches!(&self.state, State::InFlight(op) if op.reading && op.position.is_none());
+                if !endless_read {
                     let _ = self.join().await;
                 }
                 if let State::Open(core) = std::mem::replace(&mut self.state, State::Closed) {
