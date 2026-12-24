@@ -10,7 +10,7 @@ use common::{TempDatabase, server};
 use rustnet_entity_framework_core::*;
 use rustnet_entity_framework_core_postgresql::*;
 use rustnet_entity_framework_core_relational::storage::{BatchKind, DbBatch, DbCommand, DbConnection};
-use rustnet_system::{DateTime, DateTimeKind, Exception, ExceptionKind, Result};
+use rustnet_system::{DateTime, DateTimeKind, DateTimeOffset, Exception, ExceptionKind, Result};
 use rustnet_threading::{CancellationToken, CancellationTokenSource};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -369,6 +369,9 @@ async fn lost_connections() -> Result<()> {
     let Some((database, options)) = create(|_| {}).await? else { return Ok(()) };
     let db = Db::new(options.clone())?;
     db.blogs.count_async().await?;
+    // Before the pool can notice it.
+    database.execute(KILL).await;
+    assert!(db.database().can_connect_async().await?);
     // The pool notices it.
     database.execute(KILL).await;
     wait_for_pids(&database, <[i32]>::is_empty).await;
@@ -497,6 +500,74 @@ async fn statements_that_are_kept_prepared() -> Result<()> {
     Ok(())
 }
 
+/// The server leaves out everything after a statement that fails, also the end
+/// of a statement that isn't kept any more.
+#[tokio::test]
+async fn failed_saves_do_not_leave_statements_prepared() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Statement {
+        #[key]
+        name: String,
+    }
+    #[derive(DbContext)]
+    struct Statements {
+        context: DbContext,
+        blogs: DbSet<Blog>,
+        statements: DbSet<Statement>,
+    }
+    let Some((database, _)) = create(|_| {}).await? else { return Ok(()) };
+    database.execute("CREATE VIEW statements AS SELECT name FROM pg_prepared_statements").await;
+    let mut settings = database.settings();
+    settings.max_auto_prepare = 2;
+    settings.auto_prepare_min_usages = 1;
+    let connection = NpgsqlConnection::new(&settings.to_string())?;
+    connection.open_async().await?;
+    let context =
+        || Statements::new(DbContextOptionsBuilder::new().use_npgsql_connection(&connection).options()).unwrap();
+    let db = context();
+    db.blogs.add(Blog { blog_id: 1000, ..Default::default() })?;
+    db.save_changes_async().await?;
+    for i in 0..10 {
+        let db = context();
+        // The first statement of the save fails.
+        db.blogs.remove(Blog { blog_id: 5000 + i, ..Default::default() })?;
+        db.blogs.add(Blog { blog_id: 1000, ..Default::default() })?;
+        db.blogs.add(Blog::default())?;
+        assert!(db.save_changes_async().await.is_err());
+        context().blogs.where_(|b| b.blog_id.eq(i)).take(i as usize + 1).load_async().await?;
+        context().blogs.order_by(|b| b.url).load_async().await?;
+        let kept = context().statements.as_no_tracking().to_array_async().await?.len();
+        assert!(kept <= 2, "{kept}");
+    }
+    Ok(())
+}
+
+/// A certificate that has expired can be replaced while the application runs.
+#[tokio::test]
+async fn certificates_are_read_again() -> Result<()> {
+    let Some((database, certificates)) = with_certificates().await else { return Ok(()) };
+    let file = std::env::temp_dir().join(format!("{}.pem", database.name));
+    let write = |name: &str| {
+        let read = |extension: &str| std::fs::read(certificates.join(format!("{name}.{extension}"))).unwrap();
+        std::fs::write(&file, [read("pem"), read("key")].concat()).unwrap();
+    };
+    let mut settings = database.settings();
+    settings.username = Some("with_certificate".into());
+    settings.password = None;
+    settings.ssl_certificate = Some(file.clone());
+    write("other");
+    assert!(session(&settings).await.is_err());
+    write("client");
+    assert_eq!(session(&settings).await?.user_name, "with_certificate");
+    // Also one that still works, once the pool is cleared.
+    write("other");
+    assert_eq!(session(&settings).await?.user_name, "with_certificate");
+    NpgsqlConnection::clear_pool(&NpgsqlConnection::new(&settings.to_string())?);
+    assert!(session(&settings).await.is_err());
+    std::fs::remove_file(&file).unwrap();
+    Ok(())
+}
+
 /// The type of a parameter comes from the column that it is compared with.
 #[tokio::test]
 async fn kinds_of_dates() -> Result<()> {
@@ -506,6 +577,7 @@ async fn kinds_of_dates() -> Result<()> {
         at: DateTime,
         #[column(type_name = "timestamp")]
         local: Option<DateTime>,
+        deleted: Option<DateTime>,
     }
     #[derive(DbContext)]
     struct Events {
@@ -534,5 +606,26 @@ async fn kinds_of_dates() -> Result<()> {
     let error = db.events.where_(|e| e.local.eq(utc)).count_async().await.unwrap_err();
     assert!(error.message().contains("Kind=UTC"), "{error}");
     assert_eq!(db.events.count_async().await?, 3);
+
+    // The same statement as before, where it was null.
+    db.change_tracker().clear();
+    db.events.add(Event { at: utc, deleted: Some(utc), ..Default::default() })?;
+    db.save_changes_async().await?;
+    db.events.add(Event { at: utc, deleted: Some(day), ..Default::default() })?;
+    let error = db.save_changes_async().await.unwrap_err();
+    assert!(error.inner_exception().unwrap().message().contains("Kind=Unspecified"), "{error:?}");
+    db.change_tracker().clear();
+
+    // Somebody changes the type of the column.
+    database.execute("ALTER TABLE events ALTER local TYPE timestamptz").await;
+    db.events.add(Event { at: utc, local: Some(utc), ..Default::default() })?;
+    db.save_changes_async().await?;
+
+    // What is smaller than a microsecond is cut off, always in the same way.
+    let old = DateTimeOffset::new(DateTime::new(2000, 1, 1)?.add_ticks(-1)?.specify_kind(DateTimeKind::Utc))?;
+    db.events.add(Event { at: old.utc_date_time(), ..Default::default() })?;
+    db.save_changes_async().await?;
+    let stored = db.events.as_no_tracking().where_(|e| e.at.eq(old.utc_date_time())).single_async().await?;
+    assert_eq!((stored.at.year(), stored.at.ticks()), (1999, old.utc_ticks() - 9));
     Ok(())
 }

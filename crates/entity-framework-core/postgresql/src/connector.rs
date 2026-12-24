@@ -15,7 +15,6 @@ use postgres_protocol::authentication::sasl::{self, ScramSha256};
 use postgres_protocol::message::backend::{Header, Message};
 use postgres_protocol::message::frontend;
 use rustls::ClientConfig;
-use rustls::pki_types::ServerName;
 use rustnet_system::{Exception, Result};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
@@ -148,9 +147,7 @@ impl Target {
             answer => return Err(protocol_exception(format!("the answer {answer} to the request for SSL"))),
         }
         let Stream::Tcp(tcp) = stream else { return Ok(stream) };
-        let host = &self.settings.host;
-        let name = ServerName::try_from(host.clone())
-            .map_err(|_| Exception::argument("connection_string", format!("The host name '{host}' is invalid.")))?;
+        let name = tls::server_name(&self.settings)?;
         let stream = TlsConnector::from(config.clone()).connect(name, tcp).await.map_err(|e| {
             npgsql_exception("Exception while performing SSL handshake").with_inner(Exception::io(e.to_string()))
         })?;

@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use rustnet_system::{Exception, ExceptionKind, Result};
 use rustnet_threading::CancellationToken;
 use tokio::runtime::{Handle, Id};
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::connection_string::NpgsqlConnectionStringBuilder;
 use crate::connector::Target;
@@ -32,11 +32,12 @@ struct Idle {
     /// Counts how often the pool was cleared. A connection that is older
     /// doesn't come back.
     generation: u64,
+    /// Has read the certificates, which can be replaced later.
+    target: Option<Arc<Target>>,
 }
 
 pub(crate) struct Pool {
     settings: Arc<NpgsqlConnectionStringBuilder>,
-    target: OnceCell<Arc<Target>>,
     idle: Mutex<Idle>,
     /// One for each connection that is used.
     permits: Arc<Semaphore>,
@@ -62,7 +63,7 @@ impl Pool {
     fn new(settings: Arc<NpgsqlConnectionStringBuilder>) -> Self {
         let size = (settings.max_pool_size as usize).min(Semaphore::MAX_PERMITS);
         let permits = Arc::new(Semaphore::new(size));
-        Self { settings, target: OnceCell::new(), idle: Mutex::default(), permits }
+        Self { settings, idle: Mutex::default(), permits }
     }
 
     /// The pool for a connection string. Without pooling, it is a new one that
@@ -126,7 +127,7 @@ impl Pool {
             None => permit.await,
         };
         let permit = permit.map_err(|e| Exception::invalid_operation(e.to_string()))?;
-        let generation = {
+        let (generation, target) = {
             let mut idle = self.idle.lock();
             while let Some(session) = idle.sessions.pop() {
                 if !self.is_too_old(&session) && session.unpark() {
@@ -134,11 +135,27 @@ impl Pool {
                     return Ok(Lease { session, pool: self.clone(), generation, _permit: permit });
                 }
             }
-            idle.generation
+            (idle.generation, idle.target.clone())
         };
         let open = async {
-            let target = self.target.get_or_try_init(|| Target::new(self.settings.clone())).await?;
-            Ok::<_, Exception>((target.clone(), target.open().await?))
+            let target = match target {
+                Some(target) => target,
+                None => {
+                    let target = Target::new(self.settings.clone()).await?;
+                    let mut idle = self.idle.lock();
+                    if idle.generation == generation {
+                        idle.target = Some(target.clone());
+                    }
+                    target
+                }
+            };
+            let connector = target.open().await.inspect_err(|_| {
+                // Perhaps a certificate has expired, and there is a new one.
+                if self.settings.root_certificate.is_some() || self.settings.ssl_certificate.is_some() {
+                    self.idle.lock().target = None;
+                }
+            })?;
+            Ok::<_, Exception>((target, connector))
         };
         let (target, connector) = match deadline {
             Some(deadline) => tokio::time::timeout_at(deadline, open).await.map_err(|_| timed_out())?,
@@ -168,6 +185,7 @@ impl Pool {
         let mut idle = self.idle.lock();
         idle.generation += 1;
         idle.sessions.clear();
+        idle.target = None;
     }
 
     /// `ClearPool`: closes the connections that aren't used. Those that are

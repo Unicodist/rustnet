@@ -125,6 +125,7 @@ impl Session {
             types: HashMap::new(),
             prepared: HashMap::new(),
             prepared_names: 0,
+            savepoints: Vec::new(),
             stale: Vec::new(),
             clock: 0,
         };
@@ -269,8 +270,8 @@ enum Expected {
     Known(Arc<Description>),
     /// `Bind` and `Execute` of the command.
     Execute(usize),
-    /// `Close` of a prepared statement.
-    Close,
+    /// `Close` of the prepared statement with this name.
+    Close(String),
 }
 
 struct Task {
@@ -280,10 +281,13 @@ struct Task {
     pool: std::sync::Weak<Pool>,
     status: Arc<Status>,
     state: State,
-    /// The types of the parameters of statements that have a `DateTime`.
+    /// The types of the parameters of statements that have a `DateTime`, or
+    /// `UNSPECIFIED` for those that weren't one.
     types: HashMap<Arc<str>, Arc<[Oid]>>,
     prepared: HashMap<Arc<str>, Prepared>,
     prepared_names: u64,
+    /// The names of the savepoints, as in the statements.
+    savepoints: Vec<String>,
     /// Prepared statements to close with the next batch.
     stale: Vec<String>,
     clock: u64,
@@ -319,6 +323,10 @@ impl Task {
                 }
             };
             match job {
+                // Cleaning up after a save that was dropped when it had already
+                // released its savepoint. An error would end the transaction.
+                Job::Run { batch, reply: None, .. }
+                    if Savepoint::of(&batch).is_some_and(|s| s.is_missing(&self.savepoints)) => {}
                 Job::Run { batch, cancellation, reply } => {
                     let result = self.run_batch(&batch, &cancellation).await;
                     if let Some(reply) = reply {
@@ -376,7 +384,8 @@ impl Task {
                  is in a pending local transaction. The Transaction property of the command has not been initialized.",
             ));
         }
-        let can_refuse = batch.kind != BatchKind::Rollback && !is_savepoint_statement(batch);
+        let savepoint = Savepoint::of(batch);
+        let can_refuse = batch.kind != BatchKind::Rollback && savepoint.is_none();
         // A canceled statement would end the transaction, and this one takes no
         // time.
         let can_cancel = can_refuse && !batch.commands.iter().any(|c| &*c.text == COMMIT);
@@ -404,6 +413,11 @@ impl Task {
         if has_stale_statement && batch.kind == BatchKind::Query && self.state == State::Ended {
             // Nothing has changed, so it can start again.
             (result, _) = self.send_batch(batch, cancellation, can_cancel).await;
+        }
+        if self.state == State::Ended {
+            self.savepoints.clear();
+        } else if let (Some(savepoint), None) = (savepoint, &result.error) {
+            savepoint.apply(&mut self.savepoints);
         }
         result
     }
@@ -462,6 +476,11 @@ impl Task {
                 }
             }
         }
+        // What the server has left out after an error is closed next time.
+        self.stale.extend(run.expected.drain(..).filter_map(|expected| match expected {
+            Expected::Close(name) => Some(name),
+            _ => None,
+        }));
         let mut has_stale_statement = false;
         let error = failure.map(|failure| match failure {
             Failure::Statement(error) => {
@@ -504,7 +523,7 @@ impl Task {
     async fn run_commands(&mut self, run: &mut Run<'_>, watch: &mut Watch<'_>) -> std::result::Result<(), Failure> {
         for name in std::mem::take(&mut self.stale) {
             frontend::close(b'S', &name, &mut self.connector.write).map_err(protocol_exception)?;
-            run.expected.push_back(Expected::Close);
+            run.expected.push_back(Expected::Close(name));
         }
         if let State::Starting(_) = self.state {
             let write = &mut self.connector.write;
@@ -553,7 +572,7 @@ impl Task {
             prepared.uses = prepared.uses.saturating_add(commands.len() as u32);
             prepared.last_used = self.clock;
             match &prepared.statement {
-                Some((name, description)) if fits(&types, &description.parameters) => {
+                Some((name, description)) if fits_prepared(commands, &types, &description.parameters) => {
                     let (name, description) = (name.clone(), description.clone());
                     run.expected.push_back(Expected::Known(description.clone()));
                     return self.bind(run, range, &name, &description.parameters);
@@ -573,8 +592,10 @@ impl Task {
         let statement = name.clone().unwrap_or_default();
 
         // The type of a `DateTime` depends on the column. The server knows it.
-        let is_unknown = types.contains(&None);
-        if let Some(known) = self.types.get(&first.text).filter(|known| is_unknown && known.len() == types.len()) {
+        // It is asked again if the values don't fit, because the column can have
+        // another type by now.
+        let known = self.types.get(&first.text).filter(|_| types.contains(&None));
+        if let Some(known) = known.filter(|known| fits(commands, &types, known)) {
             types.iter_mut().zip(known.iter()).for_each(|(t, known)| *t = t.or(Some(*known)));
         }
         let must_ask = types.contains(&None);
@@ -605,7 +626,10 @@ impl Task {
                 if self.types.len() >= MAX_REMEMBERED {
                     self.types.clear();
                 }
-                self.types.insert(first.text.clone(), targets.as_slice().into());
+                // Those that are null now can be a `DateTime` later.
+                let is_time = |t: &Oid| matches!(*t, oid::TIMESTAMP | oid::TIMESTAMPTZ);
+                let known = resolved.iter().map(|t| if is_time(t) { *t } else { oid::UNSPECIFIED });
+                self.types.insert(first.text.clone(), known.collect());
             }
             return self.bind(run, range, &statement, &targets);
         }
@@ -645,7 +669,7 @@ impl Task {
             oldest.uses = 0;
             if let Some((name, _)) = oldest.statement.take() {
                 frontend::close(b'S', &name, &mut self.connector.write).map_err(protocol_exception)?;
-                run.expected.push_back(Expected::Close);
+                run.expected.push_back(Expected::Close(name));
             }
         }
         Ok(true)
@@ -694,7 +718,7 @@ impl Task {
                     self.expect_complete(watch).await?;
                     watch.restart();
                 }
-                Expected::Close => match self.message(watch).await? {
+                Expected::Close(_) => match self.message(watch).await? {
                     Message::CloseComplete => {}
                     _ => return Err(unexpected("CloseComplete")),
                 },
@@ -872,12 +896,43 @@ impl Task {
     }
 }
 
-/// Whether the statement makes, keeps or undoes a savepoint. It runs even if
-/// it is canceled: what comes after it to clean up needs the savepoint, and
-/// would end the transaction without it.
-fn is_savepoint_statement(batch: &DbBatch) -> bool {
-    let [command] = &batch.commands[..] else { return false };
-    ["SAVEPOINT ", "RELEASE SAVEPOINT ", "ROLLBACK TO SAVEPOINT "].iter().any(|s| command.text.starts_with(s))
+/// A statement that makes, keeps or undoes a savepoint, with its name. It runs
+/// even if it is canceled: what comes after it to clean up needs the
+/// savepoint.
+#[derive(Clone, Copy)]
+enum Savepoint<'a> {
+    Create(&'a str),
+    Release(&'a str),
+    RollbackTo(&'a str),
+}
+
+impl<'a> Savepoint<'a> {
+    fn of(batch: &'a DbBatch) -> Option<Self> {
+        let [command] = &batch.commands[..] else { return None };
+        let after = |keyword| command.text.strip_prefix(keyword);
+        let release = || after("RELEASE SAVEPOINT ").map(Self::Release);
+        let rollback = || after("ROLLBACK TO SAVEPOINT ").map(Self::RollbackTo);
+        after("SAVEPOINT ").map(Self::Create).or_else(release).or_else(rollback)
+    }
+
+    /// Whether it needs a savepoint that isn't there.
+    fn is_missing(self, savepoints: &[String]) -> bool {
+        match self {
+            Self::Create(_) => false,
+            Self::Release(name) | Self::RollbackTo(name) => !savepoints.iter().any(|s| s == name),
+        }
+    }
+
+    /// Notes that it was successful.
+    fn apply(self, savepoints: &mut Vec<String>) {
+        let position = |name: &str| savepoints.iter().rposition(|s| s == name).unwrap_or(savepoints.len());
+        match self {
+            Self::Create(name) => savepoints.push(name.to_owned()),
+            // Those that were made after it are gone too.
+            Self::Release(name) => savepoints.truncate(position(name)),
+            Self::RollbackTo(name) => savepoints.truncate(position(name) + 1),
+        }
+    }
 }
 
 /// The batch that runs.
@@ -966,14 +1021,24 @@ fn merge_types(commands: &[DbCommand]) -> (usize, Vec<Option<Oid>>) {
     (count, merged.into_iter().map(|(merged, _)| merged).collect())
 }
 
-/// Whether a prepared statement can take parameters of these types.
-fn fits(types: &[Option<Oid>], prepared: &[Oid]) -> bool {
-    types.len() == prepared.len()
+/// Whether every `DateTime` of the commands can be sent as the type that is
+/// known for it.
+fn fits(commands: &[DbCommand], types: &[Option<Oid>], known: &[Oid]) -> bool {
+    let is_time = |t: Oid| matches!(t, oid::TIMESTAMP | oid::TIMESTAMPTZ);
+    types.len() == known.len()
+        && types.iter().zip(known).enumerate().filter(|(_, (t, _))| t.is_none()).all(|(index, (_, known))| {
+            is_time(*known)
+                && commands.iter().all(|c| c.parameters.get(index).is_none_or(|v| value::can_be_written_as(v, *known)))
+        })
+}
+
+/// Whether a prepared statement can take the parameters of the commands.
+fn fits_prepared(commands: &[DbCommand], types: &[Option<Oid>], prepared: &[Oid]) -> bool {
+    fits(commands, types, prepared)
         && types.iter().zip(prepared).all(|(t, prepared)| match t {
             // As text, which works for every type.
-            Some(oid::UNSPECIFIED) => true,
+            Some(oid::UNSPECIFIED) | None => true,
             Some(t) => t == prepared,
-            None => matches!(*prepared, oid::TIMESTAMP | oid::TIMESTAMPTZ),
         })
 }
 

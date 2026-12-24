@@ -83,6 +83,16 @@ pub(crate) fn date_time_type(value: &DbValue) -> Oid {
     }
 }
 
+/// Whether a `DateTime` has the kind for a type. The limits have none, because
+/// they become infinity.
+pub(crate) fn can_be_written_as(value: &DbValue, target: Oid) -> bool {
+    match value {
+        DbValue::DateTime(v) if v.ticks() == 0 || v.ticks() == DateTime::MAX_VALUE.ticks() => true,
+        DbValue::DateTime(v) => (v.kind() == DateTimeKind::Utc) == (target == oid::TIMESTAMPTZ),
+        _ => true,
+    }
+}
+
 pub(crate) fn parameter_format(value: &DbValue) -> i16 {
     if parameter_type(value) == Some(oid::UNSPECIFIED) { TEXT_FORMAT } else { BINARY_FORMAT }
 }
@@ -118,13 +128,13 @@ fn mantissa(value: Decimal) -> u128 {
     hi << 64 | mid << 32 | lo
 }
 
-/// Microseconds since 2000. The fraction of a microsecond is lost, as in
-/// .NET.
+/// Microseconds since 2000. The fraction of a microsecond is lost.
 fn put_timestamp(buffer: &mut BytesMut, ticks: i64) {
     buffer.put_i64(match ticks {
         0 => i64::MIN, // -infinity
         ticks if ticks == DateTime::MAX_VALUE.ticks() => i64::MAX,
-        ticks => (ticks - EPOCH_TICKS) / TICKS_PER_MICROSECOND,
+        // Down, also before 2000.
+        ticks => (ticks - EPOCH_TICKS).div_euclid(TICKS_PER_MICROSECOND),
     });
 }
 
@@ -151,9 +161,8 @@ pub(crate) fn write(value: &DbValue, target: Oid, buffer: &mut BytesMut) -> Resu
         DbValue::Binary(v) => buffer.put_slice(v),
         DbValue::Guid(v) => buffer.put_slice(&v.to_be_bytes()),
         DbValue::DateTime(v) => {
-            let is_limit = v.ticks() == 0 || v.ticks() == DateTime::MAX_VALUE.ticks();
-            let is_utc = v.kind() == DateTimeKind::Utc;
-            if !is_limit && target == oid::TIMESTAMPTZ && !is_utc {
+            let fits = can_be_written_as(value, target);
+            if !fits && target == oid::TIMESTAMPTZ {
                 return Err(Exception::argument(
                     "value",
                     format!(
@@ -163,7 +172,7 @@ pub(crate) fn write(value: &DbValue, target: Oid, buffer: &mut BytesMut) -> Resu
                     ),
                 ));
             }
-            if !is_limit && target != oid::TIMESTAMPTZ && is_utc {
+            if !fits {
                 return Err(Exception::argument(
                     "value",
                     "Cannot write DateTime with Kind=UTC to PostgreSQL type 'timestamp without time zone', consider \

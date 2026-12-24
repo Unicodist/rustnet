@@ -94,6 +94,18 @@ struct Verifier {
     provider: Arc<CryptoProvider>,
 }
 
+/// The name that the certificate must be for.
+pub(crate) fn server_name(settings: &NpgsqlConnectionStringBuilder) -> Result<ServerName<'static>> {
+    // An IPv6 address can have the network interface after it: `fe80::1%eth0`.
+    let host = settings.host.split_once('%').map_or(settings.host.as_str(), |(address, _)| address);
+    match ServerName::try_from(host.to_owned()) {
+        Ok(name) => Ok(name),
+        // Nobody looks at it. No name is sent for an address.
+        Err(_) if settings.ssl_mode != SslMode::VerifyFull => Ok(ServerName::from(std::net::Ipv4Addr::UNSPECIFIED)),
+        Err(_) => Err(Exception::argument("connection_string", format!("The host name '{host}' is invalid."))),
+    }
+}
+
 fn is_name_error(error: &rustls::Error) -> bool {
     matches!(
         error,
@@ -308,6 +320,20 @@ mod tests {
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
         let (client, _) = tokio::join!(client.connect("db".try_into().unwrap(), a), acceptor.accept(b));
         client.map(drop)
+    }
+
+    #[test]
+    fn names_of_servers() {
+        let name = |host: &str, mode| {
+            let mut settings = NpgsqlConnectionStringBuilder::new();
+            settings.host = host.into();
+            settings.ssl_mode = mode;
+            server_name(&settings).ok().map(|name| name.to_str().into_owned())
+        };
+        assert_eq!(name("db.example", SslMode::VerifyFull).unwrap(), "db.example");
+        assert_eq!(name("fe80::1%eth0", SslMode::VerifyFull).unwrap(), "fe80::1");
+        assert_eq!(name("db-", SslMode::VerifyCA).unwrap(), "0.0.0.0");
+        assert_eq!(name("db-", SslMode::VerifyFull), None);
     }
 
     #[tokio::test]

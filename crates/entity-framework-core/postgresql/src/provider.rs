@@ -284,8 +284,13 @@ impl IRelationalProvider for NpgsqlProvider {
                 return match result.await {
                     Ok(_) => Ok(true),
                     Err(error) if error.sql_state() == Some(PostgresErrorCodes::INVALID_CATALOG_NAME) => Ok(false),
-                    // Lost, not refused: a new connection tells more.
-                    Err(error) if !is_retry && error.is_transient() && error.sql_state().is_none() => {
+                    // Lost, not refused: a new connection tells more. The
+                    // server may have said that it closes it (57P01).
+                    Err(error)
+                        if !is_retry
+                            && error.is_transient()
+                            && error.sql_state().is_none_or(|state| state.starts_with("57P")) =>
+                    {
                         is_retry = true;
                         continue;
                     }
