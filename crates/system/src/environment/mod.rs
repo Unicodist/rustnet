@@ -23,6 +23,8 @@ use unix as sys;
 mod windows;
 #[cfg(windows)]
 use windows as sys;
+#[cfg(all(windows, target_env = "msvc"))]
+mod windows_symbols;
 
 #[cfg(not(any(unix, windows)))]
 mod other;
@@ -505,6 +507,8 @@ impl Environment {
     /// `RUST_BACKTRACE` says.
     #[inline(never)]
     pub fn stack_trace() -> String {
+        #[cfg(all(windows, target_env = "msvc"))]
+        windows_symbols::prepare();
         std::backtrace::Backtrace::force_capture().to_string()
     }
 

@@ -585,3 +585,29 @@ async fn a_failed_start_cannot_be_retried_without_its_middleware() {
     let second = app.start_async().await.unwrap_err();
     assert_eq!(first.message(), second.message());
 }
+
+#[tokio::test]
+async fn development_explains_errors() {
+    for (environment, detailed) in [("Development", true), ("Production", false)] {
+        let mut builder = WebApplication::create_builder_with_options(WebApplicationOptions {
+            environment_name: Some(environment.into()),
+            ..Default::default()
+        });
+        builder.logging().clear_providers();
+        builder.web_host().configure_kestrel(|options| {
+            options.listen(Ipv4Addr::LOCALHOST, 0);
+        });
+        let app = builder.build().unwrap();
+        app.map_get("/todos/{id}", |FromRoute(id): FromRoute<u32>| async move {
+            Err::<String, _>(Exception::invalid_operation(format!("no todo {id}")))
+        });
+        let url = start(&app).await;
+        for (path, status, reason) in [("/todos/7", "500", "no todo 7"), ("/todos/x", "400", "Failed to bind")] {
+            let request = format!("GET {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+            let text = raw(&url, &request).await;
+            assert!(text.starts_with(&format!("HTTP/1.1 {status}")), "{text}");
+            assert_eq!(text.contains(reason), detailed, "{text}");
+        }
+        app.stop_async().await.unwrap();
+    }
+}
