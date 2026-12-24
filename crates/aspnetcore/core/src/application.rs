@@ -195,11 +195,10 @@ impl WebApplication {
     /// `WebApplicationBuilder.ConfigureApplication`: puts routing before the
     /// application's middleware and its endpoints after it.
     fn build_pipeline(&self) -> Result<()> {
+        // Building uses up the middleware, so a failure is final: starting
+        // again must not run the application without it.
         let mut delegate = self.pipeline.delegate.lock();
-        if delegate.is_none() {
-            *delegate = Some(self.build_delegate()?);
-        }
-        Ok(())
+        delegate.get_or_insert_with(|| self.build_delegate()).as_ref().map(|_| ()).map_err(Clone::clone)
     }
 
     fn build_delegate(&self) -> Result<RequestDelegate> {

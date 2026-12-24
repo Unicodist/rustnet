@@ -139,6 +139,26 @@ impl ResponseState {
         std::mem::take(&mut self.on_completed)
     }
 
+    pub fn take_on_starting(&mut self) -> Vec<StartingCallback> {
+        std::mem::take(&mut self.on_starting)
+    }
+
+    /// `VerifyResponseContentLength`: fails if the finished response is
+    /// shorter than its `Content-Length`.
+    pub fn check_length(&self) -> Result<()> {
+        if self.discard || !self.allows_body() {
+            return Ok(());
+        }
+        let length = if self.started { self.declared_length } else { content_length(&self.headers) };
+        match length.filter(|length| self.written < *length) {
+            Some(length) => Err(Exception::invalid_operation(format!(
+                "Response Content-Length mismatch: too few bytes written ({} of {length}).",
+                self.written
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Whether the status code allows a body.
     pub fn allows_body(&self) -> bool {
         !matches!(self.status_code, 100..=199 | 204 | 205 | 304)
@@ -838,19 +858,15 @@ impl HttpResponse {
     pub async fn write_as_json_async<T: Serialize + ?Sized>(&self, value: &T) -> Result<()> {
         let json = crate::json::serialize(value);
         let json = json?;
-        self.write_content(Some(crate::json::CONTENT_TYPE), json, false).await
+        self.write_content(crate::json::CONTENT_TYPE, json, false).await
     }
 
-    /// Writes a complete body, setting its length and, unless `replace` is
-    /// false and one is set, its content type.
-    pub(crate) async fn write_content(&self, content_type: Option<&str>, body: Bytes, replace: bool) -> Result<()> {
-        if !self.has_started() {
-            if let Some(content_type) = content_type.filter(|_| replace || self.content_type().is_none()) {
-                self.set_content_type(content_type)?;
-            }
-            if self.context.lock_response().allows_body() {
-                self.set_content_length(Some(body.len() as u64))?;
-            }
+    /// Writes a body, setting its content type unless `replace` is false
+    /// and one is set. More can be written after it, so its length is not
+    /// declared; the server adds it if the response ends without waiting.
+    pub(crate) async fn write_content(&self, content_type: &str, body: Bytes, replace: bool) -> Result<()> {
+        if !self.has_started() && (replace || self.content_type().is_none()) {
+            self.set_content_type(content_type)?;
         }
         self.write_bytes_async(body).await
     }

@@ -125,6 +125,8 @@ async fn bad_requests_are_refused() {
         ("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", "400"),
         ("nonsense\r\n\r\n", "400"),
         ("GET / HTTP/1.0\r\n\r\n", "200"),
+        ("GET / HTTP/1.0\r\nHost: a\r\n\r\n", "200"),
+        ("GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n", "400"),
     ] {
         let text = raw(&url, request).await;
         let (version, rest) = text.split_once(' ').unwrap_or_default();
@@ -477,4 +479,70 @@ fn run_works_without_a_runtime() -> Result<()> {
     let lifetime = app.lifetime().clone();
     let _registration = lifetime.application_started().register(move || lifetime.stop_application());
     app.run()
+}
+
+#[tokio::test]
+async fn the_connection_decides_the_scheme() {
+    let app = app();
+    app.map_get("/x", |context: HttpContext| {
+        let request = context.request();
+        format!("{} {} {}{}", request.scheme(), request.host(), request.path(), request.query_string())
+    });
+    app.map_get("~/root", || "root");
+    let url = start(&app).await;
+    let text = raw(&url, "GET https://evil:1/x?a=b HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n").await;
+    assert!(text.ends_with("http evil:1 /x?a=b"), "{text}");
+    assert_eq!(client().get_string_async(format!("{url}/root")).await.unwrap(), "root");
+}
+
+#[tokio::test]
+async fn slow_clients_get_the_whole_response() {
+    const SIZE: usize = 32 * 1024 * 1024;
+    let mut builder = builder();
+    builder.web_host().configure_kestrel(|options| {
+        options.limits.keep_alive_timeout = Duration::from_millis(200);
+        options.limits.request_headers_timeout = Duration::from_millis(200);
+    });
+    let app = builder.build().unwrap();
+    app.map_get("/", || Results::bytes(vec![b'x'; SIZE], "text/plain"));
+    let url = start(&app).await;
+    let mut stream = connect(&url).await;
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").await.unwrap();
+    sleep(Duration::from_millis(800)).await;
+    let text = read_to_close(&mut stream).await;
+    let body = text.split_once("\r\n\r\n").unwrap().1;
+    assert_eq!(body.len(), SIZE);
+}
+
+#[tokio::test]
+async fn timeouts_can_be_turned_off() {
+    let mut builder = builder();
+    builder.web_host().configure_kestrel(|options| {
+        options.limits.keep_alive_timeout = Duration::MAX;
+        options.limits.request_headers_timeout = Duration::MAX;
+    });
+    let app = builder.build().unwrap();
+    app.map_get("/", || "ok");
+    let url = start(&app).await;
+    assert_eq!(client().get_string_async(url).await.unwrap(), "ok");
+}
+
+#[tokio::test]
+async fn a_failed_start_cannot_be_retried_without_its_middleware() {
+    struct Missing;
+    #[derive(Injectable)]
+    struct Check {
+        _missing: Arc<Missing>,
+    }
+    impl IMiddleware for Check {
+        async fn invoke_async(self: Arc<Self>, context: HttpContext, next: RequestDelegate) -> Result<()> {
+            next.invoke(context).await
+        }
+    }
+    let app = app();
+    app.use_middleware::<Check>();
+    app.map_get("/", || "unchecked");
+    let first = app.start_async().await.unwrap_err();
+    let second = app.start_async().await.unwrap_err();
+    assert_eq!(first.message(), second.message());
 }

@@ -3,6 +3,7 @@
 use crate::options::KestrelServerLimits;
 use bytes::Bytes;
 use http::header::{HOST, HeaderValue, SERVER};
+use http::uri::{Scheme, Uri};
 use http_body::{Body, Frame, SizeHint};
 use hyper::body::Incoming;
 use hyper::rt::{Read, ReadBufCursor, Write};
@@ -41,11 +42,13 @@ pub(crate) struct Shared {
 #[derive(Clone, Copy)]
 enum Phase {
     /// For a request to begin.
-    Idle(Instant),
+    Idle(Option<Instant>),
     /// For the rest of a request's headers.
-    Headers(Instant),
+    Headers(Option<Instant>),
     /// For the application, which has no time limit.
     Busy,
+    /// For the client to take the end of a response.
+    Sending,
 }
 
 struct Timeouts {
@@ -56,13 +59,20 @@ struct Timeouts {
 
 impl Timeouts {
     fn idle(&self) {
-        *self.phase.lock() = Phase::Idle(Instant::now() + self.keep_alive);
+        *self.phase.lock() = Phase::Idle(Instant::now().checked_add(self.keep_alive));
+    }
+
+    /// Everything written has been handed to the socket.
+    fn flushed(&self) {
+        if matches!(*self.phase.lock(), Phase::Sending) {
+            self.idle();
+        }
     }
 
     fn received(&self) {
         let mut phase = self.phase.lock();
         if matches!(*phase, Phase::Idle(_)) {
-            *phase = Phase::Headers(Instant::now() + self.headers);
+            *phase = Phase::Headers(Instant::now().checked_add(self.headers));
         }
     }
 
@@ -70,10 +80,14 @@ impl Timeouts {
         *self.phase.lock() = Phase::Busy;
     }
 
+    fn sending(&self) {
+        *self.phase.lock() = Phase::Sending;
+    }
+
     fn deadline(&self) -> Option<Instant> {
         match *self.phase.lock() {
-            Phase::Idle(deadline) | Phase::Headers(deadline) => Some(deadline),
-            Phase::Busy => None,
+            Phase::Idle(deadline) | Phase::Headers(deadline) => deadline,
+            Phase::Busy | Phase::Sending => None,
         }
     }
 }
@@ -162,7 +176,12 @@ impl Write for TimedIo {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_flush(cx)
+        // hyper flushes the socket once its own buffer is empty.
+        let result = Pin::new(&mut self.io).poll_flush(cx);
+        if result.is_ready() {
+            self.timeouts.flushed();
+        }
+        result
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -197,25 +216,34 @@ impl Service<hyper::Request<Incoming>> for Requests {
 
     fn call(&self, request: hyper::Request<Incoming>) -> Respond {
         self.timeouts.busy();
-        let idle = IdleOnDrop(self.timeouts.clone());
+        let sending = SendingOnDrop(self.timeouts.clone());
         let add_server_header = self.shared.add_server_header;
         // HTTP/1.1 requires exactly one Host. Proxies may read two apart.
         let mut hosts = request.headers().get_all(HOST).iter();
-        let bad_host = request.version() == http::Version::HTTP_11 && hosts.next().is_none() || hosts.next().is_some();
+        let (host, another) = (hosts.next(), hosts.next());
+        let bad_host = (request.version() == http::Version::HTTP_11 && host.is_none()) || another.is_some();
         if bad_host {
-            return Respond { process: None, add_server_header, idle: Some(idle) };
+            return Respond { process: None, add_server_header, sending: Some(sending) };
         }
         let limit = self.shared.limits.max_request_body_size;
-        let request = request.map(|body| {
+        let mut request = request.map(|body| {
             if body.is_end_stream() {
                 RequestBody::empty()
             } else {
                 RequestBody::from_body(IncomingBody(body)).with_limit(limit)
             }
         });
+        if request.uri().scheme().is_some_and(|scheme| *scheme != Scheme::HTTP) {
+            // The client wrote this. What counts is that the connection is
+            // not encrypted.
+            let mut target = std::mem::take(request.uri_mut()).into_parts();
+            target.scheme = Some(Scheme::HTTP);
+            // Only the scheme changed, so the parts still fit together.
+            *request.uri_mut() = Uri::from_parts(target).unwrap_or_default();
+        }
         let number = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
         let process = self.shared.application.process_request(request, self.info.clone(), number);
-        Respond { process: Some(process), add_server_header, idle: Some(idle) }
+        Respond { process: Some(process), add_server_header, sending: Some(sending) }
     }
 }
 
@@ -223,7 +251,7 @@ struct Respond {
     /// `None` answers 400.
     process: Option<ProcessRequest>,
     add_server_header: bool,
-    idle: Option<IdleOnDrop>,
+    sending: Option<SendingOnDrop>,
 }
 
 impl Future for Respond {
@@ -239,8 +267,8 @@ impl Future for Respond {
                 response
             }
         };
-        let idle = self.idle.take();
-        let mut response = response.map(|body| TimedBody { body, failure: None, _idle: idle });
+        let sending = self.sending.take();
+        let mut response = response.map(|body| TimedBody { body, failure: None, _sending: sending });
         if self.add_server_header {
             response.headers_mut().entry(SERVER).or_insert(HeaderValue::from_static("Kestrel"));
         }
@@ -248,12 +276,13 @@ impl Future for Respond {
     }
 }
 
-/// Starts the keep-alive timeout when a response is complete.
-struct IdleOnDrop(Arc<Timeouts>);
+/// Notes when hyper has taken the whole response. The keep-alive timeout
+/// starts when the socket has it too, however long the client takes.
+struct SendingOnDrop(Arc<Timeouts>);
 
-impl Drop for IdleOnDrop {
+impl Drop for SendingOnDrop {
     fn drop(&mut self) {
-        self.0.idle();
+        self.0.sending();
     }
 }
 
@@ -261,7 +290,7 @@ struct TimedBody {
     body: Option<ResponseBody>,
     /// Why the response broke off, until what came before it is sent.
     failure: Option<ResponseAborted>,
-    _idle: Option<IdleOnDrop>,
+    _sending: Option<SendingOnDrop>,
 }
 
 impl Body for TimedBody {

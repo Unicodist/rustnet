@@ -98,6 +98,15 @@ impl Entry {
         let mut text = String::new();
         for part in self.prefixes.iter().map(|group| &group.prefix).chain([&self.pattern]) {
             // `RoutePatternFactory.Combine`: one slash between the parts.
+            // `~/` also means the root.
+            let part = match part.strip_prefix('~') {
+                Some(rest) if rest.starts_with('/') => rest,
+                Some(_) => {
+                    RoutePattern::parse(part)?; // fails
+                    part
+                }
+                None => part,
+            };
             let part = part.strip_prefix('/').unwrap_or(part);
             if !part.is_empty() {
                 if !text.ends_with('/') {

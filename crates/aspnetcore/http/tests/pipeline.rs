@@ -379,3 +379,104 @@ async fn results_write_their_response() {
     }
     assert_eq!(run(Results::stream(Two(0), "a/b")).await, (200, Some("a/b".into()), "12".into()));
 }
+
+/// Counts its drops, to show that a request's services are released.
+struct Released(Arc<AtomicU32>);
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_request_releases_its_context() {
+    let released = Arc::new(AtomicU32::new(0));
+    let flag = released.clone();
+    let app = start(move |app| {
+        app.run_terminal(move |context| {
+            let flag = flag.clone();
+            async move {
+                context.items().set("resource", Released(flag));
+                let response = context.response();
+                context.response().on_starting(move || async move { response.headers().set("X-A", "1") })?;
+                Err(Exception::invalid_operation("no"))
+            }
+        });
+    });
+    assert_eq!(app.get("/").await, "500");
+    assert_eq!(released.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn panics_in_callbacks_are_contained() {
+    let completed = Arc::new(AtomicU32::new(0));
+    let count = completed.clone();
+    let app = start(move |app| {
+        app.run_terminal(move |context| {
+            let count = count.clone();
+            async move {
+                let response = context.response();
+                if context.request().path() == "/starting" {
+                    return response.on_starting(|| async { panic!("starting") });
+                }
+                response.on_completed(move || async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                });
+                // Runs first.
+                response.on_completed(|| async { panic!("completed") });
+                Ok(())
+            }
+        });
+    });
+    assert_eq!(app.get("/starting").await, "500");
+    assert_eq!(app.get("/completed").await, "200");
+    app.app.wait_for_detached_requests().await;
+    assert_eq!(completed.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn content_length_must_be_met_and_json_can_be_appended_to() {
+    let app = start(|app| {
+        app.run_terminal(|context| async move {
+            let response = context.response();
+            if context.request().path() == "/lines" {
+                for i in 0..2 {
+                    response.write_as_json_async(&i).await?;
+                    response.write_async("\n").await?;
+                }
+                return Ok(());
+            }
+            response.set_content_length(Some(5))
+        });
+    });
+    assert_eq!(app.get("/lines").await, "200 0\n1");
+    assert_eq!(app.get("/short").await, "500");
+    let (parts, _) = app.send("HEAD", "/short").await;
+    assert_eq!((parts.status.as_u16(), parts.headers["content-length"].to_str().unwrap()), (200, "5"));
+}
+
+#[tokio::test]
+async fn writes_after_the_response_do_not_wait() {
+    let (sender, receiver) = oneshot::channel();
+    let sender = Arc::new(Mutex::new(Some(sender)));
+    let app = start(move |app| {
+        app.run_terminal(move |context| {
+            let sender = sender.lock().unwrap().take().unwrap();
+            async move {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    for _ in 0..3 {
+                        context.response().write_bytes_async(vec![0; 100_000]).await?;
+                    }
+                    let _ = sender.send(());
+                    Ok::<_, Exception>(())
+                });
+                Ok(())
+            }
+        });
+    });
+    assert_eq!(app.get("/").await, "200");
+    tokio::time::timeout(Duration::from_secs(5), receiver).await.unwrap().unwrap();
+}

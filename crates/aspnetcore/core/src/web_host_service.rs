@@ -15,7 +15,7 @@ use std::sync::Arc;
 /// What `WebApplication` hands to the service.
 #[derive(Default)]
 pub(crate) struct Pipeline {
-    pub delegate: Mutex<Option<RequestDelegate>>,
+    pub delegate: Mutex<Option<Result<RequestDelegate>>>,
     pub urls: ServerAddresses,
 }
 
@@ -80,7 +80,7 @@ impl IHostedService for GenericWebHostService {
         Box::pin(async move {
             let delegate = self.pipeline.delegate.lock().clone().ok_or_else(|| {
                 Exception::invalid_operation("The web server starts with WebApplication::start_async().")
-            })?;
+            })??;
             let application = HostingApplication::new(delegate, self.scopes.clone(), &*self.loggers);
             self.server.clone().start_async(Arc::new(application), self.urls(), cancellation_token).await?;
             let addresses = self.server.addresses();

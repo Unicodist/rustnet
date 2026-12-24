@@ -49,13 +49,13 @@ impl IResult for () {
 
 impl IResult for String {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
-        context.response().write_content(Some(TEXT), self.into(), false).await
+        context.response().write_content(TEXT, self.into(), false).await
     }
 }
 
 impl IResult for &'static str {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
-        context.response().write_content(Some(TEXT), Bytes::from_static(self.as_bytes()), false).await
+        context.response().write_content(TEXT, Bytes::from_static(self.as_bytes()), false).await
     }
 }
 
@@ -74,7 +74,7 @@ impl<T: Serialize + Send> IResult for Json<T> {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         let body = json::serialize(&self.0)?;
         drop(self);
-        context.response().write_content(Some(json::CONTENT_TYPE), body, true).await
+        context.response().write_content(json::CONTENT_TYPE, body, true).await
     }
 }
 
@@ -82,6 +82,7 @@ type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
 enum Content {
     None,
+    Json(Bytes),
     Bytes(Bytes),
     Stream(ByteStream),
 }
@@ -107,7 +108,7 @@ impl HttpResult {
         match json::serialize(value) {
             Ok(body) if body == "null"[..] => {}
             Ok(body) => {
-                self.content = Content::Bytes(body);
+                self.content = Content::Json(body);
                 self.content_type = Some(json::CONTENT_TYPE.to_owned());
             }
             Err(error) => self.error = Some(error),
@@ -156,7 +157,16 @@ impl IResult for HttpResult {
         }
         match self.content {
             Content::None => Ok(()),
-            Content::Bytes(body) => response.write_content(self.content_type.as_deref(), body, true).await,
+            Content::Json(body) => {
+                response.write_content(self.content_type.as_deref().unwrap_or(json::CONTENT_TYPE), body, true).await
+            }
+            Content::Bytes(body) => {
+                if let Some(content_type) = &self.content_type {
+                    response.set_content_type(content_type)?;
+                }
+                response.set_content_length(Some(body.len() as u64))?;
+                response.write_bytes_async(body).await
+            }
             Content::Stream(stream) => {
                 if let Some(content_type) = &self.content_type {
                     response.set_content_type(content_type)?;

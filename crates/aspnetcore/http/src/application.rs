@@ -157,8 +157,16 @@ impl Run {
         let mut result = task.await;
         let response = self.context.response();
         if result.is_ok() {
+            result = self.context.lock_response().check_length();
+        }
+        if result.is_ok() && !response.has_started() {
             // Runs the OnStarting callbacks of a response nobody wrote to.
-            result = response.start_async().await;
+            let response = response.clone();
+            let start: HttpTask = Box::pin(async move { response.start_async().await });
+            result = CatchUnwind(Ok(start), self.context.clone()).await;
+            if result.is_ok() {
+                result = self.context.lock_response().check_length();
+            }
         }
         if let Err(exception) = result {
             self.handle(&exception);
@@ -219,6 +227,10 @@ impl Run {
             );
         }
         let mut response = self.context.lock_response();
+        // They won't run, and usually hold the context that holds them.
+        // Dropped after the lock is released, as they are the user's.
+        let _callbacks = response.take_on_starting();
+        let mut response = response;
         if response.started {
             response.failed = true;
         } else {
@@ -288,7 +300,8 @@ impl Execution {
         let (context, logger) = (self.context, self.server);
         self.tracker.spawn(async move {
             for callback in callbacks.into_iter().rev() {
-                if let Err(exception) = callback().await {
+                let task: HttpTask = Box::pin(async move { callback().await });
+                if let Err(exception) = CatchUnwind(Ok(task), context.clone()).await {
                     log_error!(
                         logger,
                         exception = &exception,
@@ -362,6 +375,7 @@ impl Future for ProcessRequest {
             return Poll::Pending;
         }
         if state.failed {
+            state.discard_buffer();
             drop(state);
             if let Some(execution) = self.0.take().filter(|_| finished) {
                 execution.completed();
@@ -476,6 +490,9 @@ impl Drop for ResponseBody {
     fn drop(&mut self) {
         if let Some(execution) = self.execution.take() {
             execution.detach();
+        } else if let Some(context) = &self.context {
+            // Don't hold up a task that still writes.
+            context.lock_response().discard_buffer();
         }
     }
 }

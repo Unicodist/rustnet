@@ -49,7 +49,8 @@ impl KestrelServerOptions {
     }
 }
 
-/// `KestrelServerLimits`, with .NET's defaults.
+/// `KestrelServerLimits`, with .NET's defaults. `Duration::MAX` turns a
+/// timeout off.
 #[derive(Debug, Clone)]
 pub struct KestrelServerLimits {
     /// `MaxRequestBodySize`: 30,000,000 bytes. Reading a larger body fails

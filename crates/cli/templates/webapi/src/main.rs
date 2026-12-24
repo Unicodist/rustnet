@@ -26,7 +26,7 @@ async fn get_weather_forecast() -> Result<Json<Vec<WeatherForecast>>> {
             today.add_days(day)?,
             Random::shared().next_min_max(-20, 55)?,
             SUMMARIES[Random::shared().next_max(SUMMARIES.len() as i32)? as usize],
-        ));
+        )?);
     }
     Ok(Json(forecast))
 }
@@ -41,8 +41,8 @@ struct WeatherForecast {
 }
 
 impl WeatherForecast {
-    fn new(date: DateOnly, temperature_c: i32, summary: &'static str) -> Self {
+    fn new(date: DateOnly, temperature_c: i32, summary: &'static str) -> Result<Self> {
         let temperature_f = 32 + (f64::from(temperature_c) / 0.5556) as i32;
-        Self { date: date.to_string(), temperature_c, temperature_f, summary }
+        Ok(Self { date: date.to_string_format("yyyy-MM-dd")?, temperature_c, temperature_f, summary })
     }
 }

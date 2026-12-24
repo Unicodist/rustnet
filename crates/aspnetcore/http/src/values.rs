@@ -6,6 +6,8 @@ use rustnet_system::{Exception, Result};
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::forward_to_deserialize_any;
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
 
 /// Compares names like `StringComparison.OrdinalIgnoreCase`.
@@ -14,6 +16,20 @@ pub(crate) fn eq_ignore_case(a: &str, b: &str) -> bool {
         return a.eq_ignore_ascii_case(b);
     }
     a.chars().flat_map(char::to_uppercase).eq(b.chars().flat_map(char::to_uppercase))
+}
+
+/// A name that is equal for names [`eq_ignore_case`] says are equal.
+fn fold_case(name: &str) -> Cow<'_, str> {
+    if !name.is_ascii() {
+        // An ASCII name never equals one that isn't.
+        let upper: String = name.chars().flat_map(char::to_uppercase).collect();
+        return Cow::Owned(if upper.is_ascii() { format!("\u{0}{upper}") } else { upper });
+    }
+    if name.bytes().any(|byte| byte.is_ascii_lowercase()) {
+        Cow::Owned(name.to_ascii_uppercase())
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 
 /// Where values come from: names the source in errors and picks the rule
@@ -116,6 +132,9 @@ impl<'a> Pairs<'a> {
     /// to the struct's fields and drops the others.
     fn group(self, fields: Option<&'static [&'static str]>) -> Grouped<'a> {
         let mut groups: Vec<(&'a str, Vec<&'a str>)> = Vec::new();
+        // The client chooses how many names there are: don't search them
+        // one by one.
+        let mut indexes: HashMap<Cow<'a, str>, usize> = HashMap::with_capacity(self.pairs.len().min(64));
         for (name, value) in self.pairs {
             let name = match fields {
                 Some(fields) => match fields.iter().find(|field| self.source.matches(field, name)) {
@@ -124,9 +143,12 @@ impl<'a> Pairs<'a> {
                 },
                 None => name,
             };
-            match groups.iter_mut().find(|(existing, _)| eq_ignore_case(existing, name)) {
-                Some((_, values)) => values.push(value),
-                None => groups.push((name, vec![value])),
+            match indexes.entry(fold_case(name)) {
+                Entry::Occupied(index) => groups[*index.get()].1.push(value),
+                Entry::Vacant(index) => {
+                    index.insert(groups.len());
+                    groups.push((name, vec![value]));
+                }
             }
         }
         Grouped { groups: groups.into_iter(), current: None }
@@ -592,5 +614,19 @@ mod tests {
         assert_eq!((order.id, order.format), (7, None));
         let error = from_route::<String>(&parameters, &mut 2).unwrap_err();
         assert_eq!(error.message(), "Required parameter \"format\" was not provided from route.");
+    }
+
+    #[test]
+    fn many_names_group_quickly() {
+        let names: Vec<String> = (0..50_000).map(|i| format!("n{i}")).collect();
+        let pairs = names.iter().map(|name| (name.as_str(), "1")).collect();
+        let started = std::time::Instant::now();
+        let map: std::collections::HashMap<String, String> = from_pairs(ValueSource::Query, pairs).unwrap();
+        assert_eq!(map.len(), names.len());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+
+        let map: std::collections::HashMap<String, Vec<String>> =
+            from_pairs(ValueSource::Query, vec![("Tag", "a"), ("tAG", "b"), ("é", "c"), ("É", "d")]).unwrap();
+        assert_eq!((map["Tag"].len(), map["é"].len()), (2, 2));
     }
 }
