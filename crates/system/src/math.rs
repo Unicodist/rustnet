@@ -96,13 +96,10 @@ pub trait MathBigMul: sealed::Sealed + Sized {
 /// The types the rounding functions of [`Math`] accept: `f32`, `f64` and
 /// [`Decimal`].
 pub trait MathRound: sealed::Sealed + Sized {
-    /// What rounding to a number of decimal places returns: `T` for floats
-    /// and `Result<T>` for `Decimal`, which has 28 at most.
-    type Rounded;
     #[doc(hidden)]
     fn math_round(this: Self, mode: MidpointRounding) -> Self;
     #[doc(hidden)]
-    fn math_round_digits(this: Self, digits: u32, mode: MidpointRounding) -> Self::Rounded;
+    fn math_round_digits(this: Self, digits: u32, mode: MidpointRounding) -> Self;
 }
 
 macro_rules! unary_ops {
@@ -153,7 +150,7 @@ macro_rules! declare_unary {
         /// `f32` and `f64`, the types of the floating-point [`Math`] functions
         /// (`Math` for `double`, `MathF` for `float`). Each function calls the
         /// type's own implementation, so `f32` results match `MathF`.
-        pub trait MathFloat: MathRound<Rounded = Self> + FloatDigits + PartialOrd {
+        pub trait MathFloat: MathRound + FloatDigits + PartialOrd {
             #[doc(hidden)]
             const INTEGER_BOUNDARY: Self;
             #[doc(hidden)]
@@ -287,7 +284,6 @@ macro_rules! float_impls {
             }
         }
         impl MathRound for $t {
-            type Rounded = $t;
             fn math_round(this: Self, mode: MidpointRounding) -> Self {
                 match mode {
                     MidpointRounding::ToEven => this.round_ties_even(),
@@ -419,12 +415,11 @@ impl MathMinMax for Decimal {
 }
 
 impl MathRound for Decimal {
-    type Rounded = Result<Decimal>;
     fn math_round(this: Self, mode: MidpointRounding) -> Self {
         this.round_mode(mode)
     }
-    fn math_round_digits(this: Self, digits: u32, mode: MidpointRounding) -> Result<Decimal> {
-        this.round_digits_mode(digits, mode)
+    fn math_round_digits(this: Self, digits: u32, mode: MidpointRounding) -> Self {
+        this.round_digits_mode(digits, mode).unwrap_or(this)
     }
 }
 
@@ -619,14 +614,14 @@ impl Math {
     /// even. Floats round on the exact binary value, so `2.675` rounds to
     /// `2.67`.
     ///
-    /// The result is a `Result` for a [`Decimal`]: it fails with
-    /// `ArgumentOutOfRangeException` for more than 28 digits.
-    pub fn round_digits<T: MathRound>(value: T, digits: u32) -> T::Rounded {
+    /// A [`Decimal`] has at most 28 decimal places, so more digits return it
+    /// unchanged; [`Decimal::round_digits`] fails like .NET instead.
+    pub fn round_digits<T: MathRound>(value: T, digits: u32) -> T {
         T::math_round_digits(value, digits, MidpointRounding::ToEven)
     }
 
     /// `Math.Round(value, digits, mode)`
-    pub fn round_digits_mode<T: MathRound>(value: T, digits: u32, mode: MidpointRounding) -> T::Rounded {
+    pub fn round_digits_mode<T: MathRound>(value: T, digits: u32, mode: MidpointRounding) -> T {
         T::math_round_digits(value, digits, mode)
     }
 

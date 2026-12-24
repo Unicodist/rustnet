@@ -207,11 +207,12 @@ fn rounding() {
         (ToPositiveInfinity, "2.5", "-2.4"),
     ];
     for (mode, positive, negative) in expected {
-        assert_eq!(text(Math::round_digits_mode(decimal!(2.45), 1, mode)), positive);
-        assert_eq!(text(Math::round_digits_mode(decimal!(-2.45), 1, mode)), negative);
+        assert_eq!(Math::round_digits_mode(decimal!(2.45), 1, mode).to_string(), positive);
+        assert_eq!(Math::round_digits_mode(decimal!(-2.45), 1, mode).to_string(), negative);
     }
-    assert_eq!(text(Math::round_digits(decimal!(1.5), 3)), "1.5");
-    assert!(Math::round_digits(decimal!(1.5), 29).unwrap_err().is(&ExceptionKind::ArgumentOutOfRangeException));
+    assert_eq!(Math::round_digits(decimal!(1.5), 3).to_string(), "1.5");
+    assert_eq!(Math::round_digits(decimal!(1.5), 29), decimal!(1.5));
+    assert!(decimal!(1.5).round_digits(29).unwrap_err().is(&ExceptionKind::ArgumentOutOfRangeException));
     assert_eq!(Math::round(decimal!(2.5)), 2);
     assert_eq!(Math::floor(decimal!(-2.1)), -3);
     assert_eq!(Math::ceiling(decimal!(-2.9)), -2);

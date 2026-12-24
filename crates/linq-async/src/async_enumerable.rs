@@ -843,12 +843,11 @@ pub trait IAsyncEnumerable: Stream + Sized {
         mut selector: impl FnMut(Self::Item) -> T,
     ) -> impl Future<Output = Result<T::Average>> {
         async move {
-            let sum = fold_while(self, (T::Average::default(), 0usize), |(mut sum, n), x| {
-                match selector(x).add_to(&mut sum) {
+            let sum =
+                fold_while(self, (T::Sum::default(), 0usize), |(mut sum, n), x| match selector(x).add_to(&mut sum) {
                     Ok(()) => ControlFlow::Continue((sum, n + 1)),
                     Err(e) => ControlFlow::Break(e),
-                }
-            });
+                });
             match sum.await {
                 ControlFlow::Break(e) => Err(e),
                 ControlFlow::Continue((_, 0)) => Err(no_elements()),

@@ -451,7 +451,7 @@ pub trait IEnumerable: Iterator + Sized {
     /// use rustnet_linq::prelude::*;
     /// use rustnet_system::decimal;
     ///
-    /// assert_eq!([1, 2].into_iter().average()?, 1.5);
+    /// assert_eq!([1i32, 2].into_iter().average()?, 1.5);
     /// assert_eq!([decimal!(0.1), decimal!(0.2)].into_iter().average()?, decimal!(0.15));
     /// # Ok::<(), rustnet_system::Exception>(())
     /// ```
@@ -464,7 +464,7 @@ pub trait IEnumerable: Iterator + Sized {
 
     /// `Average(selector)`
     fn average_by<T: Averageable>(mut self, mut selector: impl FnMut(Self::Item) -> T) -> Result<T::Average> {
-        let (sum, n) = self.try_fold((T::Average::default(), 0usize), |(mut sum, n), x| {
+        let (sum, n) = self.try_fold((T::Sum::default(), 0usize), |(mut sum, n), x| {
             selector(x).add_to(&mut sum)?;
             Ok::<_, Exception>((sum, n + 1))
         })?;
@@ -804,6 +804,8 @@ mod tests {
         assert_eq!(v.iter().average_by(|&x| Decimal::from(x)).unwrap(), decimal!(2.5));
         assert_eq!([decimal!(1.10), decimal!(2.20)].iter().sum::<Decimal>(), decimal!(3.3));
         assert!(Enumerable::empty::<Decimal>().average().is_err());
+        assert_eq!([(1i64 << 53) + 1, 1, 1].into_iter().average().unwrap(), 9_007_199_254_740_995.0 / 3.0);
+        assert_eq!([i64::MAX, i64::MIN].into_iter().average().unwrap(), -0.5);
         assert!([Decimal::MAX_VALUE; 2].into_iter().average().is_err(), "the sum overflows");
         assert_eq!(["a", "bb"].iter().sum_by(|s| s.len()), 3);
         assert_eq!(v.iter().copied().aggregate(|a, b| a * b).unwrap(), 24);
