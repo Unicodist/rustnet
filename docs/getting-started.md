@@ -90,7 +90,7 @@ So edits you make to the framework show up in your app on the next build.
 | `dotnet run -- --Greeter:Name=Bob` | `rustnet run -- --Greeter:Name=Bob` |
 | `dotnet run --environment Development` | `rustnet run -- --environment Development` |
 | `dotnet add package Microsoft.Extensions.Logging.Console` | `rustnet add package Microsoft.Extensions.Logging.Console` (turns on that rustnet feature) |
-| `dotnet add package Newtonsoft.Json` | `rustnet add package serde --features derive` (any crates.io crate) |
+| `dotnet add package Newtonsoft.Json` | `rustnet add package serde --features derive` (any crates.io crate); `JsonSerializer` is in `rustnet::system::text::json` |
 | `dotnet publish -c Release` | `rustnet publish` |
 | `dotnet clean` / `format` | `rustnet clean` / `format` |
 

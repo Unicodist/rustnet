@@ -4,7 +4,7 @@
 //! digits and the trailing zeros of `1.50`. `serde_json`'s raw values carry
 //! the text of the number instead.
 
-use super::{conversion_error, is_json, is_json_key, is_parameter};
+use super::{conversion_error, is_json, is_json_key, is_parameter, is_text_json};
 use crate::globalization::NumberStyles;
 use crate::{Decimal, INumberBase, Result};
 #[cfg(feature = "json")]
@@ -14,18 +14,25 @@ use serde::ser::{Serialize, Serializer};
 use std::any::type_name;
 use std::fmt;
 
+/// The newtype struct in which `rustnet-text-json` takes and gives the text
+/// of a number. Has to be the same as there.
+const NUMBER: &str = "$rustnet::json::Number";
+
 /// Writes a JSON number with all the digits of the value, like
 /// `System.Text.Json`: `1.50` stays `1.50`. A dictionary key, and any format
-/// other than `serde_json`'s, gets a string with the same digits.
+/// other than JSON, gets a string with the same digits.
 ///
 /// `serde_json::to_value` keeps the digits only up to the precision of a
 /// `serde_json::Number`.
 ///
-/// Needs the `serde` feature, and `json` to write JSON numbers.
+/// Needs the `serde` feature, and `json` for the numbers of `serde_json`.
 impl Serialize for Decimal {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.with_text(|text| {
             if is_json::<S::Error>() && !is_json_key::<S>() {
+                if is_text_json::<S::Error>() {
+                    return serializer.serialize_newtype_struct(NUMBER, text);
+                }
                 return json::write(text, serializer);
             }
             serializer.serialize_str(text)
@@ -41,10 +48,12 @@ impl Serialize for Decimal {
 /// Number types of other formats, such as TOML's floats, hold no more either:
 /// write a string there to keep every digit.
 ///
-/// Needs the `serde` feature, and `json` to read JSON.
+/// Needs the `serde` feature, and `json` for `serde_json`.
 impl<'de> Deserialize<'de> for Decimal {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if is_json::<D::Error>() {
+        if is_text_json::<D::Error>() {
+            deserializer.deserialize_newtype_struct(NUMBER, DecimalVisitor)
+        } else if is_json::<D::Error>() {
             json::read(deserializer)
         } else if is_buffered::<D>() {
             deserializer.deserialize_any(DecimalVisitor)

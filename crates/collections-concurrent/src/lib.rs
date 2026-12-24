@@ -45,6 +45,8 @@ mod blocking;
 #[cfg(not(loom))]
 mod dictionary;
 pub mod queue;
+#[cfg(feature = "serde")]
+mod serialization;
 mod stack;
 mod sync;
 

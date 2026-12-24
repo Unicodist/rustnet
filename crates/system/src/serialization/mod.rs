@@ -9,6 +9,7 @@
 //! Everywhere else (configuration, route and query values, YAML, ...) the
 //! same text is written, and reading takes whatever the type's `Parse` does.
 
+pub mod collections;
 mod day_of_week;
 mod decimal;
 mod iso;
@@ -26,13 +27,20 @@ use std::marker::PhantomData;
 use text::Text;
 
 /// Whether a serializer or deserializer with the error type `E` is one of
-/// `serde_json`'s (or wraps one, as `serde_path_to_error` does).
+/// `serde_json`'s (or wraps one, as `serde_path_to_error` does) or belongs to
+/// rustnet's `JsonSerializer`.
 ///
 /// By name, because this crate doesn't always depend on `serde_json`. The
-/// tests would notice if the name changed.
+/// tests would notice if a name changed.
 #[inline]
 fn is_json<E>() -> bool {
-    type_name::<E>() == "serde_json::error::Error"
+    type_name::<E>() == "serde_json::error::Error" || is_text_json::<E>()
+}
+
+/// Whether `E` is the error of `JsonSerializer`, in `rustnet-text-json`.
+#[inline]
+fn is_text_json<E>() -> bool {
+    type_name::<E>() == "rustnet_text_json::error::Error"
 }
 
 /// Whether `S` writes the keys of a JSON object, which have to be strings:

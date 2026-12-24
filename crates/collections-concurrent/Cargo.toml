@@ -12,6 +12,14 @@ crossbeam-utils.workspace = true
 hashbrown.workspace = true
 parking_lot.workspace = true
 rustnet-system.workspace = true
+serde = { workspace = true, optional = true }
+
+[features]
+## `Serialize` and `Deserialize` for the collections, as in `System.Text.Json`.
+serde = ["dep:serde", "rustnet-system/serde"]
+
+[dev-dependencies]
+serde_json = "1"
 
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"

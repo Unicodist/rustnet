@@ -39,6 +39,8 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features serde -- -D warnings
           cargo clippy -p rustnet --no-default-features --features json -- -D warnings
           cargo test -p rustnet-system --lib --features serde serialization
+          cargo clippy -p rustnet --no-default-features --features text-json -- -D warnings
+          cargo test -p rustnet-collections -p rustnet-collections-immutable -p rustnet-collections-concurrent --lib --features serde serialization
           cargo clippy -p rustnet --no-default-features --features collections -- -D warnings
           cargo clippy -p rustnet --no-default-features --features io -- -D warnings
           cargo clippy -p rustnet --no-default-features --features uri -- -D warnings

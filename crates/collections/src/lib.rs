@@ -32,6 +32,8 @@ pub mod linked_list;
 mod list;
 mod object_model;
 mod priority_queue;
+#[cfg(feature = "serde")]
+mod serialization;
 mod sets_queues;
 pub mod sorted_list;
 
