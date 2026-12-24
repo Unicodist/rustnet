@@ -268,3 +268,34 @@ async fn microsoft_entity_framework_core() -> rustnet::system::Result<()> {
     assert_eq!(db.blogs.find_async(1).await?.unwrap().read().url, "a");
     Ok(())
 }
+
+#[cfg(feature = "efcore-sqlite")]
+#[tokio::test]
+async fn microsoft_entity_framework_core_sqlite() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::entity_framework_core::{
+        DbContext, DbContextOptionsBuilder, DbSet, Entity, RelationalDatabaseFacadeExtensions,
+        SqliteDbContextOptionsExtensions,
+    };
+
+    #[derive(Entity, Default)]
+    struct Blog {
+        id: i32,
+        url: String,
+    }
+
+    #[derive(DbContext)]
+    struct BloggingContext {
+        context: DbContext,
+        blogs: DbSet<Blog>,
+    }
+
+    let connection = "Data Source=namespaces;Mode=Memory;Cache=Shared";
+    let options = DbContextOptionsBuilder::new().use_sqlite(connection).options();
+    let db = BloggingContext::new(options)?;
+    db.database().open_connection_async().await?;
+    assert!(db.database().ensure_created_async().await?);
+    db.blogs.add(Blog { url: "a".into(), ..Default::default() })?;
+    assert_eq!(db.save_changes_async().await?, 1);
+    assert_eq!(db.blogs.find_async(1).await?.unwrap().read().url, "a");
+    Ok(())
+}

@@ -654,3 +654,19 @@ async fn deleting_what_is_not_stored() -> Result<()> {
     assert!(fixture.urls().await.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn transactions_are_an_error() -> Result<()> {
+    let db = TestContext::new(Fixture::new().0)?;
+    let error = db.database().begin_transaction_async().await.unwrap_err();
+    assert_eq!(error.kind(), &ExceptionKind::InvalidOperationException);
+    assert!(error.message().starts_with("Transactions are not supported by the in-memory store."));
+    assert!(db.database().current_transaction().is_none());
+
+    // There is no transaction to end either, and the context still works.
+    assert!(db.database().commit_transaction_async().await.is_err());
+    assert!(db.database().rollback_transaction_async().await.is_err());
+    db.blogs.add(Blog { url: "a".into(), owner: Some("b".into()), ..Default::default() })?;
+    assert_eq!(db.save_changes_async().await?, 1);
+    Ok(())
+}

@@ -5,10 +5,10 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use rustnet_entity_framework_core::metadata::{EntityType, Model, Property};
 use rustnet_entity_framework_core::storage::{
-    DatabaseFuture, IDatabase, IDatabaseProvider, Query, SaveResult, UpdateEntry,
+    DatabaseFuture, IDatabase, IDatabaseProvider, IDbContextTransaction, Query, SaveResult, UpdateEntry,
 };
 use rustnet_entity_framework_core::{CoreOptions, DbValue};
-use rustnet_system::Result;
+use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
 use crate::store::{SaveOptions, Store};
@@ -66,5 +66,18 @@ impl IDatabase for InMemoryDatabase {
 
     fn can_connect<'a>(&'a self, _token: &'a CancellationToken) -> DatabaseFuture<'a, bool> {
         Box::pin(async move { Ok(true) })
+    }
+
+    fn begin_transaction<'a>(
+        &'a self,
+        _token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, Arc<dyn IDbContextTransaction>> {
+        // InMemoryEventId.TransactionIgnoredWarning, which is an error by default.
+        Box::pin(async {
+            Err(Exception::invalid_operation(
+                "Transactions are not supported by the in-memory store. \
+                 See https://go.microsoft.com/fwlink/?LinkId=800142",
+            ))
+        })
     }
 }

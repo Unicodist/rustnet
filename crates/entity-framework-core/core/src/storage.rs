@@ -1,10 +1,11 @@
 //! What a database provider implements, and what it is given.
 
+use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use rustnet_system::Result;
+use rustnet_system::{Exception, Guid, Result};
 use rustnet_threading::CancellationToken;
 
 use crate::change_tracking::EntityState;
@@ -13,6 +14,7 @@ use crate::options::CoreOptions;
 use crate::property_set::PropertySet;
 use crate::value::DbValue;
 
+pub use crate::context::OperationGuard;
 pub use crate::errors::{db_update_concurrency_exception, db_update_exception, format_properties, format_values};
 
 /// The future that the methods of [`IDatabase`] return.
@@ -69,6 +71,72 @@ pub trait IDatabase: Send + Sync {
 
     /// `CanConnect()`: whether the database is available.
     fn can_connect<'a>(&'a self, token: &'a CancellationToken) -> DatabaseFuture<'a, bool>;
+
+    /// `BeginTransaction()`: starts a transaction that the following
+    /// operations are part of, until it is committed or rolled back.
+    fn begin_transaction<'a>(
+        &'a self,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, Arc<dyn IDbContextTransaction>> {
+        let _ = token;
+        Box::pin(async { Err(Exception::not_supported("The database provider doesn't support transactions.")) })
+    }
+
+    /// `CurrentTransaction`: the transaction that was started and hasn't
+    /// ended.
+    fn current_transaction(&self) -> Option<Arc<dyn IDbContextTransaction>> {
+        None
+    }
+
+    /// What the provider's extensions of
+    /// [`DatabaseFacade`](crate::DatabaseFacade) work with. They get it with
+    /// [`DatabaseFacade::provider_services`](crate::DatabaseFacade::provider_services).
+    fn provider_services(&self) -> Option<&(dyn Any + Send + Sync)> {
+        None
+    }
+}
+
+/// `IDbContextTransaction`: a transaction of a provider. Applications use it
+/// through [`DbContextTransaction`](crate::DbContextTransaction).
+///
+/// Dropping one that hasn't ended rolls it back.
+pub trait IDbContextTransaction: Send + Sync {
+    /// `TransactionId`: identifies the transaction in the log.
+    fn transaction_id(&self) -> Guid;
+
+    /// `CommitAsync()`. If it fails and the transaction is still open, it can
+    /// be repeated.
+    fn commit<'a>(&'a self, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
+
+    /// `RollbackAsync()`
+    fn rollback<'a>(&'a self, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
+
+    /// `SupportsSavepoints`
+    fn supports_savepoints(&self) -> bool {
+        false
+    }
+
+    /// `CreateSavepointAsync(name)`
+    fn create_savepoint<'a>(&'a self, name: &'a str, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
+        let _ = (name, token);
+        savepoints_not_supported()
+    }
+
+    /// `RollbackToSavepointAsync(name)`
+    fn rollback_to_savepoint<'a>(&'a self, name: &'a str, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
+        let _ = (name, token);
+        savepoints_not_supported()
+    }
+
+    /// `ReleaseSavepointAsync(name)`
+    fn release_savepoint<'a>(&'a self, name: &'a str, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
+        let _ = (name, token);
+        savepoints_not_supported()
+    }
+}
+
+fn savepoints_not_supported<'a>() -> DatabaseFuture<'a, ()> {
+    Box::pin(async { Err(Exception::not_supported("Savepoints are not supported by the database provider in use.")) })
 }
 
 /// The rows to read.
