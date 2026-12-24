@@ -35,7 +35,7 @@ immutable = ["dep:rustnet-collections-immutable"]
 concurrent = ["dep:rustnet-collections-concurrent"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
-## `System.IO`
+## `System.IO`; with `threading`, also its asynchronous members (`File::read_all_text_async`, ...)
 io = ["dep:rustnet-io"]
 ## `System.Uri` and `System.UriBuilder` (IRI, IDN, IPv6, file paths, relative resolution)
 uri = ["dep:rustnet-uri"]
@@ -48,7 +48,7 @@ linq-async = ["linq", "dep:rustnet-linq-async"]
 dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
 ## `System.Threading`, `System.Threading.Tasks` and `System.Threading.Channels`:
 ## `Task`, `CancellationToken`, `SemaphoreSlim`, timers, `Channel` (pulls in Tokio).
-threading = ["dep:rustnet-threading", "rustnet-linq-async?/threading"]
+threading = ["dep:rustnet-threading", "rustnet-linq-async?/threading", "rustnet-io?/threading"]
 ## `Microsoft.Extensions.Primitives` (change tokens)
 primitives = ["dep:rustnet-extensions-primitives"]
 ## `Microsoft.Extensions.Options` (implies `dependency-injection` and `primitives`)
@@ -167,7 +167,7 @@ rustnet-aspnetcore = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "fs", "io-util"] }
 tokio-util = { version = "0.7", default-features = false }
 crossbeam-queue = "0.3"
 dashmap = "6"
@@ -209,6 +209,15 @@ required-features = ["concurrent"]
 name = "io"
 harness = false
 required-features = ["io"]
+
+[[bench]]
+name = "io_async"
+harness = false
+required-features = ["io", "threading"]
+
+[[example]]
+name = "async_file_io"
+required-features = ["io", "threading", "linq-async"]
 
 [[bench]]
 name = "system_uri"

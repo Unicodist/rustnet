@@ -32,20 +32,20 @@ use std::io::{Read, Write};
 /// ```
 pub struct File(());
 
-fn read_options() -> FileStreamOptions {
+pub(crate) fn read_options() -> FileStreamOptions {
     FileStreamOptions::new(FileMode::Open, FileAccess::Read)
         .with_share(FileShare::READ)
         .with_options(FileOptions::SEQUENTIAL_SCAN)
         .with_buffer_size(0)
 }
 
-fn write_options(mode: FileMode) -> FileStreamOptions {
+pub(crate) fn write_options(mode: FileMode) -> FileStreamOptions {
     FileStreamOptions::new(mode, FileAccess::Write).with_share(FileShare::READ).with_buffer_size(0)
 }
 
 /// Decodes a whole file's bytes the way `File.ReadAllText` does: a byte
 /// order mark wins over `encoding` and is stripped.
-fn decode(mut bytes: Vec<u8>, encoding: Encoding) -> String {
+pub(crate) fn decode(mut bytes: Vec<u8>, encoding: Encoding) -> String {
     match Encoding::detect_byte_order_mark(&bytes) {
         Some((detected, len)) => {
             bytes.drain(..len);
@@ -336,9 +336,6 @@ impl File {
 
     /// `File.GetCreationTimeUtc(path)`. A missing file reports
     /// 1601-01-01 UTC, as in .NET.
-    ///
-    /// The local-time variants (`GetCreationTime`) arrive with
-    /// `TimeZoneInfo` in a later phase.
     pub fn get_creation_time_utc(path: &str) -> Result<DateTime> {
         time_of(path, |s| s.creation_time)
     }
@@ -367,6 +364,36 @@ impl File {
     /// `File.SetLastWriteTimeUtc(path, value)`
     pub fn set_last_write_time_utc(path: &str, value: DateTime) -> Result<()> {
         file_system::set_time(&checked_full_path(path)?, TimeKind::LastWrite, value, Target::File)
+    }
+
+    /// `File.GetCreationTime(path)`: the local time, with `Kind` `Local`.
+    pub fn get_creation_time(path: &str) -> Result<DateTime> {
+        Ok(Self::get_creation_time_utc(path)?.to_local_time())
+    }
+
+    /// `File.GetLastAccessTime(path)`: the local time, with `Kind` `Local`.
+    pub fn get_last_access_time(path: &str) -> Result<DateTime> {
+        Ok(Self::get_last_access_time_utc(path)?.to_local_time())
+    }
+
+    /// `File.GetLastWriteTime(path)`: the local time, with `Kind` `Local`.
+    pub fn get_last_write_time(path: &str) -> Result<DateTime> {
+        Ok(Self::get_last_write_time_utc(path)?.to_local_time())
+    }
+
+    /// `File.SetCreationTime(path, value)`: an `Unspecified` value is a local time.
+    pub fn set_creation_time(path: &str, value: DateTime) -> Result<()> {
+        Self::set_creation_time_utc(path, value.to_universal_time())
+    }
+
+    /// `File.SetLastAccessTime(path, value)`: an `Unspecified` value is a local time.
+    pub fn set_last_access_time(path: &str, value: DateTime) -> Result<()> {
+        Self::set_last_access_time_utc(path, value.to_universal_time())
+    }
+
+    /// `File.SetLastWriteTime(path, value)`: an `Unspecified` value is a local time.
+    pub fn set_last_write_time(path: &str, value: DateTime) -> Result<()> {
+        Self::set_last_write_time_utc(path, value.to_universal_time())
     }
 
     /// `File.GetUnixFileMode(path)`. Throws `PlatformNotSupportedException`

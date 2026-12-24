@@ -1,7 +1,11 @@
 //! `System.IO.Stream`: the byte stream abstraction.
 
 use crate::error;
+#[cfg(feature = "threading")]
+use crate::io_future::{Cooperate, IoFuture};
 use rustnet_system::{Exception, IDisposable, Result};
+#[cfg(feature = "threading")]
+use rustnet_threading::CancellationToken;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 /// `System.IO.SeekOrigin`
@@ -47,6 +51,9 @@ pub const DEFAULT_COPY_BUFFER_SIZE: usize = 81_920;
 /// `std::io` methods carry the exception inside their `io::Error`, and `?`
 /// into [`rustnet_system::Result`] recovers it unchanged.
 ///
+/// Streams are `Send`, because async code moves them between threads.
+/// The `*_async` members need the `threading` feature.
+///
 /// ```
 /// use rustnet_io::{MemoryStream, Stream};
 /// use std::io::{Read, Write};
@@ -60,7 +67,7 @@ pub const DEFAULT_COPY_BUFFER_SIZE: usize = 81_920;
 /// assert_eq!(stream.read_byte()?, None);
 /// # Ok::<(), rustnet_system::Exception>(())
 /// ```
-pub trait Stream: Read + Write + Seek + IDisposable {
+pub trait Stream: Read + Write + Seek + IDisposable + Send {
     /// `CanRead`
     fn can_read(&self) -> bool;
 
@@ -131,10 +138,7 @@ pub trait Stream: Read + Write + Seek + IDisposable {
         throw_on_end_of_stream: bool,
     ) -> Result<usize> {
         if minimum_bytes > buffer.len() {
-            return Err(Exception::argument_out_of_range(
-                "minimumBytes",
-                format!("minimumBytes ('{minimum_bytes}') must be less than or equal to '{}'.", buffer.len()),
-            ));
+            return Err(minimum_too_large(minimum_bytes, buffer.len()));
         }
         let mut total = 0;
         while total < minimum_bytes {
@@ -177,9 +181,201 @@ pub trait Stream: Read + Write + Seek + IDisposable {
         }
     }
 
+    /// `ReadAsync(buffer)`: reads up to `buffer.len()` bytes and returns how
+    /// many were read; 0 means the end of the stream.
+    ///
+    /// The default runs the synchronous read right away, which suits streams
+    /// that never block. A stream over something slow should override this,
+    /// [`write_async`](Self::write_async) and
+    /// [`flush_async`](Self::flush_async), as [`FileStream`](crate::FileStream) does.
+    #[cfg(feature = "threading")]
+    fn read_async<'a>(&'a mut self, buffer: &'a mut [u8]) -> IoFuture<'a, usize> {
+        IoFuture::from_result(read_retry(self, buffer).map_err(Exception::from))
+    }
+
+    /// `ReadAsync(buffer, cancellationToken)`
+    #[cfg(feature = "threading")]
+    fn read_async_with_token<'a>(&'a mut self, buffer: &'a mut [u8], token: &CancellationToken) -> IoFuture<'a, usize> {
+        if token.is_cancellation_requested() {
+            return IoFuture::from_canceled();
+        }
+        self.read_async(buffer).with_token(token)
+    }
+
+    /// `WriteAsync(buffer)`: writes all of `buffer`.
+    #[cfg(feature = "threading")]
+    fn write_async<'a>(&'a mut self, buffer: &'a [u8]) -> IoFuture<'a, ()> {
+        IoFuture::from_result(self.write_all(buffer).map_err(Exception::from))
+    }
+
+    /// `WriteAsync(buffer, cancellationToken)`. After a cancellation, part of
+    /// `buffer` may have been written, as in .NET.
+    #[cfg(feature = "threading")]
+    fn write_async_with_token<'a>(&'a mut self, buffer: &'a [u8], token: &CancellationToken) -> IoFuture<'a, ()> {
+        if token.is_cancellation_requested() {
+            return IoFuture::from_canceled();
+        }
+        self.write_async(buffer).with_token(token)
+    }
+
+    /// `FlushAsync()`
+    #[cfg(feature = "threading")]
+    fn flush_async(&mut self) -> IoFuture<'_, ()> {
+        IoFuture::from_result(self.flush().map_err(Exception::from))
+    }
+
+    /// `FlushAsync(cancellationToken)`
+    #[cfg(feature = "threading")]
+    fn flush_async_with_token(&mut self, token: &CancellationToken) -> IoFuture<'_, ()> {
+        if token.is_cancellation_requested() {
+            return IoFuture::from_canceled();
+        }
+        self.flush_async().with_token(token)
+    }
+
+    /// `ReadExactlyAsync(buffer)`: fills `buffer` completely or throws
+    /// `EndOfStreamException`.
+    #[cfg(feature = "threading")]
+    fn read_exactly_async<'a>(&'a mut self, buffer: &'a mut [u8]) -> IoFuture<'a, ()> {
+        IoFuture::new(async move {
+            let minimum_bytes = buffer.len();
+            self.read_at_least_async(buffer, minimum_bytes, true).await.map(drop)
+        })
+    }
+
+    /// `ReadExactlyAsync(buffer, cancellationToken)`
+    #[cfg(feature = "threading")]
+    fn read_exactly_async_with_token<'a>(
+        &'a mut self,
+        buffer: &'a mut [u8],
+        token: &CancellationToken,
+    ) -> IoFuture<'a, ()> {
+        self.read_exactly_async(buffer).with_token(token)
+    }
+
+    /// `ReadAtLeastAsync(buffer, minimumBytes, throwOnEndOfStream)`: see
+    /// [`read_at_least`](Self::read_at_least).
+    #[cfg(feature = "threading")]
+    fn read_at_least_async<'a>(
+        &'a mut self,
+        buffer: &'a mut [u8],
+        minimum_bytes: usize,
+        throw_on_end_of_stream: bool,
+    ) -> IoFuture<'a, usize> {
+        if minimum_bytes > buffer.len() {
+            return IoFuture::from_exception(minimum_too_large(minimum_bytes, buffer.len()));
+        }
+        IoFuture::new(async move {
+            let mut total = 0;
+            let mut cooperate = Cooperate::default();
+            while total < minimum_bytes {
+                cooperate.step().await;
+                match self.read_async(&mut buffer[total..]).await? {
+                    0 if throw_on_end_of_stream => return Err(Exception::end_of_stream()),
+                    0 => break,
+                    n => total += n,
+                }
+            }
+            Ok(total)
+        })
+    }
+
+    /// `ReadAtLeastAsync(buffer, minimumBytes, throwOnEndOfStream, cancellationToken)`
+    #[cfg(feature = "threading")]
+    fn read_at_least_async_with_token<'a>(
+        &'a mut self,
+        buffer: &'a mut [u8],
+        minimum_bytes: usize,
+        throw_on_end_of_stream: bool,
+        token: &CancellationToken,
+    ) -> IoFuture<'a, usize> {
+        self.read_at_least_async(buffer, minimum_bytes, throw_on_end_of_stream).with_token(token)
+    }
+
+    /// `CopyToAsync(destination)`: copies the rest of this stream to
+    /// `destination` and returns the number of bytes copied. Like `CopyTo`,
+    /// it does not flush `destination`.
+    #[cfg(feature = "threading")]
+    fn copy_to_async<'a>(&'a mut self, destination: &'a mut dyn Stream) -> IoFuture<'a, u64> {
+        self.copy_to_async_with_buffer_size(destination, DEFAULT_COPY_BUFFER_SIZE)
+    }
+
+    /// `CopyToAsync(destination, cancellationToken)`
+    #[cfg(feature = "threading")]
+    fn copy_to_async_with_token<'a>(
+        &'a mut self,
+        destination: &'a mut dyn Stream,
+        token: &CancellationToken,
+    ) -> IoFuture<'a, u64> {
+        self.copy_to_async(destination).with_token(token)
+    }
+
+    /// `CopyToAsync(destination, bufferSize)`
+    #[cfg(feature = "threading")]
+    fn copy_to_async_with_buffer_size<'a>(
+        &'a mut self,
+        destination: &'a mut dyn Stream,
+        buffer_size: usize,
+    ) -> IoFuture<'a, u64> {
+        if buffer_size == 0 {
+            return IoFuture::from_exception(Exception::argument_out_of_range(
+                "bufferSize",
+                "Positive number required.",
+            ));
+        }
+        if !self.can_read() {
+            return IoFuture::from_exception(error::unreadable());
+        }
+        if !destination.can_write() {
+            return IoFuture::from_exception(error::unwritable());
+        }
+        IoFuture::new(async move {
+            let mut buffer = vec![0u8; buffer_size];
+            let mut total = 0u64;
+            let mut cooperate = Cooperate::default();
+            loop {
+                cooperate.step().await;
+                let n = self.read_async(&mut buffer).await?;
+                if n == 0 {
+                    return Ok(total);
+                }
+                destination.write_async(&buffer[..n]).await?;
+                total += n as u64;
+            }
+        })
+    }
+
+    /// `CopyToAsync(destination, bufferSize, cancellationToken)`
+    #[cfg(feature = "threading")]
+    fn copy_to_async_with_buffer_size_and_token<'a>(
+        &'a mut self,
+        destination: &'a mut dyn Stream,
+        buffer_size: usize,
+        token: &CancellationToken,
+    ) -> IoFuture<'a, u64> {
+        self.copy_to_async_with_buffer_size(destination, buffer_size).with_token(token)
+    }
+
     /// `Close()`: the same as `Dispose()`.
     fn close(&mut self) {
         self.dispose();
+    }
+}
+
+fn minimum_too_large(minimum_bytes: usize, len: usize) -> Exception {
+    Exception::argument_out_of_range(
+        "minimumBytes",
+        format!("minimumBytes ('{minimum_bytes}') must be less than or equal to '{len}'."),
+    )
+}
+
+/// `read`, retried when a signal interrupts it.
+pub(crate) fn read_retry<R: Read + ?Sized>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match reader.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
     }
 }
 
@@ -267,6 +463,18 @@ impl<S: Stream + ?Sized> Stream for &mut S {
     fn write_byte(&mut self, value: u8) -> Result<()> {
         (**self).write_byte(value)
     }
+    #[cfg(feature = "threading")]
+    fn read_async<'a>(&'a mut self, buffer: &'a mut [u8]) -> IoFuture<'a, usize> {
+        (**self).read_async(buffer)
+    }
+    #[cfg(feature = "threading")]
+    fn write_async<'a>(&'a mut self, buffer: &'a [u8]) -> IoFuture<'a, ()> {
+        (**self).write_async(buffer)
+    }
+    #[cfg(feature = "threading")]
+    fn flush_async(&mut self) -> IoFuture<'_, ()> {
+        (**self).flush_async()
+    }
 }
 
 /// Forwards every member through a box, so `Box<dyn Stream>` is a stream.
@@ -300,5 +508,17 @@ impl<S: Stream + ?Sized> Stream for Box<S> {
     }
     fn write_byte(&mut self, value: u8) -> Result<()> {
         (**self).write_byte(value)
+    }
+    #[cfg(feature = "threading")]
+    fn read_async<'a>(&'a mut self, buffer: &'a mut [u8]) -> IoFuture<'a, usize> {
+        (**self).read_async(buffer)
+    }
+    #[cfg(feature = "threading")]
+    fn write_async<'a>(&'a mut self, buffer: &'a [u8]) -> IoFuture<'a, ()> {
+        (**self).write_async(buffer)
+    }
+    #[cfg(feature = "threading")]
+    fn flush_async(&mut self) -> IoFuture<'_, ()> {
+        (**self).flush_async()
     }
 }
