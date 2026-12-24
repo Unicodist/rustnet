@@ -2,8 +2,15 @@
 
 use crate::error;
 use crate::file_stream::{FileAccess, FileMode, FileOptions, FileShare, FileStream, FileStreamOptions};
+#[cfg(feature = "threading")]
+use crate::io_future::Cooperate;
+#[cfg(feature = "threading")]
+use crate::stream::Stream;
+use crate::stream::read_retry;
+#[cfg(feature = "threading")]
+use crate::{AsyncTextReader, IoFuture};
 use rustnet_system::{Decoder, Encoding, Exception, IDisposable, Result};
-use std::io::{self, Read};
+use std::io::Read;
 
 /// `System.IO.TextReader`: reads characters and lines.
 ///
@@ -73,6 +80,9 @@ impl<R: TextReader> Iterator for Lines<'_, R> {
 
 /// The default buffer size of `StreamReader`, in bytes.
 const DEFAULT_BUFFER_SIZE: usize = 4096;
+/// How far asynchronous members let a default-sized buffer grow, in bytes.
+#[cfg(feature = "threading")]
+pub(crate) const MAX_ASYNC_BUFFER_SIZE: usize = 64 * 1024;
 /// The minimum buffer size `StreamReader` accepts, as in .NET.
 const MIN_BUFFER_SIZE: usize = 128;
 
@@ -103,19 +113,35 @@ pub struct StreamReader<R: Read = FileStream> {
     detect_encoding: bool,
     /// Whether the start of the stream is still to be checked for a BOM.
     check_preamble: bool,
+    /// Bytes at the start of `bytes` gathered for that check so far.
+    gathered: usize,
     eof: bool,
     disposed: bool,
+    /// Whether asynchronous reads may enlarge `bytes`: the caller did not
+    /// choose its size.
+    #[cfg(feature = "threading")]
+    grow: bool,
 }
 
 impl<R: Read> StreamReader<R> {
+    fn with_default_buffer(stream: R, encoding: Encoding, detect_encoding: bool) -> StreamReader<R> {
+        #[allow(unused_mut)]
+        let mut reader = Self::with_options(stream, encoding, detect_encoding, DEFAULT_BUFFER_SIZE);
+        #[cfg(feature = "threading")]
+        {
+            reader.grow = true;
+        }
+        reader
+    }
+
     /// `new StreamReader(stream)`: UTF-8, detecting a byte order mark.
     pub fn new(stream: R) -> StreamReader<R> {
-        Self::with_options(stream, Encoding::UTF8, true, DEFAULT_BUFFER_SIZE)
+        Self::with_default_buffer(stream, Encoding::UTF8, true)
     }
 
     /// `new StreamReader(stream, encoding)`, still detecting a byte order mark.
     pub fn with_encoding(stream: R, encoding: Encoding) -> StreamReader<R> {
-        Self::with_options(stream, encoding, true, DEFAULT_BUFFER_SIZE)
+        Self::with_default_buffer(stream, encoding, true)
     }
 
     /// `new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks, bufferSize)`
@@ -135,8 +161,11 @@ impl<R: Read> StreamReader<R> {
             pos: 0,
             detect_encoding: detect_encoding_from_byte_order_marks,
             check_preamble: true,
+            gathered: 0,
             eof: false,
             disposed: false,
+            #[cfg(feature = "threading")]
+            grow: false,
         }
     }
 
@@ -169,6 +198,7 @@ impl<R: Read> StreamReader<R> {
         self.text.clear();
         self.pos = 0;
         self.decoder.reset();
+        self.gathered = 0;
         self.eof = false;
     }
 
@@ -202,17 +232,29 @@ impl<R: Read> StreamReader<R> {
         }
         self.text.clear();
         self.pos = 0;
-        let mut n = read_retry(&mut self.inner, &mut self.bytes)?;
+        loop {
+            let n = read_retry(&mut self.inner, &mut self.bytes[self.gathered..])?;
+            if self.gather(n) {
+                break;
+            }
+        }
+        Ok(self.decode_gathered())
+    }
+
+    /// Counts `n` bytes just read into `bytes`. Returns whether to decode
+    /// them now: at the start of the stream, first gathers enough bytes to
+    /// recognise any byte order mark.
+    fn gather(&mut self, n: usize) -> bool {
+        self.gathered += n;
+        n == 0 || !self.check_preamble || self.gathered >= 4
+    }
+
+    /// Decodes the gathered bytes, appending to `text`. Returns `false` once
+    /// the stream is exhausted and no text was produced.
+    fn decode_gathered(&mut self) -> bool {
+        let n = std::mem::take(&mut self.gathered);
         let mut start = 0;
         if self.check_preamble {
-            // Gather enough bytes to recognise any byte order mark.
-            while n > 0 && n < 4 {
-                let more = read_retry(&mut self.inner, &mut self.bytes[n..])?;
-                if more == 0 {
-                    break;
-                }
-                n += more;
-            }
             self.check_preamble = false;
             let mut head = [0u8; 4];
             let head_len = n.min(4);
@@ -221,11 +263,12 @@ impl<R: Read> StreamReader<R> {
         }
         if n == 0 {
             self.eof = true;
+            let before = self.text.len();
             self.decoder.get_chars(&[], &mut self.text, true);
-            return Ok(!self.text.is_empty());
+            return self.text.len() > before;
         }
         self.decoder.get_chars(&self.bytes[start..n], &mut self.text, false);
-        Ok(true)
+        true
     }
 
     /// Handles a byte order mark at the start of the stream, returning its length.
@@ -287,16 +330,234 @@ impl StreamReader<FileStream> {
             return Err(Exception::argument("options", "Stream was not readable."));
         }
         let stream = FileStream::with_options(path, options)?;
-        Ok(Self::with_options(stream, encoding, detect_encoding_from_byte_order_marks, DEFAULT_BUFFER_SIZE))
+        Ok(Self::with_default_buffer(stream, encoding, detect_encoding_from_byte_order_marks))
     }
 }
 
-fn read_retry(reader: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
-    loop {
-        match reader.read(buf) {
-            Ok(n) => return Ok(n),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.into()),
+/// What [`StreamReader::try_line`] found in the decoded text.
+#[cfg(feature = "threading")]
+pub(crate) enum TryLine {
+    /// A line, appended to the caller's string.
+    Line,
+    /// The end of the stream.
+    End,
+    /// More text is needed.
+    More,
+}
+
+/// Reading asynchronously. Nothing is consumed from `text` before the result
+/// is complete, so a dropped future loses no text unless its documentation
+/// says so.
+#[cfg(feature = "threading")]
+impl<R: Stream> StreamReader<R> {
+    /// Takes a line that is completely decoded. `scanned` counts the bytes of
+    /// `text[pos..]` known to hold no line terminator; start with 0.
+    pub(crate) fn try_line(&mut self, scanned: &mut usize, line: &mut String) -> TryLine {
+        let rest = &self.text[self.pos..];
+        let bytes = rest.as_bytes();
+        match memchr::memchr2(b'\r', b'\n', &bytes[*scanned..]) {
+            Some(i) => {
+                let end = *scanned + i;
+                let mut next = end + 1;
+                if bytes[end] == b'\r' {
+                    match bytes.get(next) {
+                        Some(b'\n') => next += 1,
+                        None if !self.eof => {
+                            // A `\n` may follow in the next chunk.
+                            *scanned = end;
+                            return TryLine::More;
+                        }
+                        _ => {}
+                    }
+                }
+                line.push_str(&rest[..end]);
+                self.pos += next;
+                TryLine::Line
+            }
+            None if !self.eof => {
+                *scanned = bytes.len();
+                TryLine::More
+            }
+            None if rest.is_empty() => TryLine::End,
+            None => {
+                line.push_str(rest);
+                self.pos = self.text.len();
+                TryLine::Line
+            }
+        }
+    }
+
+    /// Reads and decodes one chunk, appending it to the unread text. Returns
+    /// `false` once the stream is exhausted and no text was produced.
+    pub(crate) async fn fill_async(&mut self) -> Result<bool> {
+        if self.eof {
+            return Ok(false);
+        }
+        loop {
+            let n = self.inner.read_async(&mut self.bytes[self.gathered..]).await?;
+            if self.gather(n) {
+                break;
+            }
+        }
+        // Each read may cost a thread switch, so read more at a time from a
+        // stream that keeps filling the buffer.
+        let full = self.gathered == self.bytes.len();
+        self.text.drain(..self.pos);
+        self.pos = 0;
+        let decoded = self.decode_gathered();
+        if full && self.grow && self.bytes.len() < MAX_ASYNC_BUFFER_SIZE {
+            self.bytes.resize(self.bytes.len() * 2, 0);
+        }
+        Ok(decoded)
+    }
+
+    /// Moves up to `count` characters from the decoded text to `buffer`.
+    fn take_chars(&mut self, buffer: &mut String, count: usize) -> usize {
+        let rest = &self.text[self.pos..];
+        let (end, taken) = if rest.len() <= count && rest.is_ascii() {
+            (rest.len(), rest.len())
+        } else {
+            match rest.char_indices().nth(count) {
+                Some((end, _)) => (end, count),
+                None => (rest.len(), rest.chars().count()),
+            }
+        };
+        buffer.push_str(&rest[..end]);
+        self.pos += end;
+        taken
+    }
+
+    async fn finish_line(&mut self, mut scanned: usize, line: &mut String) -> Result<bool> {
+        let mut cooperate = Cooperate::default();
+        loop {
+            cooperate.step().await;
+            self.fill_async().await?;
+            match self.try_line(&mut scanned, line) {
+                TryLine::Line => return Ok(true),
+                TryLine::End => return Ok(false),
+                TryLine::More => {}
+            }
+        }
+    }
+
+    async fn finish_read_to_end(&mut self) -> Result<String> {
+        // The first chunk settles the encoding.
+        if self.check_preamble {
+            self.fill_async().await?;
+        }
+        let mut out = self.text.split_off(self.pos);
+        self.text.clear();
+        self.pos = 0;
+        if self.eof {
+            return Ok(out);
+        }
+        // Read large chunks: each one may cost a thread switch.
+        let left = match (self.inner.length(), self.inner.position()) {
+            (Ok(length), Ok(position)) if self.inner.can_seek() => length.saturating_sub(position),
+            _ => 0,
+        };
+        let mut chunk = usize::try_from(left).unwrap_or(usize::MAX).clamp(MIN_READ_TO_END, MAX_READ_TO_END);
+        let mut cooperate = Cooperate::default();
+        let plain_utf8 = self.encoding.code_page() == Encoding::UTF8.code_page() && !self.decoder.has_state();
+        if plain_utf8 {
+            // Validate once, at the end, and keep the bytes where they are.
+            let mut bytes = std::mem::take(&mut out).into_bytes();
+            let mut len = bytes.len();
+            loop {
+                cooperate.step().await;
+                bytes.resize(len + chunk, 0);
+                match self.inner.read_async(&mut bytes[len..]).await? {
+                    0 => break,
+                    n => len += n,
+                }
+                chunk = chunk.saturating_mul(2).min(MAX_READ_TO_END);
+            }
+            bytes.truncate(len);
+            self.eof = true;
+            return Ok(match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            });
+        }
+        let mut bytes = vec![0; chunk];
+        loop {
+            cooperate.step().await;
+            let n = self.inner.read_async(&mut bytes).await?;
+            self.decoder.get_chars(&bytes[..n], &mut out, n == 0);
+            if n == 0 {
+                self.eof = true;
+                return Ok(out);
+            }
+        }
+    }
+}
+
+/// The smallest and largest chunk `read_to_end_async` asks the stream for.
+#[cfg(feature = "threading")]
+const MIN_READ_TO_END: usize = 16 * 1024;
+#[cfg(feature = "threading")]
+const MAX_READ_TO_END: usize = 1024 * 1024;
+
+/// ```
+/// use rustnet_io::{AsyncTextReader, MemoryStream, StreamReader};
+/// use rustnet_threading::Task;
+///
+/// # Task::run(async {
+/// let mut reader = StreamReader::new(MemoryStream::from(&b"first\r\nsecond"[..]));
+/// while let Some(line) = reader.read_line_async().await? {
+///     println!("{line}");
+/// }
+/// # Ok(()) }).result().unwrap();
+/// ```
+#[cfg(feature = "threading")]
+impl<R: Stream> AsyncTextReader for StreamReader<R> {
+    fn read_line_into_async<'a>(&'a mut self, line: &'a mut String) -> IoFuture<'a, bool> {
+        if let Err(e) = self.ensure_open() {
+            return IoFuture::from_exception(e);
+        }
+        let mut scanned = 0;
+        match self.try_line(&mut scanned, line) {
+            TryLine::Line => IoFuture::from_result(Ok(true)),
+            TryLine::End => IoFuture::from_result(Ok(false)),
+            TryLine::More => IoFuture::new(self.finish_line(scanned, line)),
+        }
+    }
+
+    fn read_line_async(&mut self) -> IoFuture<'_, Option<String>> {
+        if let Err(e) = self.ensure_open() {
+            return IoFuture::from_exception(e);
+        }
+        let (mut scanned, mut line) = (0, String::new());
+        match self.try_line(&mut scanned, &mut line) {
+            TryLine::Line => IoFuture::from_result(Ok(Some(line))),
+            TryLine::End => IoFuture::from_result(Ok(None)),
+            TryLine::More => {
+                IoFuture::new(async move { Ok(self.finish_line(scanned, &mut line).await?.then_some(line)) })
+            }
+        }
+    }
+
+    fn read_async<'a>(&'a mut self, buffer: &'a mut String, count: usize) -> IoFuture<'a, usize> {
+        if let Err(e) = self.ensure_open() {
+            return IoFuture::from_exception(e);
+        }
+        if count == 0 || self.pos < self.text.len() {
+            return IoFuture::from_result(Ok(self.take_chars(buffer, count)));
+        }
+        IoFuture::new(async move {
+            while self.pos == self.text.len() {
+                if !self.fill_async().await? {
+                    return Ok(0);
+                }
+            }
+            Ok(self.take_chars(buffer, count))
+        })
+    }
+
+    fn read_to_end_async(&mut self) -> IoFuture<'_, String> {
+        match self.ensure_open() {
+            Ok(()) => IoFuture::new(self.finish_read_to_end()),
+            Err(e) => IoFuture::from_exception(e),
         }
     }
 }
@@ -377,6 +638,21 @@ impl<R: Read> std::fmt::Debug for StreamReader<R> {
             .field("encoding", &self.encoding)
             .field("buffered", &(self.text.len() - self.pos))
             .finish()
+    }
+}
+
+#[cfg(feature = "threading")]
+impl<S: AsRef<str>> AsyncTextReader for StringReader<S> {
+    fn read_line_into_async<'a>(&'a mut self, line: &'a mut String) -> IoFuture<'a, bool> {
+        IoFuture::from_result(self.read_line_into(line))
+    }
+
+    fn read_async<'a>(&'a mut self, buffer: &'a mut String, count: usize) -> IoFuture<'a, usize> {
+        IoFuture::from_result(self.read_block(buffer, count))
+    }
+
+    fn read_to_end_async(&mut self) -> IoFuture<'_, String> {
+        IoFuture::from_result(self.read_to_end())
     }
 }
 
