@@ -1,0 +1,20 @@
+[package]
+name = "rustnet-x509-certificates"
+description = "System.Security.Cryptography.X509Certificates for rustnet: X509Certificate2 with its private key and chain, from PEM, DER and PKCS#12 (PFX) files."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+p12-keystore = "0.2.1"
+pkcs8 = { version = "0.10.2", features = ["encryption", "pem", "std", "3des", "sha1-insecure"] }
+rustls-pki-types = { version = "1.10", features = ["std"] }
+sha1 = "0.10"
+x509-parser = "0.18"
+zeroize = "1.8"
+
+[dev-dependencies]
+rcgen = "0.13"

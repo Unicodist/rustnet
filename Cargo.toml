@@ -9,6 +9,7 @@ members = [
     "crates/io",
     "crates/uri",
     "crates/numerics",
+    "crates/x509-certificates",
     "crates/net-http",
     "crates/net-http-json",
     "crates/linq-async",
@@ -74,6 +75,7 @@ rustnet-linq = { path = "crates/linq", version = "0.1.0" }
 rustnet-io = { path = "crates/io", version = "0.1.0" }
 rustnet-uri = { path = "crates/uri", version = "0.1.0" }
 rustnet-runtime-numerics = { path = "crates/numerics", version = "0.1.0" }
+rustnet-x509-certificates = { path = "crates/x509-certificates", version = "0.1.0" }
 rustnet-net-http = { path = "crates/net-http", version = "0.1.0" }
 rustnet-net-http-json = { path = "crates/net-http-json", version = "0.1.0" }
 rustnet-linq-async = { path = "crates/linq-async", version = "0.1.0", default-features = false }
