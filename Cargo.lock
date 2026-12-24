@@ -1527,6 +1527,7 @@ dependencies = [
  "rustnet-threading",
  "rustnet-uri",
  "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
@@ -1999,6 +2000,9 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
+ "serde",
+ "serde_json",
+ "typeid",
  "windows-sys 0.61.2",
 ]
 
@@ -2020,6 +2024,8 @@ dependencies = [
  "idna",
  "idna_adapter",
  "rustnet-system",
+ "serde",
+ "serde_json",
  "unicode-normalization",
 ]
 
@@ -2466,6 +2472,12 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "unicode-bidi"

@@ -1,0 +1,98 @@
+//! .NET's value types as options.
+
+use rustnet_extensions_configuration::*;
+use rustnet_extensions_configuration_binder::ConfigurationBinder;
+use rustnet_system::{
+    DateOnly, DateTime, DateTimeKind, DateTimeOffset, DayOfWeek, Decimal, Guid, TimeOnly, TimeSpan, Version, decimal,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Job {
+    id: Guid,
+    timeout: TimeSpan,
+    first_run: DateTime,
+    expires: Option<DateTimeOffset>,
+    holiday: Option<DateOnly>,
+    at: TimeOnly,
+    price: Decimal,
+    limit: Option<Decimal>,
+    minimum_version: Version,
+    days: Vec<DayOfWeek>,
+    rates: BTreeMap<DateOnly, Decimal>,
+}
+
+fn job() -> Job {
+    Job {
+        id: Guid::parse("0f8fad5b-d9cb-469f-a165-70867728950e").unwrap(),
+        timeout: TimeSpan::from_hms(0, 0, 30),
+        first_run: DateTime::new(2026, 12, 24).unwrap().specify_kind(DateTimeKind::Utc),
+        expires: Some(DateTimeOffset::parse("2026-12-24T10:32:09+05:45").unwrap()),
+        holiday: Some(DateOnly::new(2026, 12, 25).unwrap()),
+        at: TimeOnly::new_hm(3, 30).unwrap(),
+        price: decimal!(19.90),
+        limit: Some(decimal!(5)),
+        minimum_version: Version::new(1, 2).unwrap(),
+        days: vec![DayOfWeek::Monday],
+        rates: BTreeMap::from([(DateOnly::new(2026, 1, 1).unwrap(), decimal!(1.10))]),
+    }
+}
+
+fn config(pairs: &[(&str, &str)]) -> Arc<ConfigurationRoot> {
+    ConfigurationBuilder::new().add_in_memory_collection(pairs.iter().copied()).build().unwrap()
+}
+
+#[test]
+fn values_are_parsed() {
+    let config = config(&[
+        ("Id", "{0F8FAD5B-D9CB-469F-A165-70867728950E}"),
+        ("Timeout", " 00:00:30 "),
+        ("FirstRun", "2026-12-24T00:00:00Z"),
+        ("Expires", "2026-12-24T10:32:09+05:45"),
+        ("Holiday", "12/25/2026"),
+        ("At", "3:30 AM"),
+        ("Price", "19.90"),
+        ("Limit", "5"),
+        ("MinimumVersion", "1.2"),
+        ("Days:0", "monday"),
+        ("Rates:2026-01-01", "1.10"),
+    ]);
+    let read: Job = config.deserialize().unwrap();
+    assert_eq!(read, job());
+    assert_eq!(read.price.to_string(), "19.90");
+    assert_eq!(read.first_run.kind(), DateTimeKind::Utc);
+}
+
+#[test]
+fn existing_values_stay() {
+    let mut options = job();
+    config(&[("Timeout", "00:01"), ("Days:0", "5")]).bind(&mut options).unwrap();
+    let expected =
+        Job { timeout: TimeSpan::from_hms(0, 1, 0), days: vec![DayOfWeek::Monday, DayOfWeek::Friday], ..job() };
+    assert_eq!(options, expected);
+    assert_eq!(options.price.to_string(), "19.90");
+    assert_eq!(options.first_run.kind(), DateTimeKind::Utc);
+}
+
+#[test]
+fn empty_values_are_none() {
+    let mut options = job();
+    config(&[("Expires", ""), ("Holiday", ""), ("Limit", "")]).bind(&mut options).unwrap();
+    assert_eq!(options, Job { expires: None, holiday: None, limit: None, ..job() });
+}
+
+#[test]
+fn errors_name_the_key_but_not_the_value() {
+    for key in ["Price", "Timeout", "FirstRun", "Id"] {
+        let error = config(&[(key, "hunter2")]).bind(&mut job()).unwrap_err();
+        let text = format!("{error:?}");
+        assert!(error.message().contains(&format!("'{key}'")), "{text}");
+        assert!(error.message().contains("could not be converted to System."), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+    // No thousands separators: "1,5" isn't 15.
+    assert!(config(&[]).get_value::<Decimal>("Price").unwrap().is_none());
+    assert!(config(&[("Price", "1,5")]).get_value::<Decimal>("Price").is_err());
+}

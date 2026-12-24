@@ -28,6 +28,12 @@
 //! | `System.OperatingSystem`, `System.PlatformID` | [`OperatingSystem`], [`PlatformID`] |
 //! | `System.IAsyncDisposable`, `await using` | [`IAsyncDisposable`], [`using_async()`] |
 //!
+//! With the `serde` feature the value types ([`Guid`], [`DateTime`],
+//! [`DateTimeOffset`], [`DateOnly`], [`TimeOnly`], [`TimeSpan`], [`Decimal`],
+//! [`Version`] and [`DayOfWeek`]) work in JSON, configuration and any other
+//! serde format, with the text `System.Text.Json` uses. A
+//! [`Decimal`] in JSON needs the `json` feature.
+//!
 //! Conventions used across rustnet: type names match .NET, method names are
 //! the .NET names in `snake_case`, and members that throw in .NET return
 //! [`Result<T>`] with an [`Exception`] as the error.
@@ -51,6 +57,8 @@ mod math;
 mod number;
 mod operating_system;
 mod random;
+#[cfg(feature = "serde")]
+mod serialization;
 mod text;
 mod time_only;
 mod time_span;
@@ -80,6 +88,9 @@ pub use number::__private as __private_number;
 pub use number::{IFormattable, INumberBase, IParsable};
 pub use operating_system::{OperatingSystem, PlatformID};
 pub use random::{Random, RandomFloat, RandomInteger, SharedRandom};
+#[cfg(feature = "serde")]
+#[doc(hidden)]
+pub use serialization::{conversion_error as __conversion_error, is_json as __is_json};
 pub use text::{StringBuilder, StringExtensions, string};
 pub use time_only::TimeOnly;
 pub use time_span::TimeSpan;
