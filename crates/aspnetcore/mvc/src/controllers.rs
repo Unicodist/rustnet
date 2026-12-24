@@ -6,7 +6,7 @@ use rustnet_aspnetcore_routing::{
     EndpointConventionBuilderExtensions, IEndpointRouteBuilder, RouteGroupBuilder, RouteHandlerBuilder,
 };
 use rustnet_extensions_dependency_injection_abstractions::Injectable;
-use rustnet_system::Result;
+use rustnet_system::{Exception, Result};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -88,6 +88,18 @@ impl ControllerRegistration {
     }
 }
 
+fn map(group: &RouteGroupBuilder, type_name: &str, map_actions: fn(&ControllerRoutes<'_>)) {
+    if group.routes().add_controller(type_name) {
+        return map_actions(&ControllerRoutes(group));
+    }
+    // Two endpoints for each route could answer no request at all.
+    let error = Exception::invalid_operation(format!(
+        "The controller '{type_name}' is mapped twice. Call map_controllers() once, or map_controller() for each \
+         controller, but not both."
+    ));
+    group.routes().add_delegate("", None, 0, Err(error));
+}
+
 /// `ControllerEndpointRouteBuilderExtensions`
 pub trait ControllerEndpointRouteBuilderExtensions: IEndpointRouteBuilder {
     /// `MapControllers()`: maps the actions of every controller in the
@@ -103,16 +115,17 @@ pub trait ControllerEndpointRouteBuilderExtensions: IEndpointRouteBuilder {
         // The linker decides on their order.
         controllers.sort_by_key(|controller| (controller.type_name)());
         for controller in controllers {
-            (controller.map)(&ControllerRoutes(&group));
+            map(&group, (controller.type_name)(), controller.map);
         }
         group
     }
 
-    /// Maps the actions of one controller, instead of all of them with
-    /// [`map_controllers`](Self::map_controllers).
+    /// Maps the actions of one controller: a generic one, or, instead of
+    /// calling [`map_controllers`](Self::map_controllers), any other. A
+    /// controller can be mapped once under each prefix.
     fn map_controller<C: IController>(&self) -> ControllerActionEndpointConventionBuilder {
         let group = self.map_group("");
-        C::map_actions(&ControllerRoutes(&group));
+        map(&group, std::any::type_name::<C>(), C::map_actions);
         group
     }
 }

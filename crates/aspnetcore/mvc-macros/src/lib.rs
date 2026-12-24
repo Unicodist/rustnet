@@ -57,7 +57,7 @@ mod template;
 /// ## What an action returns
 ///
 /// An `IResult`, or a value that `serde` can write, which is sent as JSON;
-/// also as a `Result`, whose error is thrown. `None` is an empty 204
+/// also as a `Result`, whose error becomes an `Exception` and is thrown. `None` is an empty 204
 /// response. An error status without a body becomes `ProblemDetails`.
 ///
 /// ## Metadata

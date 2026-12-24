@@ -6,6 +6,7 @@ use rustnet_system::{Exception, Result};
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::forward_to_deserialize_any;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
@@ -161,7 +162,7 @@ impl std::error::Error for BindError {}
 /// Binds named values to a struct or map.
 #[doc(hidden)]
 pub fn from_pairs<T: DeserializeOwned>(source: ValueSource, pairs: Vec<(&str, &str)>) -> Result<T> {
-    T::deserialize(Pairs { source, pairs }).map_err(|e| e.into_exception(source))
+    T::deserialize(Pairs { source, pairs, matched: None }).map_err(|e| e.into_exception(source))
 }
 
 /// Binds route values: structs and maps by name; other types take the
@@ -171,41 +172,54 @@ pub fn from_route<T: DeserializeOwned>(parameters: &[(&str, Option<&str>)], next
     T::deserialize(Route { parameters, next }).map_err(|e| e.into_exception(ValueSource::Route))
 }
 
-/// Like [`from_pairs`], with a failure that names the field.
+/// Binds named values to a struct or map as MVC does: a scalar takes the first
+/// value of its name. Also tells whether there was a value for any field.
 #[doc(hidden)]
-pub fn from_fields<T: DeserializeOwned>(source: ValueSource, pairs: Vec<(&str, &str)>) -> Result<T, BindFailure> {
-    T::deserialize(Pairs { source, pairs }).map_err(BindError::into_failure)
+pub fn from_fields<T: DeserializeOwned>(
+    source: ValueSource,
+    pairs: Vec<(&str, &str)>,
+) -> (Result<T, BindFailure>, bool) {
+    let matched = Cell::new(false);
+    let bound = T::deserialize(Pairs { source, pairs, matched: Some(&matched) });
+    (bound.map_err(BindError::into_failure), matched.get())
 }
 
 /// Binds the values of one parameter as MVC does: a blank value is none, a
 /// scalar takes the first value of a query and all of a header, and a list in
-/// a header is separated by commas.
+/// a header is separated by commas. `is_list` says that `T` is a list, or an
+/// `Option` of one.
 #[doc(hidden)]
-pub fn from_values<T: DeserializeOwned>(source: ValueSource, name: &str, values: &[&str]) -> Result<T, BindFailure> {
-    T::deserialize(Named { source, name, values }).map_err(BindError::into_failure)
+pub fn from_values<T: DeserializeOwned>(
+    source: ValueSource,
+    name: &str,
+    values: &[&str],
+    is_list: bool,
+) -> Result<T, BindFailure> {
+    T::deserialize(Named { source, name, values, is_list }).map_err(BindError::into_failure)
 }
 
 struct Named<'v, 'a> {
     source: ValueSource,
     name: &'v str,
     values: &'v [&'a str],
+    is_list: bool,
 }
 
 impl Named<'_, '_> {
-    /// Whether a scalar has nothing to bind.
+    /// Whether there is nothing to bind.
     fn is_blank(&self) -> bool {
         match self.source {
+            _ if self.is_list => self.values.iter().all(|value| value.trim().is_empty()),
             ValueSource::Header => self.values.iter().all(|value| value.trim().is_empty()),
             _ => self.values.first().is_none_or(|value| value.trim().is_empty()),
         }
     }
 
     fn scalar<R>(self, bind: impl FnOnce(Values<'_, '_>) -> Result<R, BindError>) -> Result<R, BindError> {
-        let values = match self.source {
-            ValueSource::Header => self.values,
-            _ => &self.values[..self.values.len().min(1)],
-        };
-        if values.is_empty() { Err(missing(self.name)) } else { bind(Values { name: self.name, values }) }
+        if self.values.is_empty() {
+            return Err(missing(self.name));
+        }
+        bind(Values { name: self.name, values: self.values, first_only: self.source != ValueSource::Header })
     }
 }
 
@@ -310,12 +324,14 @@ fn comma_separated(value: &str) -> impl Iterator<Item = &str> {
         .filter(|item| !item.is_empty())
 }
 
-struct Pairs<'a> {
+struct Pairs<'m, 'a> {
     source: ValueSource,
     pairs: Vec<(&'a str, &'a str)>,
+    /// Binds as MVC does, and is set if a field has a value.
+    matched: Option<&'m Cell<bool>>,
 }
 
-impl<'a> Pairs<'a> {
+impl<'a> Pairs<'_, 'a> {
     /// The distinct names, each with all its values. `fields` renames them
     /// to the struct's fields and drops the others.
     fn group(self, fields: Option<&'static [&'static str]>) -> Grouped<'a> {
@@ -339,13 +355,18 @@ impl<'a> Pairs<'a> {
                 }
             }
         }
-        Grouped { groups: groups.into_iter(), current: None }
+        if let Some(matched) = self.matched {
+            matched.set(!groups.is_empty());
+        }
+        let first_only = self.matched.is_some() && self.source != ValueSource::Header;
+        Grouped { groups: groups.into_iter(), current: None, first_only }
     }
 }
 
 struct Grouped<'a> {
     groups: std::vec::IntoIter<(&'a str, Vec<&'a str>)>,
     current: Option<(&'a str, Vec<&'a str>)>,
+    first_only: bool,
 }
 
 impl<'de> MapAccess<'de> for Grouped<'_> {
@@ -361,7 +382,7 @@ impl<'de> MapAccess<'de> for Grouped<'_> {
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, BindError> {
         let (name, values) = self.current.take().ok_or_else(|| de::Error::custom("value requested before key"))?;
-        seed.deserialize(Values { name, values: &values })
+        seed.deserialize(Values { name, values: &values, first_only: self.first_only })
     }
 }
 
@@ -376,7 +397,7 @@ macro_rules! refuse {
 const PAIRS_NEED_NAMES: &str = "FromQuery and FromHeader bind a struct whose fields name the parameters (or a map), \
      not a single value: declare `#[derive(Deserialize)] struct Query { page: i32 }`.";
 
-impl<'de> de::Deserializer<'de> for Pairs<'_> {
+impl<'de> de::Deserializer<'de> for Pairs<'_, '_> {
     type Error = BindError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
@@ -441,16 +462,18 @@ impl<'de> de::Deserializer<'de> for Pairs<'_> {
 }
 
 /// The values of one name. A scalar sees them joined with commas, like
-/// `StringValues.ToString()`.
+/// `StringValues.ToString()`, or only the first.
 struct Values<'v, 'a> {
     name: &'v str,
     values: &'v [&'a str],
+    first_only: bool,
 }
 
 impl<'a> Values<'_, 'a> {
     fn text(&self) -> Cow<'a, str> {
         match self.values {
             [one] => Cow::Borrowed(one),
+            [first, ..] if self.first_only => Cow::Borrowed(first),
             many => Cow::Owned(many.join(",")),
         }
     }
@@ -577,7 +600,7 @@ impl<'de> SeqAccess<'de> for Elements<'_, '_> {
 
     fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, BindError> {
         let Some(value) = self.values.next() else { return Ok(None) };
-        seed.deserialize(Values { name: self.name, values: std::slice::from_ref(value) }).map(Some)
+        seed.deserialize(Values { name: self.name, values: std::slice::from_ref(value), first_only: false }).map(Some)
     }
 
     fn size_hint(&self) -> Option<usize> {
@@ -602,10 +625,10 @@ impl<'a> Route<'_, 'a> {
         Ok(*parameter)
     }
 
-    fn pairs(self) -> Pairs<'a> {
+    fn pairs(self) -> Pairs<'static, 'a> {
         *self.next = self.parameters.len();
         let pairs = self.parameters.iter().filter_map(|(name, value)| Some((*name, (*value)?))).collect();
-        Pairs { source: ValueSource::Route, pairs }
+        Pairs { source: ValueSource::Route, pairs, matched: None }
     }
 }
 
@@ -614,7 +637,7 @@ macro_rules! take_one {
         $(fn $method<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, BindError> {
             let (name, value) = self.take()?;
             match value {
-                Some(value) => Values { name, values: &[value] }.$method(visitor),
+                Some(value) => Values { name, values: &[value], first_only: false }.$method(visitor),
                 None => Err(missing(name)),
             }
         })*
@@ -665,7 +688,8 @@ impl<'de> de::Deserializer<'de> for Route<'_, '_> {
     ) -> Result<V::Value, BindError> {
         let (parameter, value) = self.take()?;
         match value {
-            Some(value) => Values { name: parameter, values: &[value] }.deserialize_enum(name, variants, visitor),
+            Some(value) => Values { name: parameter, values: &[value], first_only: false }
+                .deserialize_enum(name, variants, visitor),
             None => Err(missing(parameter)),
         }
     }
@@ -825,7 +849,7 @@ mod tests {
     fn one_parameter_binds_like_mvc() {
         use ValueSource::{Header, Query, Route};
         fn bind<T: DeserializeOwned>(source: ValueSource, values: &[&str]) -> Result<T, String> {
-            from_values(source, "p", values).map_err(|failure| match failure {
+            from_values(source, "p", values, false).map_err(|failure| match failure {
                 BindFailure::Missing { name } => format!("missing {name}"),
                 BindFailure::Invalid { name, value } => format!("invalid {name} '{value}'"),
                 other => format!("{other:?}"),
@@ -848,6 +872,16 @@ mod tests {
         assert_eq!(bind::<String>(Header, &["a, b", "c"]), Ok("a, b,c".into()));
         let items: Vec<String> = bind(Header, &["a, \"b, c\"", ",d"]).unwrap();
         assert_eq!(items, ["a", "b, c", "d"]);
+    }
+
+    #[test]
+    fn a_struct_binds_like_mvc() {
+        let bind = |pairs: &[(&str, &str)]| from_fields::<Search>(ValueSource::Query, pairs.to_vec());
+        let (search, matched) = bind(&[("q", "a"), ("q", "b"), ("tag", "1"), ("tag", "2")]);
+        let search = search.unwrap();
+        assert_eq!((search.q.as_str(), search.tag.len(), matched), ("a", 2, true));
+        let (missing, matched) = bind(&[("other", "a")]);
+        assert!(matches!(missing, Err(BindFailure::Missing { name }) if name == "q") && !matched);
     }
 
     #[test]

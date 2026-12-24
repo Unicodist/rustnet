@@ -8,6 +8,7 @@ use futures_core::Stream;
 use http::header::LOCATION;
 use rustnet_system::{Exception, Result};
 use serde::Serialize;
+use std::any::Any;
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
@@ -17,7 +18,7 @@ const TEXT: &str = "text/plain; charset=utf-8";
 /// `IResult`: what an endpoint returns, written to the response when the
 /// endpoint has run. Implemented for text, [`Json`], `()` (an empty 200
 /// response), [`HttpResult`] from the [`Results`] factory, and `Result` of
-/// any of them, whose error is thrown.
+/// any of them, whose error is thrown. Also for [`ProblemDetails`].
 ///
 /// Implement it for your own response types:
 ///
@@ -68,6 +69,20 @@ impl IResult for &'static str {
     }
 }
 
+/// `Results.Problem(problemDetails)`
+impl IResult for ProblemDetails {
+    async fn execute_async(self, context: HttpContext) -> Result<()> {
+        Results::problem_with(self).execute_async(context).await
+    }
+}
+
+/// `Results.ValidationProblem(...)`
+impl IResult for HttpValidationProblemDetails {
+    async fn execute_async(self, context: HttpContext) -> Result<()> {
+        Results::validation_problem_with(self).execute_async(context).await
+    }
+}
+
 impl<R: IResult> IResult for Result<R> {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         self?.execute_async(context).await
@@ -95,6 +110,8 @@ type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
 enum Content {
     None,
+    /// The `null` of a controller: 204 instead of 200.
+    Null,
     Json(Bytes),
     Bytes(Bytes),
     Stream(ByteStream),
@@ -171,6 +188,10 @@ impl IResult for HttpResult {
         }
         match self.content {
             Content::None => Ok(()),
+            Content::Null if response.status_code() == StatusCodes::STATUS_200_OK => {
+                response.set_status_code(StatusCodes::STATUS_204_NO_CONTENT)
+            }
+            Content::Null => Ok(()),
             Content::Json(body) => {
                 response.write_content(self.content_type.as_deref().unwrap_or(json::CONTENT_TYPE), body, true).await
             }
@@ -200,7 +221,8 @@ impl IResult for HttpResult {
 }
 
 /// `ActionResult<TValue>`: a value to send as JSON, or any other result.
-/// `None` is an empty 204 response.
+/// `None` is an empty 204 response. A value leaves the status code that the
+/// action set.
 ///
 /// ```
 /// use rustnet_aspnetcore_http::{ActionResult, Results};
@@ -235,10 +257,10 @@ impl<T> From<HttpResult> for ActionResult<T> {
     }
 }
 
-impl<T: Serialize + Send> IResult for ActionResult<T> {
+impl<T: Serialize + Send + 'static> IResult for ActionResult<T> {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         let result = match self {
-            Self::Value(value) => object_result(&value),
+            Self::Value(value) => object_result(value),
             Self::Result(result) => result,
         };
         result.execute_async(context).await
@@ -253,11 +275,21 @@ impl<T: Serialize + Send> IResult for ActionResult<T> {
 }
 
 /// `new ObjectResult(value)`: what a controller does with a returned value.
+/// The response keeps the status code it has.
 #[doc(hidden)]
-pub fn object_result<T: Serialize>(value: &T) -> HttpResult {
-    let result = HttpResult::status(StatusCodes::STATUS_200_OK).with_json(value);
-    if matches!(result.content, Content::None) && result.error.is_none() {
-        return HttpResult::status(StatusCodes::STATUS_204_NO_CONTENT);
+pub fn object_result<T: Serialize + 'static>(value: T) -> HttpResult {
+    let value: Box<dyn Any> = match (Box::new(value) as Box<dyn Any>).downcast::<ProblemDetails>() {
+        Ok(problem) => return Results::problem_with(*problem),
+        Err(value) => value,
+    };
+    let value = match value.downcast::<HttpValidationProblemDetails>() {
+        Ok(problem) => return Results::validation_problem_with(*problem),
+        Err(value) => value,
+    };
+    let value = value.downcast::<T>().expect("it has been a `T` all along");
+    let mut result = Results::empty().with_json(&*value);
+    if matches!(result.content, Content::None) {
+        result.content = Content::Null;
     }
     result
 }

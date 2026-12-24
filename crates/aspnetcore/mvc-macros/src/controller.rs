@@ -242,12 +242,19 @@ struct Selector<'a> {
     route: Option<&'a RouteAttribute>,
 }
 
+impl RouteAttribute {
+    /// `IsSilentRouteAttribute`: whether it only gives methods.
+    fn is_silent(&self) -> bool {
+        self.template.is_none() && self.name.is_none() && self.order.is_none()
+    }
+}
+
 /// `DefaultApplicationModelProvider.CreateSelectors`: every attribute with a
-/// template is a route of its own. The methods of those without one apply to
-/// the `[Route]`s, or together make a route without a template.
+/// template, name or order is a route of its own. The methods of the others
+/// apply to the `[Route]`s, or together make a route without a template.
 fn selectors(routes: &[RouteAttribute]) -> Vec<Selector<'_>> {
     let mut silent_methods: Option<Vec<String>> = None;
-    for route in routes.iter().filter(|route| route.template.is_none()) {
+    for route in routes.iter().filter(|route| route.is_silent()) {
         let methods = silent_methods.get_or_insert_default();
         for method in route.methods.iter().flatten() {
             if !methods.contains(method) {
@@ -257,7 +264,7 @@ fn selectors(routes: &[RouteAttribute]) -> Vec<Selector<'_>> {
     }
     let mut silent_is_used = silent_methods.is_none();
     let mut selectors = Vec::new();
-    for route in routes.iter().filter(|route| route.template.is_some()) {
+    for route in routes.iter().filter(|route| !route.is_silent()) {
         let methods = match &route.methods {
             Some(methods) => Some(methods.clone()),
             None => {
@@ -268,10 +275,7 @@ fn selectors(routes: &[RouteAttribute]) -> Vec<Selector<'_>> {
         selectors.push(Selector { methods, route: Some(route) });
     }
     if !silent_is_used {
-        // The name and order can be on any of them.
-        let route = routes.iter().filter(|route| route.template.is_none());
-        let route = route.max_by_key(|route| route.name.is_some() || route.order.is_some());
-        selectors.push(Selector { methods: silent_methods, route });
+        selectors.push(Selector { methods: silent_methods, route: routes.iter().find(|route| route.is_silent()) });
     }
     selectors
 }
@@ -370,7 +374,7 @@ fn generate(arguments: TokenStream, item: &mut ItemImpl) -> Result<TokenStream> 
                 #[allow(unused_imports)]
                 use #krate::{
                     EndpointConventionBuilderExtensions as _, ReturnsOption as _, ReturnsResult as _,
-                    ReturnsTryOption as _, ReturnsTryValue as _, ReturnsValue as _, ViaBindable as _, ViaValue as _,
+                    ReturnsTryOption as _, ReturnsTryResult as _, ReturnsTryValue as _, ReturnsValue as _, ViaBindable as _, ViaValue as _,
                 };
                 #(#actions)*
             }
@@ -515,7 +519,7 @@ fn action(
         ReturnType::Type(_, ty) => ty.span(),
         ReturnType::Default => signature.ident.span(),
     });
-    let send = quote_spanned!(output=> (&&&&&#krate::Returned::by(&result)).via().send(result, context).await);
+    let send = quote_spanned!(output=> (&&&&&&#krate::Returned::by(&result)).via().send(result, context).await);
     Some(quote! {
         #(#cfgs)*
         routes.map_action(

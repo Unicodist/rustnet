@@ -567,6 +567,124 @@ async fn api_behavior_options() {
     assert_eq!(app.get("/status/x").await, r#"422 {"code":["The value 'x' is not valid."]}"#);
 }
 
+#[derive(Injectable)]
+struct EdgesController;
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Either {
+    Number(u32),
+    Text(String),
+}
+
+struct Broken;
+
+impl From<Broken> for Exception {
+    fn from(_: Broken) -> Self {
+        bad_http_request_exception("broken", 409)
+    }
+}
+
+#[api_controller]
+#[route("edges")]
+impl EdgesController {
+    #[http_get("foreign-error")]
+    fn foreign_error(&self) -> std::result::Result<u32, Broken> {
+        Err(Broken)
+    }
+    #[http_get("foreign-ok")]
+    fn foreign_ok(&self) -> std::result::Result<HttpResult, Broken> {
+        Ok(Results::no_content())
+    }
+    #[http_get("status-kept")]
+    fn status_kept(&self, context: HttpContext) -> Result<u32> {
+        context.response().set_status_code(202)?;
+        Ok(1)
+    }
+    #[http_get("status-kept-null")]
+    fn status_kept_null(&self, context: HttpContext) -> Result<Option<Todo>> {
+        context.response().set_status_code(202)?;
+        Ok(None)
+    }
+    #[http_get("problem")]
+    fn problem(&self) -> ProblemDetails {
+        ProblemDetails::new().with_status(409)
+    }
+    #[http_get("action-problem")]
+    fn action_problem(&self) -> ActionResult<ProblemDetails> {
+        self.problem().into()
+    }
+    #[http_get("validation-problem")]
+    fn validation_problem(&self) -> ActionResult<HttpValidationProblemDetails> {
+        HttpValidationProblemDetails::new([("a", ["b"])]).into()
+    }
+    #[http_get("default")]
+    fn default(
+        &self,
+        #[from_query]
+        #[default_value(Paging { page: None, size: 9 })]
+        paging: Paging,
+    ) -> u32 {
+        paging.size
+    }
+    #[http_get("optional")]
+    fn optional(&self, #[from_query] paging: Option<Paging>) -> String {
+        format!("{:?}", paging.map(|paging| paging.size))
+    }
+    #[http_get("either/{id}")]
+    fn either(&self, id: Either, #[from_query] other: Option<Either>) -> Json<(Either, Option<Either>)> {
+        Json((id, other))
+    }
+    #[http_get("list")]
+    fn list(&self, #[from_query] t: Option<Vec<String>>) -> String {
+        format!("{t:?}")
+    }
+}
+
+#[tokio::test]
+async fn edges() {
+    let app = TestApp::new();
+    app.map_controller::<EdgesController>();
+    let app = app.start().unwrap();
+    for (uri, answer) in [
+        ("foreign-error", "409"),
+        ("foreign-ok", "204"),
+        ("status-kept", "202 1"),
+        ("status-kept-null", "202"),
+        ("default", "200 9"),
+        ("default?other=1", "200 9"),
+        ("default?size=5&size=6", "200 5"),
+        ("optional", "200 None"),
+        ("optional?size=4", "200 Some(4)"),
+        ("either/5", r#"200 ["5",null]"#),
+        ("either/x?other=y", r#"200 ["x","y"]"#),
+        ("list", "200 None"),
+        ("list?t=", "200 None"),
+        ("list?t=&t=x", r#"200 Some(["", "x"])"#),
+    ] {
+        assert_eq!(app.get(&format!("/edges/{uri}")).await, answer, "{uri}");
+    }
+    assert_eq!(app.errors("/edges/default?page=1").await, r#"{"size":["The size field is required."]}"#);
+    assert_eq!(app.errors("/edges/optional?page=1").await, r#"{"size":["The size field is required."]}"#);
+    for uri in ["problem", "action-problem"] {
+        let request = http::Request::get(format!("/edges/{uri}")).body(RequestBody::empty()).unwrap();
+        let (status, headers, _) = app.send(request).await;
+        assert_eq!((status, headers["content-type"].to_str().unwrap()), (409, "application/problem+json"));
+    }
+    assert!(app.get("/edges/validation-problem").await.starts_with("400 "));
+}
+
+#[test]
+fn a_controller_is_mapped_once_under_a_prefix() {
+    let app = TestApp::new();
+    app.map_controller::<EdgesController>();
+    app.map_group("v2").map_controller::<EdgesController>();
+    assert!(app.routes.data_source().endpoints().is_ok());
+    app.map_controllers();
+    let error = app.start().err().unwrap().to_string();
+    assert!(error.contains("EdgesController' is mapped twice"), "{error}");
+}
+
 #[tokio::test]
 async fn a_missing_service_is_the_applications_mistake() {
     let app = TestApp::new();

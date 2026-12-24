@@ -12,8 +12,10 @@ pub(crate) enum Kind {
     Simple,
     /// A list or tuple.
     Collection,
-    /// A struct, a map, or a type that takes any JSON.
+    /// A struct or map.
     Object,
+    /// A type that takes any JSON, such as an untagged enum.
+    Any,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +109,7 @@ impl<'de> de::Deserializer<'de> for Probe<'_> {
         // `Guid`, `DateTime`, `Decimal` and the like accept more than text.
         let name = std::any::type_name::<V::Value>();
         let is_system = name.starts_with("rustnet_system::") || name.starts_with("rustnet_uri::");
-        self.is(if is_system { Kind::Simple } else { Kind::Object })
+        self.is(if is_system { Kind::Simple } else { Kind::Any })
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Stop> {
@@ -286,16 +288,12 @@ mod tests {
         for collection in [kind::<Many>(), kind::<(u32, u32)>(), kind::<[u8; 4]>()] {
             assert_eq!(collection, Kind::Collection);
         }
-        for object in [
-            kind::<Todo>(),
-            kind::<HashMap<String, u32>>(),
-            kind::<serde_json::Value>(),
-            kind::<Shipping>(),
-            kind::<Flat>(),
-            kind::<Either>(),
-            kind::<()>(),
-        ] {
+        for object in [kind::<Todo>(), kind::<HashMap<String, u32>>(), kind::<Shipping>(), kind::<Flat>(), kind::<()>()]
+        {
             assert_eq!(object, Kind::Object);
+        }
+        for any in [kind::<Either>(), kind::<serde_json::Value>()] {
+            assert_eq!(any, Kind::Any);
         }
     }
 }

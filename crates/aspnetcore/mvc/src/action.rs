@@ -55,7 +55,7 @@ pub struct ParameterDescriptor {
     /// Whether the request may leave it out.
     pub is_optional: bool,
     reads_body: bool,
-    is_object: bool,
+    kind: Kind,
 }
 
 /// `ControllerActionDescriptor`: the action behind an endpoint, in its
@@ -167,7 +167,7 @@ impl Bindable {
             binding_source: BindingSource::Custom,
             is_optional: false,
             reads_body: T::READS_BODY,
-            is_object: false,
+            kind: Kind::Simple,
         }
     }
 
@@ -200,14 +200,14 @@ impl Value {
         let Shape { kind, optional } = shape_of::<T>();
         let binding_source = source.unwrap_or(match kind {
             Kind::Simple => BindingSource::Query,
-            Kind::Collection | Kind::Object => BindingSource::Body,
+            Kind::Collection | Kind::Object | Kind::Any => BindingSource::Body,
         });
         ParameterDescriptor {
             name,
             binding_source,
             is_optional: optional,
             reads_body: binding_source == BindingSource::Body,
-            is_object: kind == Kind::Object,
+            kind,
         }
     }
 
@@ -239,7 +239,7 @@ impl Service {
             binding_source: BindingSource::Services,
             is_optional: false,
             reads_body: false,
-            is_object: false,
+            kind: Kind::Simple,
         }
     }
 
@@ -321,15 +321,20 @@ impl<'a> Binding<'a> {
     ) -> Result<Option<T>> {
         let request = self.context.request();
         let bound = match parameter.binding_source {
-            BindingSource::Path if parameter.is_object => {
-                request.with_route_values(|values| bind_fields(ValueSource::Route, values.iter()))
+            BindingSource::Path if parameter.kind == Kind::Object => {
+                request.with_route_values(|values| bind_fields(ValueSource::Route, parameter, default, values.iter()))
             }
             BindingSource::Path => request.with_route_values(|values| {
                 bind_named(ValueSource::Route, parameter, values.get(parameter.name).as_slice(), default)
             }),
-            BindingSource::Header if parameter.is_object => {
+            BindingSource::Header if parameter.kind == Kind::Object => {
                 let headers = request.headers().to_vec();
-                bind_fields(ValueSource::Header, headers.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+                bind_fields(
+                    ValueSource::Header,
+                    parameter,
+                    default,
+                    headers.iter().map(|(n, v)| (n.as_str(), v.as_str())),
+                )
             }
             BindingSource::Header => {
                 let headers = request.headers();
@@ -342,8 +347,8 @@ impl<'a> Binding<'a> {
             }
             _ => {
                 let query = self.query.get_or_insert_with(|| request.query());
-                if parameter.is_object {
-                    bind_fields(ValueSource::Query, query.iter())
+                if parameter.kind == Kind::Object {
+                    bind_fields(ValueSource::Query, parameter, default, query.iter())
                 } else {
                     bind_named(ValueSource::Query, parameter, &query.get_values(parameter.name), default)
                 }
@@ -424,12 +429,18 @@ impl<'a> Binding<'a> {
     }
 }
 
-/// Binds a struct or map. A field without text is missing, as in MVC.
+/// Binds a struct or map. A field without text is missing, as in MVC. If all
+/// are, so is the parameter.
 fn bind_fields<'v, T: ActionValue>(
     source: ValueSource,
+    parameter: &ParameterDescriptor,
+    default: Option<fn() -> T>,
     pairs: impl Iterator<Item = (&'v str, &'v str)>,
 ) -> Result<T, BindFailure> {
-    from_fields(source, pairs.filter(|(_, value)| !value.trim().is_empty()).collect())
+    match from_fields(source, pairs.filter(|(_, value)| !value.trim().is_empty()).collect()) {
+        (_, false) if default.is_some() || parameter.is_optional => bind_named(source, parameter, &[], default),
+        (bound, _) => bound,
+    }
 }
 
 fn bind_named<T: ActionValue>(
@@ -440,7 +451,7 @@ fn bind_named<T: ActionValue>(
 ) -> Result<T, BindFailure> {
     match default {
         Some(default) if values.is_empty() => Ok(default()),
-        _ => match (from_values(source, parameter.name, values), default) {
+        _ => match (from_values(source, parameter.name, values, parameter.kind == Kind::Collection), default) {
             // Text that is blank counts as missing.
             (Err(BindFailure::Missing { .. }), Some(default)) => Ok(default()),
             (bound, _) => bound,
@@ -472,10 +483,13 @@ pub struct AsResult;
 /// `Option<impl IResult>`: `None` is a 204 response.
 #[derive(Debug, Clone, Copy)]
 pub struct AsOption;
-/// `Result<Option<impl IResult>>`
+/// `Result<Option<impl IResult>, E>`
 #[derive(Debug, Clone, Copy)]
 pub struct AsTryOption;
-/// `Result<T>` with a `T` to send as JSON.
+/// `Result<impl IResult, E>`
+#[derive(Debug, Clone, Copy)]
+pub struct AsTryResult;
+/// `Result<T, E>` with a `T` to send as JSON.
 #[derive(Debug, Clone, Copy)]
 pub struct AsTryValue;
 /// A value to send as JSON.
@@ -494,11 +508,13 @@ macro_rules! returned {
         )*
     };
 }
+// Any `Result` is caught here: `serde` could write one, as a success.
 returned! {
-    ReturnsResult [R: IResult] &&&&Returned<R> => AsResult;
-    ReturnsOption [R: IResult] &&&Returned<Option<R>> => AsOption;
-    ReturnsTryOption [R: IResult] &&Returned<Result<Option<R>>> => AsTryOption;
-    ReturnsTryValue [T: Serialize] &Returned<Result<T>> => AsTryValue;
+    ReturnsResult [R: IResult] &&&&&Returned<R> => AsResult;
+    ReturnsOption [R: IResult] &&&&Returned<Option<R>> => AsOption;
+    ReturnsTryOption [R: IResult, E] &&&Returned<Result<Option<R>, E>> => AsTryOption;
+    ReturnsTryResult [R: IResult, E] &&Returned<Result<R, E>> => AsTryResult;
+    ReturnsTryValue [T, E] &Returned<Result<T, E>> => AsTryValue;
     ReturnsValue [T] Returned<T> => AsValue;
 }
 
@@ -508,8 +524,17 @@ returned! {
     label = "not an `IResult`, and not a value to send as JSON",
     note = "return a value that derives `serde::Serialize`, text, a value from `Results`, an `ActionResult<T>`, or a `Result` of one of them"
 )]
-pub trait ReturnValue: Serialize {}
-impl<T: Serialize> ReturnValue for T {}
+pub trait ReturnValue: Serialize + 'static {}
+impl<T: Serialize + 'static> ReturnValue for T {}
+
+/// The error of an action, which is thrown.
+#[diagnostic::on_unimplemented(
+    message = "an action cannot fail with `{Self}`",
+    label = "not convertible to `Exception`",
+    note = "return a `rustnet_system::Result`, or implement `From<{Self}> for Exception`; for an error the client should see, return a value from `Results`"
+)]
+pub trait Thrown: Into<Exception> {}
+impl<E: Into<Exception>> Thrown for E {}
 
 // `send` returns a boxed future, and `bind` one that says it is `Send`, because
 // the compiler can't tell in the caller's `async` block that a future is
@@ -526,32 +551,45 @@ impl AsOption {
     pub fn send<R: IResult + 'static>(self, result: Option<R>, context: HttpContext) -> HttpTask {
         match result {
             Some(result) => AsResult.send(result, context),
-            None => AsResult.send(Results::no_content(), context),
+            None => AsValue.send((), context),
         }
     }
 }
 
+fn throw(error: impl Thrown) -> HttpTask {
+    Box::pin(ready(Err(error.into())))
+}
+
 impl AsTryOption {
-    pub fn send<R: IResult + 'static>(self, result: Result<Option<R>>, context: HttpContext) -> HttpTask {
+    pub fn send<R: IResult + 'static, E: Thrown>(self, result: Result<Option<R>, E>, context: HttpContext) -> HttpTask {
         match result {
             Ok(result) => AsOption.send(result, context),
-            Err(error) => Box::pin(ready(Err(error))),
+            Err(error) => throw(error),
+        }
+    }
+}
+
+impl AsTryResult {
+    pub fn send<R: IResult + 'static, E: Thrown>(self, result: Result<R, E>, context: HttpContext) -> HttpTask {
+        match result {
+            Ok(result) => AsResult.send(result, context),
+            Err(error) => throw(error),
         }
     }
 }
 
 impl AsTryValue {
-    pub fn send<T: ReturnValue>(self, value: Result<T>, context: HttpContext) -> HttpTask {
+    pub fn send<T: ReturnValue, E: Thrown>(self, value: Result<T, E>, context: HttpContext) -> HttpTask {
         match value {
             Ok(value) => AsValue.send(value, context),
-            Err(error) => Box::pin(ready(Err(error))),
+            Err(error) => throw(error),
         }
     }
 }
 
 impl AsValue {
     pub fn send<T: ReturnValue>(self, value: T, context: HttpContext) -> HttpTask {
-        Box::pin(object_result(&value).execute_async(context))
+        Box::pin(object_result(value).execute_async(context))
     }
 }
 

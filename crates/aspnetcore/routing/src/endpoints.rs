@@ -6,6 +6,7 @@ use crate::{RouteOptions, RoutePattern};
 use parking_lot::Mutex;
 use rustnet_aspnetcore_http::{Endpoint, EndpointMetadataCollection, RequestDelegate};
 use rustnet_system::{Exception, Result};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -31,6 +32,8 @@ pub struct HttpMethodMetadata(pub Vec<String>);
 #[derive(Default)]
 pub struct EndpointDataSource {
     entries: Mutex<Vec<Entry>>,
+    /// The controllers mapped so far, each with the prefix it is under.
+    controllers: Mutex<HashSet<(String, String)>>,
 }
 
 struct Entry {
@@ -231,6 +234,14 @@ impl EndpointRoutes {
     /// The endpoints mapped so far.
     pub fn data_source(&self) -> &Arc<EndpointDataSource> {
         &self.source
+    }
+
+    /// Remembers that a controller is mapped here. `false` if it was already.
+    #[doc(hidden)]
+    pub fn add_controller(&self, type_name: &str) -> bool {
+        let prefix = self.groups.iter().map(|group| group.prefix.trim_matches('/')).filter(|prefix| !prefix.is_empty());
+        let prefix = prefix.collect::<Vec<_>>().join("/").to_lowercase();
+        self.source.controllers.lock().insert((prefix, type_name.to_owned()))
     }
 
     /// Maps a delegate, or the reason why there is none, which the
