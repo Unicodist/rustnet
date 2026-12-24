@@ -1,0 +1,64 @@
+//! # rustnet-aspnetcore-http
+//!
+//! `Microsoft.AspNetCore.Http` for Rust: the request and response an
+//! application sees, the middleware pipeline, and the interface between an
+//! application and the server that hosts it. Applications normally use it
+//! through `rustnet-aspnetcore`, which adds `WebApplication`.
+//!
+//! | .NET | rustnet |
+//! |---|---|
+//! | `HttpContext`, `HttpRequest`, `HttpResponse`, `ConnectionInfo` | [`HttpContext`], [`HttpRequest`], [`HttpResponse`], [`ConnectionInfo`] |
+//! | `RequestDelegate`, `IApplicationBuilder`, `ApplicationBuilder`, `IMiddleware` | [`RequestDelegate`], [`IApplicationBuilder`], [`ApplicationBuilder`], [`IMiddleware`] |
+//! | `IHeaderDictionary`, `IQueryCollection`, `RouteValueDictionary` | [`HeaderDictionary`], [`QueryCollection`], [`RouteValueDictionary`] |
+//! | `PathString`, `QueryString`, `HostString` | [`PathString`], [`QueryString`], [`HostString`] |
+//! | `HttpRequest.Body` | [`RequestBody`] |
+//! | `Endpoint`, `EndpointMetadataCollection` | [`Endpoint`], [`EndpointMetadataCollection`] |
+//! | `IResult`, `Results` | [`IResult`], [`Results`], [`Json`] |
+//! | `StatusCodes`, `BadHttpRequestException` | [`StatusCodes`], [`bad_http_request_exception`] |
+//! | `IServer`, `IHttpApplication<TContext>` | [`IServer`], [`HostingApplication`] |
+//!
+//! ## Differences from .NET
+//!
+//! - Properties are methods on `&self` (`context.response().set_status_code(404)?`),
+//!   so a context can be shared freely; setters fail once the response has
+//!   started.
+//! - `Method` is `http::Method` and versions of `http`'s types appear where
+//!   a server hands over a request.
+//! - A header, query or route value is a `String`; repeated ones are read
+//!   with `get_values` instead of `StringValues`.
+//! - The names in JSON come from `serde` attributes
+//!   (`#[serde(rename_all = "camelCase")]` gives .NET's web defaults).
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod application;
+mod body;
+mod builder;
+mod collections;
+mod context;
+mod endpoint;
+mod error;
+mod headers;
+mod json;
+mod path;
+mod results;
+mod server;
+mod status_codes;
+#[doc(hidden)]
+pub mod values;
+
+pub use application::{HostingApplication, ProcessRequest, ResponseAborted, ResponseBody};
+pub use body::RequestBody;
+pub use builder::{ApplicationBuilder, HttpTask, IApplicationBuilder, IMiddleware, MiddlewareFactory, RequestDelegate};
+pub use collections::{QueryCollection, RouteValueDictionary};
+pub use context::{ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary};
+pub use endpoint::{Endpoint, EndpointMetadataCollection};
+pub use error::{BadHttpRequestExceptionExt, bad_http_request_exception};
+pub use headers::HeaderDictionary;
+/// The request method, `HttpMethods` in .NET.
+pub use http::Method;
+pub use path::{HostString, PathString, QueryString};
+pub use results::{HttpResult, IResult, Json, Results};
+pub use server::IServer;
+pub use status_codes::StatusCodes;

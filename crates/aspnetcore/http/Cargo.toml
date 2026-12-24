@@ -1,0 +1,29 @@
+[package]
+name = "rustnet-aspnetcore-http"
+description = "Microsoft.AspNetCore.Http for rustnet: HttpContext, HttpRequest, HttpResponse, the middleware pipeline (IApplicationBuilder, RequestDelegate), Results and the server interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-threading.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
+bytes = "1.7"
+http = "1.1"
+http-body = "1"
+futures-core.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+# float_roundtrip: read every double exactly, as .NET does.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio = { workspace = true, features = ["io-util", "rt"] }
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+http-body-util = "0.1.2"
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "time", "sync"] }

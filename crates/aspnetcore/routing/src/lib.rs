@@ -1,0 +1,52 @@
+//! # rustnet-aspnetcore-routing
+//!
+//! `Microsoft.AspNetCore.Routing` for Rust: route templates, endpoint
+//! routing and minimal-API endpoints. `rustnet-aspnetcore` makes it
+//! available on `WebApplication`.
+//!
+//! | .NET | rustnet |
+//! |---|---|
+//! | `app.MapGet("/orders/{id}", handler)` and the other `Map*` methods | [`IEndpointRouteBuilder`] |
+//! | `MapGroup`, `RouteGroupBuilder` | [`IEndpointRouteBuilder::map_group`], [`RouteGroupBuilder`] |
+//! | `WithName`, `WithTags`, `WithMetadata`, `WithOrder` | [`EndpointConventionBuilderExtensions`] |
+//! | `[FromRoute]`, `[FromQuery]`, `[FromHeader]`, `[FromBody]`, `[FromServices]` | [`FromRoute`], [`FromQuery`], [`FromHeader`], [`FromBody`], [`FromServices`] |
+//! | `IBindableFromHttpContext<TSelf>` | [`IBindableFromHttpContext`] |
+//! | `UseRouting`, `UseEndpoints` | [`EndpointRoutingApplicationBuilderExtensions`] |
+//! | `RoutePattern`, `IRouteConstraint`, `RouteOptions.ConstraintMap` | [`RoutePattern`], [`IRouteConstraint`], [`RouteOptions`] |
+//!
+//! ## Route templates
+//!
+//! Templates and their precedence are .NET's: `/orders/{id}`, optional
+//! (`{id?}`), default (`{id=1}`) and catch-all (`{*path}`) parameters, several
+//! parts in a segment (`{name}.{extension}`), and the constraints `int`,
+//! `long`, `bool`, `datetime`, `decimal`, `double`, `float`, `guid`, `alpha`,
+//! `required`, `file`, `nonfile`, `min(n)`, `max(n)`, `range(a,b)`,
+//! `length(n)`, `length(a,b)`, `minlength(n)`, `maxlength(n)` and
+//! `regex(...)`. Literals ignore case. A path that matches a template but
+//! not its method gets a 405 response with an `Allow` header.
+//!
+//! `regex` uses the `regex` crate, which has no look-around or
+//! back-references.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod binding;
+mod constraints;
+mod endpoints;
+mod matcher;
+mod middleware;
+mod pattern;
+
+pub use binding::{
+    AsyncHandler, FromBody, FromHeader, FromQuery, FromRoute, FromServices, IBindableFromHttpContext, IRouteHandler,
+    ParameterBinder, SyncHandler,
+};
+pub use constraints::{IRouteConstraint, RouteOptions};
+pub use endpoints::{
+    Conventions, EndpointConventionBuilderExtensions, EndpointDataSource, EndpointNameMetadata, EndpointRoutes,
+    HttpMethodMetadata, IEndpointConventionBuilder, IEndpointRouteBuilder, RouteGroupBuilder, RouteHandlerBuilder,
+    TagsMetadata,
+};
+pub use middleware::{EndpointRoutingApplicationBuilderExtensions, RoutingAdded};
+pub use pattern::RoutePattern;
