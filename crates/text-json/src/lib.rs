@@ -53,18 +53,26 @@
 //! ### Tagged enums and flattened structs
 //!
 //! serde reads some types from a copy in memory or as a map, where the
-//! options have no effect on names: enums with `#[serde(tag = "...")]`,
-//! with or without `content`, and structs with a `#[serde(flatten)]` field.
-//! They and all structs inside of them are therefore written with the names
-//! serde has too, whatever the naming policy, and their names are read in
-//! the exact case. Give them their JSON names with
-//! `#[serde(rename_all = "camelCase")]` (`rename_all_fields` on an enum), and
-//! use `#[serde(deny_unknown_fields)]` in place of
-//! [`JsonUnmappedMemberHandling::Disallow`].
+//! options have no effect on names: types with `#[serde(tag = "...")]`, with
+//! or without `content`, and structs with a `#[serde(flatten)]` field. They
+//! and all structs inside of them are therefore written with the names serde
+//! has too, whatever the naming policy, and their names are read in the exact
+//! case. The serde attributes take the place of the options there:
+//!
+//! - `#[serde(rename_all = "camelCase")]` (`rename_all_fields` on an enum)
+//!   for a naming policy,
+//! - `#[serde(deny_unknown_fields)]` for [`JsonUnmappedMemberHandling::Disallow`],
+//! - `#[serde(skip_serializing_if = "...")]` for [`JsonIgnoreCondition`] in a
+//!   struct with a flattened field.
+//!
+//! Put a flattened dictionary after the other fields, or its values are
+//! written before it is known that they belong to such a struct.
 //!
 //! The same goes for reading `#[serde(untagged)]` enums, but they can't be
 //! told from structs when writing and do get the names of the policy. With
-//! `rename_all_fields` both sides agree.
+//! `rename_all_fields` both sides agree. In a `Serialize` written by hand, a
+//! struct or map whose first value is a `str` looks like a tagged enum: pass
+//! `&name` instead of `name` for a `name: &str`.
 //!
 //! ## Differences from .NET
 //!

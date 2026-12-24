@@ -251,7 +251,7 @@ impl<'o> Serializer<'o> {
             is_first: true,
             is_variant,
             is_raw: false,
-            is_flattened: false,
+            names: Names::Own,
             kept_names,
             used_names: UsedNames::default(),
         })
@@ -419,13 +419,10 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
         self.compound('[', true)
     }
 
-    /// serde writes a struct with a `#[serde(flatten)]` field as a map. It is
-    /// the only kind of map that doesn't say how long it is.
     fn serialize_map(self, len: Option<usize>) -> Result<Compound<'a, 'o>> {
         let mut map = self.compound('{', false)?;
         if len.is_none() {
-            map.is_flattened = true;
-            map.serializer.keeps_names = true;
+            map.names = Names::UnknownLength;
         }
         Ok(map)
     }
@@ -439,7 +436,7 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
                 is_first: true,
                 is_variant: false,
                 is_raw: true,
-                is_flattened: false,
+                names: Names::Own,
                 kept_names,
                 used_names: UsedNames::default(),
             });
@@ -459,6 +456,21 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
     }
 }
 
+/// What the `str` keys of a map are, which the options treat as names or as
+/// the keys of a dictionary. Dictionaries have other types of keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Names {
+    /// Keys, as far as is known.
+    Own,
+    /// The same, but the map didn't say how long it is. serde writes structs
+    /// with a `#[serde(flatten)]` field that way, and filtered iterators.
+    UnknownLength,
+    /// The names of fields. All other keys are extension data.
+    Flattened,
+    /// The tag of an enum, or the variant of an enum in it.
+    Tagged,
+}
+
 /// An array or object that is being written.
 pub(crate) struct Compound<'a, 'o> {
     serializer: &'a mut Serializer<'o>,
@@ -467,8 +479,7 @@ pub(crate) struct Compound<'a, 'o> {
     is_variant: bool,
     /// It is a struct that `serde_json` wraps around JSON text.
     is_raw: bool,
-    /// It is a struct with a `#[serde(flatten)]` field.
-    is_flattened: bool,
+    names: Names,
     /// `keeps_names` outside of it.
     kept_names: bool,
     used_names: UsedNames,
@@ -482,14 +493,16 @@ impl Compound<'_, '_> {
 
     /// Writes a property, unless `default_ignore_condition` leaves it out.
     #[inline]
-    fn property<T: Serialize + ?Sized>(
-        &mut self,
-        write_name: impl FnOnce(&mut Self) -> Result<()>,
-        value: &T,
-    ) -> Result<()> {
+    fn field<T: Serialize + ?Sized>(&mut self, name: &'static str, value: &T) -> Result<()> {
+        if self.is_raw {
+            return value.serialize(&mut *self.serializer);
+        }
+        if self.is_first && is_tag::<T>() {
+            self.serializer.keeps_names = true;
+        }
         let (start, was_first) = (self.serializer.out.len(), self.is_first);
         self.serializer.separate(&mut self.is_first);
-        write_name(self)?;
+        self.field_name(name)?;
         self.serializer.colon();
         value.serialize(&mut *self.serializer)?;
         // Only the value itself knows if it is null, so it is taken back.
@@ -503,17 +516,6 @@ impl Compound<'_, '_> {
             self.is_first = was_first;
         }
         Ok(())
-    }
-
-    #[inline]
-    fn field<T: Serialize + ?Sized>(&mut self, name: &'static str, value: &T) -> Result<()> {
-        if self.is_raw {
-            return value.serialize(&mut *self.serializer);
-        }
-        if self.is_first && is_tag::<T>() {
-            self.serializer.keeps_names = true;
-        }
-        self.property(|this| this.field_name(name), value)
     }
 
     #[inline]
@@ -534,9 +536,14 @@ impl Compound<'_, '_> {
     }
 
     fn key<K: Serialize + ?Sized>(&mut self, key: &K) -> Result<()> {
-        // As in .NET, the policy isn't for dictionaries with extension data.
-        let is_dictionary = !self.is_flattened && type_name::<K>() != "str";
-        let policy = self.serializer.options.dictionary_key_policy.as_ref().filter(|_| is_dictionary);
+        let is_str = is_str::<K>();
+        if is_str && self.names == Names::UnknownLength {
+            self.names = Names::Flattened;
+            self.serializer.keeps_names = true;
+        }
+        // As in .NET, the policy isn't for extension data.
+        let is_name = self.names == Names::Flattened || is_str && self.names == Names::Tagged;
+        let policy = self.serializer.options.dictionary_key_policy.as_ref().filter(|_| !is_name);
         key.serialize(KeySerializer { serializer: self.serializer, policy })
     }
 
@@ -554,13 +561,17 @@ impl Compound<'_, '_> {
     }
 }
 
-/// Whether a value of type `T` is the name of the variant that serde adds to
-/// the content of an enum with `#[serde(tag = "...")]`, as the first field.
-/// Derived code never has a bare `str` as the value of a field. serde reads such an enum, and all that is in it,
-/// from a copy in memory, where only its own names are known.
+fn is_str<T: ?Sized>() -> bool {
+    type_name::<T>() == "str"
+}
+
+/// Whether a value of type `T`, as the first in an object, is the tag that
+/// serde adds to a type with `#[serde(tag = "...")]`. It is a `str`, which
+/// derived code never has as the value of a field. serde reads such an enum,
+/// and all that is in it, from a copy in memory, where only its own names are
+/// known.
 fn is_tag<T: ?Sized>() -> bool {
-    let name = type_name::<T>();
-    name == "str" || name.ends_with("::AdjacentlyTaggedEnumVariant")
+    is_str::<T>() || type_name::<T>().ends_with("::AdjacentlyTaggedEnumVariant")
 }
 
 macro_rules! arrays {
@@ -619,13 +630,10 @@ impl ser::SerializeMap for Compound<'_, '_> {
         Ok(())
     }
 
-    /// The names of the fields of flattened structs, and the tag that serde
-    /// adds to a dictionary in an enum, are `str`s. The keys of dictionaries
-    /// aren't.
     fn serialize_entry<K: Serialize + ?Sized, V: Serialize + ?Sized>(&mut self, key: &K, value: &V) -> Result<()> {
-        if type_name::<K>() == "str" {
+        if self.is_first && self.names == Names::Own && is_str::<K>() && is_str::<V>() {
+            self.names = Names::Tagged;
             self.serializer.keeps_names = true;
-            return self.property(|this| this.key(key), value);
         }
         self.serialize_key(key)?;
         self.serialize_value(value)
@@ -754,8 +762,8 @@ impl ser::Serializer for KeySerializer<'_, '_> {
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(self, name: &'static str, value: &T) -> Result<()> {
-        // The text of a date or a Guid is not a name.
-        let policy = self.policy.filter(|_| ![VALUE, DEFAULT_VALUE, NUMBER].contains(&name));
+        // The text of a date, a Guid or a Decimal is not a name.
+        let policy = self.policy.filter(|_| name != VALUE && name != DEFAULT_VALUE);
         value.serialize(KeySerializer { policy, ..self })
     }
 

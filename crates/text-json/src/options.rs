@@ -57,9 +57,8 @@ pub enum JsonCommentHandling {
 
 /// `JsonIgnoreCondition`: which properties are left out when writing.
 ///
-/// Entries of dictionaries and elements of lists are always written. (serde
-/// writes a struct with a `#[serde(flatten)]` field as a map with `str` keys,
-/// so an entry with a key of exactly that type counts as a property.)
+/// Entries of dictionaries, elements of lists and the fields of a struct with a
+/// `#[serde(flatten)]` field are always written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum JsonIgnoreCondition {
     /// `Never`: every property is written.

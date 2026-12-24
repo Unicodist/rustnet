@@ -656,7 +656,7 @@ fn tagged_and_flattened_types_can_be_read_back() {
             r#"{"the_kind":"Cat","first_name":"Ada"},{"the_kind":"Other","some_key":"a"}],"#,
             r#""allAdjacent":[{"the_kind":"Dog","the_content":{"bark_volume":3}},"#,
             r#"{"the_kind":"Cat","the_content":{"first_name":"Ada"}},{"the_kind":"Unit"}],"#,
-            r#""allFlat":{"page_size":10,"last_item":{"first_name":"Ada"},"OneMore":{"first_name":"Ada"}},"#,
+            r#""allFlat":{"page_size":10,"next_page":null,"last_item":{"first_name":"Ada"},"OneMore":{"first_name":"Ada"}},"#,
             r#""afterThem":{"firstName":"Ada"}}"#
         )
     );
@@ -665,7 +665,90 @@ fn tagged_and_flattened_types_can_be_read_back() {
     // Fields are not keys of a dictionary, and neither is extension data.
     options.dictionary_key_policy = Some(JsonNamingPolicy::KebabCaseUpper);
     let json = write(&all.all_flat, &options);
-    assert_eq!(json, r#"{"page_size":10,"last_item":{"first_name":"Ada"},"OneMore":{"first_name":"Ada"}}"#);
+    assert_eq!(
+        json,
+        r#"{"page_size":10,"next_page":null,"last_item":{"first_name":"Ada"},"OneMore":{"first_name":"Ada"}}"#
+    );
+}
+
+/// The variant of a flattened enum looks like a field.
+#[test]
+fn flattened_enums_keep_their_variant() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum State {
+        Idle,
+        Count(i32),
+        Range(i32, i32),
+        At { some_place: i32 },
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Job {
+        #[serde(flatten)]
+        state: State,
+        job_id: i32,
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "type")]
+    enum Message {
+        Changed(State),
+    }
+    let options = JsonSerializerOptions {
+        default_ignore_condition: JsonIgnoreCondition::WhenWritingDefault,
+        dictionary_key_policy: Some(JsonNamingPolicy::SnakeCaseLower),
+        ..JsonSerializerOptions::web()
+    };
+    for (state, expected) in [
+        (|| State::Idle, r#""Idle":null"#),
+        (|| State::Count(0), r#""Count":0"#),
+        (|| State::Range(0, 1), r#""Range":[0,1]"#),
+        (|| State::At { some_place: 1 }, r#""At":{"some_place":1}"#),
+    ] as [(fn() -> State, &str); 4]
+    {
+        let json = write(Job { state: state(), job_id: 1 }, &options);
+        assert_eq!(json, format!(r#"{{{expected},"job_id":1}}"#));
+        assert_eq!(read::<Job>(&json, &options), Job { state: state(), job_id: 1 });
+        let json = write(Message::Changed(state()), &options);
+        assert_eq!(json, format!(r#"{{"type":"Changed",{expected}}}"#));
+        assert_eq!(read::<Message>(&json, &options), Message::Changed(state()));
+    }
+}
+
+/// Dictionaries that look a little like tagged enums or flattened structs.
+#[test]
+fn maps_written_by_hand() {
+    #[derive(Serialize)]
+    struct User {
+        first_name: &'static str,
+    }
+    struct Filtered(BTreeMap<String, User>);
+    impl Serialize for Filtered {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_map(self.0.iter().filter(|(key, _)| *key != "a"))
+        }
+    }
+    struct Response(User);
+    impl Serialize for Response {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeMap;
+            let mut map = serializer.serialize_map(Some(3))?;
+            map.serialize_entry("theData", &self.0)?;
+            map.serialize_entry("theText", "a")?;
+            map.serialize_entry("theError", &None::<i32>)?;
+            map.end()
+        }
+    }
+    let options = JsonSerializerOptions {
+        default_ignore_condition: JsonIgnoreCondition::WhenWritingNull,
+        dictionary_key_policy: Some(JsonNamingPolicy::SnakeCaseLower),
+        ..JsonSerializerOptions::web()
+    };
+    let user = || User { first_name: "Ada" };
+    let filtered = Filtered([("a".to_owned(), user()), ("someUser".to_owned(), user())].into());
+    assert_eq!(write(filtered, &options), r#"{"some_user":{"firstName":"Ada"}}"#);
+    assert_eq!(
+        write(Response(user()), &options),
+        r#"{"the_data":{"firstName":"Ada"},"the_text":"a","the_error":null}"#
+    );
 }
 
 #[test]
@@ -678,7 +761,11 @@ fn keys_of_value_types_ignore_the_policy() {
         JsonSerializerOptions { dictionary_key_policy: Some(JsonNamingPolicy::SnakeCaseUpper), ..Default::default() };
     let guid = Guid::parse("0f8fad5b-d9cb-469f-a165-70867728950e").unwrap();
     assert_eq!(write(BTreeMap::from([(UserId(guid), 1)]), &options), r#"{"0f8fad5b-d9cb-469f-a165-70867728950e":1}"#);
-    assert_eq!(write(BTreeMap::from([(decimal!(1.5), 1)]), &options), r#"{"1.5":1}"#);
+    let custom = JsonSerializerOptions {
+        dictionary_key_policy: Some(JsonNamingPolicy::custom(|name| format!("x{name}"))),
+        ..Default::default()
+    };
+    assert_eq!(write(BTreeMap::from([(decimal!(1.5), 1)]), &custom), r#"{"1.5":1}"#);
     assert_eq!(write(BTreeMap::from([(Name("firstName".into()), 1)]), &options), r#"{"FIRST_NAME":1}"#);
     let uri = Uri::new("https://example.com/SomePath").unwrap();
     assert_eq!(write(Dictionary::<_, _>::from_iter([(uri, 1)]), &options), r#"{"https://example.com/SomePath":1}"#);
@@ -739,8 +826,8 @@ fn colliding_names() {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             use serde::ser::SerializeStruct;
             let mut state = serializer.serialize_struct("Many", self.1)?;
-            for i in 0..self.1 {
-                state.serialize_field(&self.0[i], &i)?;
+            for (i, name) in self.0[..self.1].iter().enumerate() {
+                state.serialize_field(name, &i)?;
             }
             state.end()
         }

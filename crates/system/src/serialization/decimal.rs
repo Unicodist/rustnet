@@ -4,7 +4,7 @@
 //! digits and the trailing zeros of `1.50`. `serde_json`'s raw values carry
 //! the text of the number instead.
 
-use super::{conversion_error, is_json, is_json_key, is_parameter, is_text_json};
+use super::{conversion_error, is_json, is_json_key, is_parameter, is_text_json, serialize_value};
 use crate::globalization::NumberStyles;
 use crate::{Decimal, INumberBase, Result};
 #[cfg(feature = "json")]
@@ -35,7 +35,7 @@ impl Serialize for Decimal {
                 }
                 return json::write(text, serializer);
             }
-            serializer.serialize_str(text)
+            serialize_value(text, false, serializer)
         })
     }
 }
