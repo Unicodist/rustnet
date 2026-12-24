@@ -205,13 +205,14 @@ pub mod microsoft {
         /// `Microsoft.AspNetCore.Builder`
         pub mod builder {
             pub use rustnet_aspnetcore::{
-                ApplicationBuilder, ConfigureWebHostBuilder, DefaultFilesOptions, EndpointConventionBuilderExtensions,
-                EndpointRoutingApplicationBuilderExtensions, FileServerOptions,
+                ApplicationBuilder, ConfigureWebHostBuilder, DefaultFilesOptions, DeveloperExceptionPageExtensions,
+                EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions,
+                ExceptionHandlerExtensions, ExceptionHandlerOptions, FileServerOptions,
                 HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions,
                 IApplicationBuilder, IEndpointConventionBuilder, IEndpointRouteBuilder, RouteGroupBuilder,
                 RouteHandlerBuilder, ServerAddresses, StaticFileOptions, StaticFilesApplicationBuilderExtensions,
-                StaticFilesEndpointRouteBuilderExtensions, WebApplication, WebApplicationBuilder,
-                WebApplicationOptions,
+                StaticFilesEndpointRouteBuilderExtensions, StatusCodePagesExtensions, StatusCodePagesOptions,
+                WebApplication, WebApplicationBuilder, WebApplicationOptions,
             };
         }
 
@@ -220,18 +221,42 @@ pub mod microsoft {
             pub use rustnet_aspnetcore::{
                 BadHttpRequestExceptionExt, ConnectionInfo, Endpoint, EndpointMetadataCollection, FeatureCollection,
                 HeaderDictionary, HostString, HttpContext, HttpRequest, HttpResponse, HttpResult, HttpTask,
-                IBindableFromHttpContext, IMiddleware, IResult, ItemsDictionary, Json, Method, ParameterBinder,
-                PathString, QueryCollection, QueryString, RequestBody, RequestDelegate, Results,
-                SendFileResponseExtensions, StatusCodes, bad_http_request_exception,
+                HttpValidationProblemDetails, IBindableFromHttpContext, IMiddleware, IProblemDetailsService,
+                IProblemDetailsWriter, IResult, ItemsDictionary, Json, Method, ParameterBinder, PathString,
+                ProblemDetails, ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
+                ProblemDetailsServiceCollectionExtensions, ProblemDetailsTask, QueryCollection, QueryString,
+                ReasonPhrases, RequestBody, RequestDelegate, Results, SendFileResponseExtensions, StatusCodes,
+                bad_http_request_exception,
             };
+        }
+
+        /// `Microsoft.AspNetCore.Diagnostics`: the exception handler, status
+        /// code pages and the developer exception page.
+        pub mod diagnostics {
+            pub use rustnet_aspnetcore::{
+                ExceptionHandledType, ExceptionHandlerFeature, ExceptionHandlerServiceCollectionExtensions,
+                ExceptionHandlerSuppressDiagnosticsContext, IExceptionHandler, SkipStatusCodePages, StatusCodeContext,
+                StatusCodePagesFeature, StatusCodePagesHandler, StatusCodeReExecuteFeature, StatusCodeSelector,
+                SuppressDiagnosticsCallback,
+            };
+
+            /// `Microsoft.AspNetCore.Diagnostics.HealthChecks`:
+            /// `app.map_health_checks("/healthz")`. The checks themselves are in
+            /// [`microsoft::extensions`](crate::microsoft::extensions::diagnostics::health_checks).
+            pub mod health_checks {
+                pub use rustnet_aspnetcore::{
+                    HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions,
+                    HealthCheckOptions, HealthCheckResponseWriter, ResultStatusCodes,
+                };
+            }
         }
 
         /// `Microsoft.AspNetCore.Routing`
         pub mod routing {
             pub use rustnet_aspnetcore::{
                 EndpointDataSource, EndpointNameMetadata, EndpointRoutes, HttpMethodMetadata, IEndpointRouteBuilder,
-                IRouteConstraint, IRouteHandler, RouteGroupBuilder, RouteOptions, RoutePattern, RouteValueDictionary,
-                TagsMetadata,
+                IRouteConstraint, IRouteHandler, RouteGroupBuilder, RouteHandlerOptions, RouteOptions, RoutePattern,
+                RouteValueDictionary, TagsMetadata,
             };
         }
 
@@ -248,19 +273,6 @@ pub mod microsoft {
                 PrepareResponse, PrepareResponseAsync, StaticFileOptions, StaticFileResponseContext,
                 StaticFilesApplicationBuilderExtensions, StaticFilesEndpointRouteBuilderExtensions,
             };
-        }
-
-        /// `Microsoft.AspNetCore.Diagnostics`
-        pub mod diagnostics {
-            /// `Microsoft.AspNetCore.Diagnostics.HealthChecks`:
-            /// `app.map_health_checks("/healthz")`. The checks themselves are in
-            /// [`microsoft::extensions`](crate::microsoft::extensions::diagnostics::health_checks).
-            pub mod health_checks {
-                pub use rustnet_aspnetcore::{
-                    HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions,
-                    HealthCheckOptions, HealthCheckResponseWriter, ResultStatusCodes,
-                };
-            }
         }
 
         /// `Microsoft.AspNetCore.Hosting`: `IWebHostEnvironment`, and what
@@ -442,16 +454,22 @@ pub mod microsoft {
 pub mod prelude {
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::builder::{
-        EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions,
+        DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
+        EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
         HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions, IApplicationBuilder,
         IEndpointRouteBuilder, StaticFilesApplicationBuilderExtensions, StaticFilesEndpointRouteBuilderExtensions,
-        WebApplication, WebApplicationBuilder,
+        StatusCodePagesExtensions, WebApplication, WebApplicationBuilder,
+    };
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::diagnostics::{
+        ExceptionHandlerFeature, ExceptionHandlerServiceCollectionExtensions, IExceptionHandler,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::hosting::IWebHostEnvironment;
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::http::{
-        HttpContext, IMiddleware, IResult, Json, RequestDelegate, Results, SendFileResponseExtensions, StatusCodes,
+        HttpContext, IMiddleware, IResult, Json, ProblemDetails, ProblemDetailsServiceCollectionExtensions,
+        RequestDelegate, Results, SendFileResponseExtensions, StatusCodes,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::mvc::{FromBody, FromHeader, FromQuery, FromRoute, FromServices};

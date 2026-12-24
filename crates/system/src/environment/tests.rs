@@ -239,7 +239,56 @@ fn process_information() {
     assert!(!Environment::has_shutdown_started());
     let _ = Environment::is_privileged_process();
     let _ = Environment::user_interactive();
-    assert!(Environment::stack_trace().contains("process_information") || cfg!(not(debug_assertions)));
+    let trace = Environment::stack_trace();
+    assert!(trace.contains("process_information") || cfg!(not(debug_assertions)), "{trace}");
+}
+
+/// The first stack trace of a process names its functions even while another
+/// thread loads and unloads DLLs. Each attempt needs a new process, so the test
+/// runs itself.
+#[cfg(all(windows, target_env = "msvc", debug_assertions))]
+#[test]
+fn stack_trace_while_modules_load() {
+    use std::sync::atomic::AtomicBool;
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+
+    const CHILD: &str = "RUSTNET_STACK_TRACE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let exe = std::env::current_exe().unwrap();
+        for _ in 0..40 {
+            let child = std::process::Command::new(&exe)
+                .args(["--exact", "environment::tests::stack_trace_while_modules_load"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+        }
+        return;
+    }
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let loader = std::thread::spawn(|| {
+        let names = ["winhttp.dll", "dnsapi.dll", "version.dll", "wtsapi32.dll"].map(windows::wide);
+        while !DONE.load(Ordering::Relaxed) {
+            for name in &names {
+                // SAFETY: name is NUL-terminated, and nothing of the library is used after it is freed.
+                unsafe {
+                    let library = LoadLibraryW(name.as_ptr());
+                    assert!(!library.is_null());
+                    FreeLibrary(library);
+                }
+            }
+            STARTED.store(true, Ordering::Relaxed);
+        }
+    });
+    while !STARTED.load(Ordering::Relaxed) {
+        std::thread::yield_now();
+    }
+    let trace = Environment::stack_trace();
+    DONE.store(true, Ordering::Relaxed);
+    loader.join().unwrap();
+    assert!(trace.contains("stack_trace_while_modules_load"), "{trace}");
 }
 
 #[test]

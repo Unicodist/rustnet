@@ -153,7 +153,7 @@ impl Run {
             Instant::now()
         });
 
-        let task = CatchUnwind(Err(Some(pipeline)), self.context.clone());
+        let task = CatchUnwind::new(pipeline, self.context.clone());
         let mut result = task.await;
         let response = self.context.response();
         if result.is_ok() && !response.has_started() {
@@ -246,7 +246,13 @@ fn length_text(length: Option<u64>) -> String {
 }
 
 /// Runs the pipeline, turning a panic into an exception.
-struct CatchUnwind(std::result::Result<HttpTask, Option<RequestDelegate>>, HttpContext);
+pub(crate) struct CatchUnwind(std::result::Result<HttpTask, Option<RequestDelegate>>, HttpContext);
+
+impl CatchUnwind {
+    pub fn new(pipeline: RequestDelegate, context: HttpContext) -> Self {
+        Self(Err(Some(pipeline)), context)
+    }
+}
 
 impl Future for CatchUnwind {
     type Output = Result<()>;
@@ -267,6 +273,17 @@ impl Future for CatchUnwind {
         }))
         .unwrap_or_else(|payload| Poll::Ready(Err(panic_exception(&*payload))))
     }
+}
+
+/// Runs `future`, turning a panic into an exception.
+#[doc(hidden)]
+pub async fn catch_panics<T>(mut future: Pin<Box<dyn Future<Output = Result<T>> + Send + '_>>) -> Result<T> {
+    // Ready after a panic, so what the panic interrupted is only dropped.
+    std::future::poll_fn(|cx| {
+        catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx)))
+            .unwrap_or_else(|payload| Poll::Ready(Err(panic_exception(&*payload))))
+    })
+    .await
 }
 
 fn panic_exception(payload: &(dyn Any + Send)) -> Exception {

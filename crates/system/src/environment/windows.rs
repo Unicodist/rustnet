@@ -46,7 +46,7 @@ pub(super) const NEW_LINE: &str = "\r\n";
 
 /// A NUL-terminated UTF-16 copy of `s` (truncated at an embedded NUL by the
 /// API that reads it, as with .NET's marshalling).
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 

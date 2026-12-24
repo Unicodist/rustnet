@@ -1,7 +1,13 @@
 import * as assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { containerAttach, localLaunch, mergeUserAttributes, stdSourceMap } from "../../src/core/lldb";
+import {
+  containerAttach,
+  localLaunch,
+  mergeUserAttributes,
+  stdSourceMap,
+  WAIT_FOR_STOP_COMMAND,
+} from "../../src/core/lldb";
 
 describe("localLaunch", () => {
   it("launches the program with Rust support", () => {
@@ -46,7 +52,7 @@ describe("containerAttach", () => {
       request: "attach",
       name: "n",
       targetCreateCommands: ['target create "/w/target/rustnet-container/debug/app"'],
-      processCreateCommands: ["gdb-remote 127.0.0.1:49153"],
+      processCreateCommands: ["gdb-remote 127.0.0.1:49153", WAIT_FOR_STOP_COMMAND],
       sourceLanguages: ["rust"],
     });
   });
@@ -67,7 +73,11 @@ describe("containerAttach", () => {
     ]);
     assert.deepEqual(config.sourceMap, { "/workspaces/w": "C:\\w" });
     // CodeLLDB doesn't resume a process made by processCreateCommands.
-    assert.deepEqual(config.processCreateCommands, ["gdb-remote 127.0.0.1:1", "process continue"]);
+    assert.deepEqual(config.processCreateCommands, [
+      "gdb-remote 127.0.0.1:1",
+      WAIT_FOR_STOP_COMMAND,
+      "process continue",
+    ]);
     assert.equal((config.initCommands as string[]).length, 1);
   });
 });
@@ -115,6 +125,7 @@ describe("mergeUserAttributes", () => {
     const merged = mergeUserAttributes(attach, { processCreateCommands: ["process handle SIGPIPE -s false"] });
     assert.deepEqual(merged.processCreateCommands, [
       "gdb-remote 127.0.0.1:7",
+      WAIT_FOR_STOP_COMMAND,
       "process handle SIGPIPE -s false",
       "process continue",
     ]);

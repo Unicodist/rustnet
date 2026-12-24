@@ -3,6 +3,7 @@
 use crate::web_host_service::Pipeline;
 use crate::{WebApplicationBuilder, WebApplicationOptions};
 use parking_lot::Mutex;
+use rustnet_aspnetcore_diagnostics::DeveloperExceptionPageExtensions;
 use rustnet_aspnetcore_http::{ApplicationBuilder, IApplicationBuilder, RequestDelegate};
 use rustnet_aspnetcore_routing::{
     EndpointDataSource, EndpointRoutes, EndpointRoutingApplicationBuilderExtensions, IEndpointRouteBuilder,
@@ -10,8 +11,8 @@ use rustnet_aspnetcore_routing::{
 };
 use rustnet_aspnetcore_static_files::IWebHostEnvironment;
 use rustnet_extensions_hosting::{
-    Host, HostingAbstractionsHostExtensions, HostingFuture, IConfiguration, IHost, IHostApplicationLifetime, ILogger,
-    IServiceProvider, ServiceProvider,
+    Host, HostEnvironmentEnvExtensions, HostingAbstractionsHostExtensions, HostingFuture, IConfiguration, IHost,
+    IHostApplicationLifetime, ILogger, IServiceProvider, ServiceProvider,
 };
 use rustnet_system::Result;
 use rustnet_threading::{CancellationToken, Task};
@@ -37,7 +38,8 @@ use std::sync::Arc;
 /// ```
 ///
 /// Routing runs before the middleware and endpoints run after it, unless
-/// `use_routing` is called to place it. Dropping the application is its
+/// `use_routing` is called to place it. In the Development environment, the
+/// developer exception page comes before both. Dropping the application is its
 /// `Dispose`.
 pub struct WebApplication {
     // Dropped before the host: the pipeline holds services.
@@ -205,10 +207,13 @@ impl WebApplication {
 
     fn build_delegate(&self) -> Result<RequestDelegate> {
         let services: &dyn IServiceProvider = self.services();
-        if self.routes.data_source().count() == 0 {
-            return self.builder.build(services);
-        }
         let outer = self.builder.branch();
+        if self.environment.is_development() {
+            outer.use_developer_exception_page();
+        }
+        if self.routes.data_source().count() == 0 {
+            return outer.build_with(services, self.builder.build(services)?);
+        }
         if self.builder.property::<RoutingAdded>().is_none() {
             outer.use_routing();
         }
