@@ -471,6 +471,9 @@ pub(super) fn trim_zeros(value: Decimal) -> Decimal {
 
 /// Drops up to `most` trailing zeros after the decimal point.
 pub(super) fn trim_some_zeros(value: Decimal, most: u32) -> Decimal {
+    if value.low & 1 != 0 || value.scale_bits() == 0 {
+        return value;
+    }
     let mut mantissa = value.mantissa();
     if mantissa == 0 {
         return Decimal::from_mantissa(0, 0, value.is_negative());
