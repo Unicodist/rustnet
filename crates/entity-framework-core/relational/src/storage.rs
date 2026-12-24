@@ -9,12 +9,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rustnet_entity_framework_core::metadata::Property;
+use rustnet_entity_framework_core::query::{BinaryOperator, Method};
 use rustnet_entity_framework_core::storage::DatabaseFuture;
 use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
 use crate::metadata::{RelationalModel, Table};
+use crate::sql::SqlExpression;
 
 /// `DbCommand`: a statement with its parameters.
 #[derive(Clone)]
@@ -22,6 +24,10 @@ pub struct DbCommand {
     /// `CommandText`. Statements that are repeated share the text, so drivers
     /// can recognize them.
     pub text: Arc<str>,
+    /// The text to log, if `text` has values of the application in it, which
+    /// can be confidential. Such a statement isn't repeated either, so drivers
+    /// shouldn't keep it prepared.
+    pub masked_text: Option<Arc<str>>,
     /// The values of the parameters, in the order of
     /// [`ISqlGenerationHelper::append_parameter`].
     pub parameters: Vec<DbValue>,
@@ -33,7 +39,15 @@ pub struct DbCommand {
 impl DbCommand {
     /// A statement without parameters and results.
     pub fn new(text: impl Into<Arc<str>>) -> Self {
-        Self { text: text.into(), parameters: Vec::new(), columns: Arc::new([]) }
+        Self { text: text.into(), masked_text: None, parameters: Vec::new(), columns: Arc::new([]) }
+    }
+
+    /// The text, without values unless `is_sensitive_data_logged`.
+    pub(crate) fn text_to_log(&self, is_sensitive_data_logged: bool) -> &str {
+        match &self.masked_text {
+            Some(masked) if !is_sensitive_data_logged => masked,
+            _ => &self.text,
+        }
     }
 }
 
@@ -41,7 +55,7 @@ impl DbCommand {
 impl fmt::Debug for DbCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DbCommand")
-            .field("text", &self.text)
+            .field("text", &self.text_to_log(false))
             .field("parameters", &self.parameters.len())
             .field("columns", &self.columns)
             .finish()
@@ -199,6 +213,11 @@ pub trait ISqlGenerationHelper: Send + Sync {
         let _ = write!(sql, "@p{index}");
     }
 
+    /// `GenerateSqlLiteral(value)`: writes a value as part of the SQL. Used
+    /// for the values of a list that has more than
+    /// [`max_parameters`](IRelationalProvider::max_parameters).
+    fn append_literal(&self, sql: &mut String, value: &DbValue) -> Result<()>;
+
     /// `StartTransactionStatement`
     fn begin_transaction_statement(&self) -> &str {
         "BEGIN TRANSACTION;"
@@ -244,7 +263,54 @@ pub trait IRelationalProvider: Send + Sync {
 
     /// `IRelationalTypeMappingSource`: the type of a column that has none set
     /// with `has_column_type`.
-    fn store_type(&self, property: &Property) -> String;
+    fn store_type(&self, property: &Property) -> String {
+        self.type_name(property.db_type()).to_owned()
+    }
+
+    /// The type to convert a value to with `CAST`, and the usual one of a
+    /// column.
+    fn type_name(&self, db_type: DbType) -> &'static str;
+
+    /// `IMethodCallTranslator` and `IMemberTranslator`: the SQL for a method,
+    /// given its arguments with their types, or `None` for the one of standard
+    /// SQL. Only `LENGTH`, `LOWER`, `UPPER`, `TRIM` and `LIKE` have one. When
+    /// an argument is null, the result must be null too.
+    fn translate_method(&self, method: Method, arguments: &[(DbType, SqlExpression)]) -> Option<SqlExpression>;
+
+    /// The SQL for an arithmetic operator, given its operands and their type,
+    /// or `None` for the one of standard SQL.
+    fn translate_binary(
+        &self,
+        operator: BinaryOperator,
+        db_type: DbType,
+        left: &SqlExpression,
+        right: &SqlExpression,
+    ) -> Option<SqlExpression> {
+        let _ = (operator, db_type, left, right);
+        None
+    }
+
+    /// Whether a calculation without a result is null, and not an error or
+    /// `NaN`: a division by zero, or infinity minus infinity.
+    fn is_undefined_null(&self) -> bool {
+        false
+    }
+
+    /// Whether the database can compare and calculate with values of a type.
+    /// It can't if it stores them as something with another order. A query
+    /// that needs it is an error then.
+    fn is_ordered(&self, db_type: DbType) -> bool {
+        let _ = db_type;
+        true
+    }
+
+    /// How many parameters a statement can have.
+    fn max_parameters(&self) -> usize;
+
+    /// The `LIMIT` for all rows, if the database needs one before `OFFSET`.
+    fn no_limit(&self) -> Option<&'static str> {
+        None
+    }
 
     /// `ModelValidator.Validate(model)`: checks what the database can't do.
     /// Called once for every model.

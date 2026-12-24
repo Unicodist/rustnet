@@ -301,6 +301,14 @@ impl StateManager {
         state: EntityState,
         database: &dyn IDatabase,
     ) -> Result<()> {
+        if entity_type.is_keyless() {
+            // CoreStrings.KeylessTypeTracked
+            return Err(Exception::invalid_operation(format!(
+                "Unable to track an instance of type '{}' because it does not have a primary key. Only entity types \
+                 with a primary key may be tracked.",
+                entity_type.name
+            )));
+        }
         let mut original = entity.values(entity_type.properties.len())?;
         let mut temporary = Vec::new();
         let mut generated = Vec::new();

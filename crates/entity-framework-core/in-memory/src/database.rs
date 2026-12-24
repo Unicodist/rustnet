@@ -38,7 +38,14 @@ struct InMemoryDatabase {
 
 impl IDatabase for InMemoryDatabase {
     fn query<'a>(&'a self, query: &'a Query, _token: &'a CancellationToken) -> DatabaseFuture<'a, Vec<Vec<DbValue>>> {
-        Box::pin(async move { Ok(self.store.lock().query(query)) })
+        Box::pin(async move { self.store.lock().query(query) })
+    }
+
+    fn query_string(&self, _query: &Query) -> Result<String> {
+        // InMemoryStrings.NoQueryStrings
+        Err(Exception::not_supported(
+            "There is no query string because the in-memory provider does not use a string-based query language.",
+        ))
     }
 
     fn save_changes<'a>(

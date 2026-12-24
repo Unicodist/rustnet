@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
-use rusqlite::{CachedStatement, Connection, OpenFlags, ffi};
+use rusqlite::{CachedStatement, Connection, OpenFlags, Statement, ffi};
 use rustnet_entity_framework_core::DbValue;
 use rustnet_entity_framework_core_relational::storage::{
     BatchKind, DbBatch, DbBatchResult, DbCommand, DbResult, TransactionId,
@@ -360,12 +360,19 @@ fn step<'a>(
     parameters: &[crate::value::Parameter<'_>],
     last: &mut LastStatement<'a>,
 ) -> rusqlite::Result<DbResult> {
-    if last.as_ref().is_none_or(|(text, _)| !Arc::ptr_eq(text, &command.text)) {
-        // Return the last one to the cache first.
-        *last = None;
-        *last = Some((&command.text, connection.prepare_cached(&command.text)?));
-    }
-    let (_, statement) = last.as_mut().expect("set above");
+    let mut single_use;
+    let statement: &mut Statement<'a> = if command.masked_text.is_some() {
+        // Its text is long and won't come again.
+        single_use = connection.prepare(&command.text)?;
+        &mut single_use
+    } else {
+        if last.as_ref().is_none_or(|(text, _)| !Arc::ptr_eq(text, &command.text)) {
+            // Return the last one to the cache first.
+            *last = None;
+            *last = Some((&command.text, connection.prepare_cached(&command.text)?));
+        }
+        &mut last.as_mut().expect("set above").1
+    };
     for (index, parameter) in parameters.iter().enumerate() {
         statement.raw_bind_parameter(index + 1, parameter)?;
     }

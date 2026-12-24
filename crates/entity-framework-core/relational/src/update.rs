@@ -8,7 +8,7 @@ use rustnet_entity_framework_core::metadata::Property;
 use rustnet_entity_framework_core::storage::{
     GeneratedValues, UpdateEntry, db_update_concurrency_exception, db_update_exception,
 };
-use rustnet_entity_framework_core::{DbType, DbValue, EntityState, PropertySet};
+use rustnet_entity_framework_core::{DbType, EntityState, PropertySet};
 use rustnet_system::{ExceptionKind, Result};
 
 use crate::metadata::{RelationalModel, Table};
@@ -48,27 +48,9 @@ fn has_changes(entry: &UpdateEntry) -> bool {
 fn compare_keys(a: &UpdateEntry, b: &UpdateEntry) -> Ordering {
     let compare = |property: &Property| {
         let index = property.index();
-        compare_values(&a.current_values()[index], &b.current_values()[index])
+        a.current_values()[index].compare_to(&b.current_values()[index])
     };
     a.entity_type().key_properties().map(compare).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
-}
-
-/// An order for key values of the same type.
-fn compare_values(a: &DbValue, b: &DbValue) -> Ordering {
-    match (a, b) {
-        (DbValue::Boolean(a), DbValue::Boolean(b)) => a.cmp(b),
-        (DbValue::Single(a), DbValue::Single(b)) => a.total_cmp(b),
-        (DbValue::Double(a), DbValue::Double(b)) => a.total_cmp(b),
-        (DbValue::String(a), DbValue::String(b)) => a.cmp(b),
-        (DbValue::Binary(a), DbValue::Binary(b)) => a.cmp(b),
-        (DbValue::Guid(a), DbValue::Guid(b)) => a.to_be_bytes().cmp(&b.to_be_bytes()),
-        (DbValue::DateTime(a), DbValue::DateTime(b)) => a.ticks().cmp(&b.ticks()),
-        (DbValue::DateTimeOffset(a), DbValue::DateTimeOffset(b)) => a.utc_ticks().cmp(&b.utc_ticks()),
-        (DbValue::Date(a), DbValue::Date(b)) => a.day_number().cmp(&b.day_number()),
-        (DbValue::Time(a), DbValue::Time(b)) => a.ticks().cmp(&b.ticks()),
-        (DbValue::TimeSpan(a), DbValue::TimeSpan(b)) => a.ticks().cmp(&b.ticks()),
-        _ => a.as_integer().cmp(&b.as_integer()),
-    }
 }
 
 /// Whether an `UPDATE` for the entry sets the column.
@@ -153,7 +135,7 @@ impl<'a> UpdateSqlGenerator<'a> {
                 (text, columns)
             }
         };
-        DbCommand { text, parameters, columns }
+        DbCommand { text, masked_text: None, parameters, columns }
     }
 
     fn generate(&self, table: &Table, shape: &Shape) -> String {

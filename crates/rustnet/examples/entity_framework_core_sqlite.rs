@@ -53,7 +53,7 @@ async fn main() -> Result<()> {
 
     let other_scope = provider.create_scope();
     let other = other_scope.service_provider().get_required_service::<BloggingContext>()?;
-    for blog in &other.blogs.to_list_async().await? {
+    for blog in &other.blogs.order_by(|b| b.url).to_list_async().await? {
         println!("{:?}", blog.read());
     }
 
