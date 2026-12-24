@@ -35,6 +35,8 @@
 //! | `app.Urls` | [`WebApplication::urls`] |
 //! | `app.Use`, `app.Map(path, branch)`, `app.Run(handler)` | [`IApplicationBuilder`] (`run_terminal` is the last one) |
 //! | `app.MapGet`, `app.MapGroup`, ... | [`IEndpointRouteBuilder`] |
+//! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
+//! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
 //!
 //! ## Addresses
@@ -44,6 +46,22 @@
 //! [`WebApplication::urls`], then the `urls` setting (`--urls`,
 //! `ASPNETCORE_URLS`, `use_urls`), then `http_ports` (`ASPNETCORE_HTTP_PORTS`).
 //! Several URLs are separated by semicolons.
+//!
+//! ## Who may use an endpoint
+//!
+//! ```
+//! use rustnet_aspnetcore::*;
+//!
+//! # fn main() -> rustnet_system::Result<()> {
+//! let mut builder = WebApplication::create_builder();
+//! builder.authentication(); // and its schemes, such as `.add_jwt_bearer()`
+//! builder.services.add_authorization();
+//! let app = builder.build()?;
+//! app.map_get("/me", |user: ClaimsPrincipal| async move { user.name().unwrap_or("?").to_owned() }).require_authorization();
+//! # Ok(()) }
+//! ```
+//!
+//! JWT bearer tokens are in `rustnet-aspnetcore-authentication-jwt-bearer`.
 //!
 //! ## Errors
 //!
@@ -82,6 +100,8 @@ mod web_host_service;
 
 pub use application::{ServerAddresses, WebApplication};
 pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplicationOptions};
+pub use rustnet_aspnetcore_authentication::*;
+pub use rustnet_aspnetcore_authorization::*;
 pub use rustnet_aspnetcore_diagnostics::*;
 pub use rustnet_aspnetcore_http::*;
 pub use rustnet_aspnetcore_routing::*;
