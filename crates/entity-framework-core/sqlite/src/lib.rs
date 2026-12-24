@@ -85,7 +85,12 @@
 //!
 //! - Canceling the token stops a query that is running, and a wait for a
 //!   lock. .NET only looks at it before.
-//! - A generated integer in a composite key is an error and not a warning.
+//! - A generated integer in a composite key, or with a column type other than
+//!   `INTEGER`, is an error.
+//! - `"name"` is always an identifier. SQLite otherwise reads it as a text if
+//!   there is no such column, also in triggers.
+//! - Deleting a database in memory that another connection shares drops its
+//!   tables.
 //! - Not implemented yet: SQL of your own, `|DataDirectory|` in the
 //!   connection string, encryption, and what the core lacks, such as queries,
 //!   relationships and migrations. See `ROADMAP.md`.

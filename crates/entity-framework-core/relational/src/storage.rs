@@ -70,8 +70,8 @@ pub enum BatchKind {
     /// The one statement starts the [transaction](DbBatch::transaction).
     BeginTransaction,
     /// The one statement rolls the [transaction](DbBatch::transaction) back.
-    /// If it is no longer active, there is nothing to do, and that is no
-    /// error.
+    /// If it is no longer active, there is nothing to do: that is no error,
+    /// and the statement has no result.
     Rollback,
 }
 
@@ -85,7 +85,9 @@ pub struct DbBatch {
     pub kind: BatchKind,
     /// The transaction they are part of. When it is no longer active, for
     /// example because the database rolled it back after an error, the driver
-    /// must fail instead of running them.
+    /// must fail instead of running them. Without one, it must fail if a
+    /// transaction is active: another context, which shares the connection,
+    /// could roll them back.
     pub transaction: Option<TransactionId>,
     /// `CommandTimeout` of each statement. Zero means no limit.
     pub timeout: Duration,
@@ -268,6 +270,17 @@ pub trait IRelationalProvider: Send + Sync {
 
     /// `RelationalDatabaseCreator.Create()`: creates an empty database.
     fn create<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
+
+    /// Prepares a database that has no tables yet, before the first are
+    /// created. Not called in a transaction of the application.
+    fn initialize<'a>(
+        &'a self,
+        connection: &'a dyn DbConnection,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, ()> {
+        let _ = (connection, token);
+        Box::pin(async { Ok(()) })
+    }
 
     /// `RelationalDatabaseCreator.Delete()`: deletes the database. The
     /// connection may be closed afterwards; the next operation opens it.

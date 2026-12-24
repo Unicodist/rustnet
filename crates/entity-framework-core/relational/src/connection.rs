@@ -232,8 +232,17 @@ impl RelationalConnection {
         id: TransactionId,
         token: &CancellationToken,
     ) -> Result<()> {
-        let batch = Arc::new(self.batch(vec![DbCommand::new(text)], kind, Some(id)));
-        self.db.execute(batch, token).await.error.map_or(Ok(()), Err)
+        self.execute_transaction_batch(text, kind, id, token).await.error.map_or(Ok(()), Err)
+    }
+
+    async fn execute_transaction_batch(
+        &self,
+        text: &str,
+        kind: BatchKind,
+        id: TransactionId,
+        token: &CancellationToken,
+    ) -> DbBatchResult {
+        self.db.execute(Arc::new(self.batch(vec![DbCommand::new(text)], kind, Some(id))), token).await
     }
 
     /// `DbParameterCollectionExtensions.FormatParameters`
@@ -314,17 +323,17 @@ impl TransactionScope {
         Ok(scope)
     }
 
-    async fn execute(&self, text: &str, kind: BatchKind, token: &CancellationToken) -> Result<()> {
+    async fn execute(&self, text: &str, token: &CancellationToken) -> Result<()> {
         if !*self.is_active.lock() {
             return Err(transaction_completed());
         }
-        self.connection.execute_transaction_statement(text, kind, self.id, token).await
+        self.connection.execute_transaction_statement(text, BatchKind::Update, self.id, token).await
     }
 
     pub(crate) async fn commit(&self, token: &CancellationToken) -> Result<()> {
         let text = self.connection.provider.sql_generation_helper().commit_transaction_statement();
         self.is_committing.store(true, Ordering::Relaxed);
-        let committed = self.execute(text, BatchKind::Update, token).await;
+        let committed = self.execute(text, token).await;
         self.is_committing.store(false, Ordering::Relaxed);
         committed.inspect_err(|error| self.log_error(error))?;
         *self.is_active.lock() = false;
@@ -334,12 +343,23 @@ impl TransactionScope {
 
     /// Also succeeds if the database has already rolled the transaction back.
     async fn rollback(&self, token: &CancellationToken) -> Result<()> {
+        if !*self.is_active.lock() {
+            return Err(transaction_completed());
+        }
         let text = self.connection.provider.sql_generation_helper().rollback_transaction_statement();
-        // After a commit that was dropped, the transaction may have ended
-        // because it was committed. That is an error here.
-        let kind = if self.is_committing.load(Ordering::Relaxed) { BatchKind::Update } else { BatchKind::Rollback };
-        self.execute(text, kind, token).await.inspect_err(|error| self.log_error(error))?;
+        let result = self.connection.execute_transaction_batch(text, BatchKind::Rollback, self.id, token).await;
+        if let Some(error) = result.error {
+            self.log_error(&error);
+            return Err(error);
+        }
         *self.is_active.lock() = false;
+        // The transaction had ended before. After a commit that was dropped,
+        // that is because it was committed after all.
+        if result.results.is_empty() && self.is_committing.load(Ordering::Relaxed) {
+            let error = transaction_completed();
+            self.log_error(&error);
+            return Err(error);
+        }
         self.log_rolled_back();
         Ok(())
     }
@@ -458,9 +478,11 @@ impl IDbContextTransaction for RelationalTransaction {
 
     fn rollback<'a>(&'a self, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
         Box::pin(async move {
-            self.scope.rollback(token).await?;
-            self.end();
-            Ok(())
+            let result = self.scope.rollback(token).await;
+            if !self.is_active() {
+                self.end();
+            }
+            result
         })
     }
 
@@ -471,21 +493,21 @@ impl IDbContextTransaction for RelationalTransaction {
     fn create_savepoint<'a>(&'a self, name: &'a str, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
         Box::pin(async move {
             let text = self.scope.connection.provider.sql_generation_helper().create_savepoint_statement(name);
-            self.scope.execute(&text, BatchKind::Update, token).await
+            self.scope.execute(&text, token).await
         })
     }
 
     fn rollback_to_savepoint<'a>(&'a self, name: &'a str, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
         Box::pin(async move {
             let text = self.scope.connection.provider.sql_generation_helper().rollback_to_savepoint_statement(name);
-            self.scope.execute(&text, BatchKind::Update, token).await
+            self.scope.execute(&text, token).await
         })
     }
 
     fn release_savepoint<'a>(&'a self, name: &'a str, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
         Box::pin(async move {
             let text = self.scope.connection.provider.sql_generation_helper().release_savepoint_statement(name);
-            self.scope.execute(&text, BatchKind::Update, token).await
+            self.scope.execute(&text, token).await
         })
     }
 }

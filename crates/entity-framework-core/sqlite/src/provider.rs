@@ -17,9 +17,9 @@ use rustnet_system::{Exception, ExceptionKind, Result};
 use rustnet_threading::CancellationToken;
 
 use crate::connection::SqliteConnection;
-use crate::connection_string::{SqliteConnectionStringBuilder, SqliteOpenMode};
+use crate::connection_string::{SqliteCacheMode, SqliteConnectionStringBuilder, SqliteOpenMode};
 use crate::exception::SqliteExceptionExtensions;
-use crate::pool;
+use crate::pool::{self, Database};
 
 /// Where contexts get their connection from.
 pub(crate) enum Source {
@@ -55,10 +55,11 @@ impl ISqlGenerationHelper for SqliteSqlGenerationHelper {
 
 /// Whether SQLite hands out the values of a key.
 fn is_autoincrement(table: &Table, property: &Property) -> bool {
-    property.is_primary_key()
-        && table.entity_type().key_properties().len() == 1
-        && property.value_generated().for_add()
-        && property.db_type().is_integer()
+    property.is_primary_key() && table.entity_type().key_properties().len() == 1 && is_generated_integer(property)
+}
+
+fn is_generated_integer(property: &Property) -> bool {
+    property.value_generated().for_add() && property.db_type().is_integer()
 }
 
 impl IRelationalProvider for SqliteProvider {
@@ -107,8 +108,19 @@ impl IRelationalProvider for SqliteProvider {
                 );
             }
             let key = entity_type.key_properties();
-            let is_generated = |p: &&Property| p.value_generated().for_add() && p.db_type().is_integer();
-            if key.len() > 1 && key.clone().any(|p| is_generated(&p)) {
+            if let Some(property) = key.clone().find(|p| is_generated_integer(p)) {
+                // Only a column that is declared like this is the row's id.
+                if let Some(column_type) = property.column_type().filter(|t| !t.eq_ignore_ascii_case("INTEGER")) {
+                    return Err(Exception::invalid_operation(format!(
+                        "The key property '{}.{}' has the column type '{column_type}', but SQLite only generates \
+                         values for the type 'INTEGER'. Remove the column type, or configure the property with \
+                         'value_generated_never' and set its value.",
+                        entity_type.name(),
+                        property.name()
+                    )));
+                }
+            }
+            if key.len() > 1 && key.clone().any(is_generated_integer) {
                 let names: Vec<_> = key.map(|p| format!("'{}'", p.name())).collect();
                 return Err(Exception::invalid_operation(format!(
                     "The entity type '{}' has composite key '{{{}}}' which is configured to use generated values. \
@@ -130,10 +142,12 @@ impl IRelationalProvider for SqliteProvider {
     }
 
     fn has_tables_command(&self) -> DbCommand {
+        // Without SQLite's own, which stay when all others are dropped.
         DbCommand {
             columns: Arc::new([DbType::Boolean]),
             ..DbCommand::new(
-                "SELECT COUNT(*) FROM \"sqlite_master\" WHERE \"type\" = 'table' AND \"rootpage\" IS NOT NULL;",
+                "SELECT COUNT(*) FROM \"sqlite_master\" WHERE \"type\" = 'table' AND \"rootpage\" IS NOT NULL \
+                 AND \"name\" NOT LIKE 'sqlite\\_%' ESCAPE '\\';",
             )
         }
     }
@@ -150,6 +164,9 @@ impl IRelationalProvider for SqliteProvider {
             }
             settings.mode = SqliteOpenMode::ReadOnly;
             settings.pooling = false;
+            // Others would join a shared cache that is read-only.
+            settings.cache = SqliteCacheMode::Private;
+            settings.data_source = without_mode_and_cache(&settings.data_source);
             let probe = SqliteConnection::with_settings(Arc::new(settings), "");
             match probe.open_async().await {
                 Ok(()) => {
@@ -160,7 +177,7 @@ impl IRelationalProvider for SqliteProvider {
                 Err(error) if error.sqlite_error_code() == Some(SQLITE_CANTOPEN) => {
                     // The file may have been deleted while connections to it
                     // are in the pool. They must not be used for a new one.
-                    pool::clear(Some(connection.data_source())).await;
+                    pool::clear(Some(Database::of(connection.data_source()))).await;
                     Ok(false)
                 }
                 Err(error) => Err(error),
@@ -168,8 +185,20 @@ impl IRelationalProvider for SqliteProvider {
         })
     }
 
-    fn create<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
+    /// Opening the connection has created the file.
+    fn create<'a>(&'a self, _: &'a dyn DbConnection, _: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn initialize<'a>(
+        &'a self,
+        connection: &'a dyn DbConnection,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, ()> {
         Box::pin(async move {
+            if self.settings()?.is_in_memory() {
+                return Ok(());
+            }
             // Readers and a writer don't wait for each other then.
             let command = DbCommand::new("PRAGMA journal_mode = 'wal';");
             run(connection, command, BatchKind::Update, token).await.map(drop)
@@ -178,7 +207,6 @@ impl IRelationalProvider for SqliteProvider {
 
     fn delete<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
         Box::pin(async move {
-            let was_open = connection.is_open();
             connection.open(token).await?;
             // Not a query of `pragma_database_list`, which would read the
             // schema and fail for a damaged file. The first row is `main`.
@@ -189,22 +217,70 @@ impl IRelationalProvider for SqliteProvider {
             let rows = run(connection, command, BatchKind::Query, token).await;
             connection.close();
             let path = rows?.into_iter().next().and_then(|row| row.into_iter().nth(2));
+            let path = match path {
+                Some(DbValue::String(path)) => path,
+                _ => String::new(),
+            };
             // Windows can't delete a file that is open.
             connection.force_close();
-            pool::clear(Some(connection.data_source())).await;
-            match path {
-                Some(DbValue::String(path)) if !path.is_empty() => delete_file(&path),
-                // A database in memory is gone now. Those who keep the
-                // connection open get a new one.
-                _ if was_open => {
-                    connection.open(token).await?;
-                    connection.close();
-                    Ok(())
-                }
-                _ => Ok(()),
+            pool::clear(Some(Database::new(connection.data_source(), path.clone()))).await;
+            if !path.is_empty() {
+                return delete_file(&path);
             }
+            // A database in memory is gone now, unless another connection
+            // shares it. Those who keep this one open get a new one.
+            connection.open(token).await?;
+            let foreign_keys = self.settings()?.foreign_keys.unwrap_or(true);
+            let result = drop_everything(connection, foreign_keys, token).await;
+            connection.close();
+            result
         })
     }
+}
+
+/// Empties a database in memory.
+async fn drop_everything(connection: &dyn DbConnection, foreign_keys: bool, token: &CancellationToken) -> Result<()> {
+    // Virtual tables first, because they drop the tables they consist of.
+    let command = DbCommand {
+        columns: Arc::new([DbType::String, DbType::String]),
+        ..DbCommand::new(
+            "SELECT \"type\", \"name\" FROM \"sqlite_master\" WHERE \"type\" IN ('table', 'view') \
+             AND \"name\" NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY \"rootpage\" <> 0;",
+        )
+    };
+    let rows = run(connection, command, BatchKind::Query, token).await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut commands = vec![DbCommand::new("PRAGMA foreign_keys = 0;")];
+    for row in rows {
+        if let [DbValue::String(kind), DbValue::String(name)] = &row[..] {
+            let name = SqliteSqlGenerationHelper.delimit_identifier(name);
+            commands.push(DbCommand::new(format!("DROP {kind} IF EXISTS {name};")));
+        }
+    }
+    if foreign_keys {
+        commands.push(DbCommand::new("PRAGMA foreign_keys = 1;"));
+    }
+    let timeout = connection.default_timeout();
+    let batch = DbBatch { commands, kind: BatchKind::Update, transaction: None, timeout };
+    let error = connection.execute(Arc::new(batch), token).await.error;
+    error.map_or(Ok(()), |error| {
+        // The next operation opens it with foreign keys as they should be.
+        connection.force_close();
+        Err(error)
+    })
+}
+
+/// A `file:` URI without the parameters that the flags for opening replace.
+fn without_mode_and_cache(data_source: &str) -> String {
+    let is_uri = data_source.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"));
+    let Some((path, query)) = data_source.split_once('?').filter(|_| is_uri) else {
+        return data_source.to_owned();
+    };
+    let query = query.split('#').next().unwrap_or_default();
+    let kept: Vec<_> = query.split('&').filter(|p| !p.starts_with("mode=") && !p.starts_with("cache=")).collect();
+    if kept.is_empty() { path.to_owned() } else { format!("{path}?{}", kept.join("&")) }
 }
 
 impl SqliteProvider {

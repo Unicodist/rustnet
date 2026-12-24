@@ -482,3 +482,174 @@ fn models_that_sqlite_cannot_store() {
         "The entity type 'OrderLine' has composite key '{'order_id', 'line'}' which is configured to use generated"
     ));
 }
+
+#[derive(Debug, Entity, Default)]
+#[table("blogs")]
+struct BlogWithNote {
+    #[key]
+    blog_id: i32,
+    note: String,
+}
+
+#[derive(DbContext)]
+struct NewerDb {
+    context: DbContext,
+    blogs: DbSet<BlogWithNote>,
+}
+
+#[tokio::test]
+async fn a_missing_column_is_an_error() -> Result<()> {
+    let database = TempDatabase::new();
+    let db = Db::new(database.options())?;
+    db.database().ensure_created_async().await?;
+    db.blogs.add(Blog::default())?;
+    db.save_changes_async().await?;
+    let error = NewerDb::new(database.options())?.blogs.to_list_async().await.unwrap_err();
+    assert!(error.message().contains("no such column: \"note\""), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_context_does_not_write_in_the_transaction_of_another() -> Result<()> {
+    let connection = SqliteConnection::new("Data Source=:memory:")?;
+    connection.open_async().await?;
+    let options: DbContextOptions<Db> = DbContextOptionsBuilder::new().use_sqlite_connection(&connection).options();
+    let (a, b) = (Db::new(options.clone())?, Db::new(options)?);
+    a.database().ensure_created_async().await?;
+    let transaction = a.database().begin_transaction_async().await?;
+    b.blogs.add(Blog::default())?;
+    let error = b.save_changes_async().await.unwrap_err();
+    let message = "Execute requires the command to have a transaction object";
+    assert!(error.inner_exception().unwrap().message().starts_with(message), "{error}");
+    transaction.rollback_async().await?;
+    assert_eq!(b.save_changes_async().await?, 1);
+    assert_eq!(a.blogs.to_list_async().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn uris() -> Result<()> {
+    for query in ["", "?mode=rwc", "?cache=private&mode=rwc"] {
+        let database = TempDatabase::new();
+        // `file:///C:/...` on Windows.
+        let path = database.path().display().to_string().replace('\\', "/");
+        let text = format!("Data Source=file:///{}{query}", path.trim_start_matches('/'));
+        let db = Db::new(DbContextOptionsBuilder::new().use_sqlite(text).options())?;
+        assert!(!db.database().can_connect_async().await?);
+        assert!(db.database().ensure_created_async().await?, "{query}");
+        assert!(db.database().can_connect_async().await?);
+        assert_eq!(database.count("blogs"), 0);
+        assert!(db.database().ensure_deleted_async().await?);
+        assert!(!database.path().exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_pool_knows_a_file_by_all_its_names() -> Result<()> {
+    let database = TempDatabase::new();
+    let name = |path: &str| {
+        let path = database.path().parent().unwrap().join(path);
+        let text = format!("Data Source={}", path.display());
+        DbContextOptionsBuilder::new().use_sqlite(text).options::<Db>()
+    };
+    std::fs::create_dir(database.path().parent().unwrap().join("x")).unwrap();
+    let first = Db::new(name("test.db"))?;
+    first.database().ensure_created_async().await?;
+    first.blogs.add(Blog::default())?;
+    first.save_changes_async().await?;
+
+    let second = Db::new(name("x/../test.db"))?;
+    assert!(second.database().ensure_deleted_async().await?);
+    assert!(second.database().ensure_created_async().await?);
+    assert_eq!(first.blogs.to_list_async().await?.len(), 0);
+    first.change_tracker().clear();
+    first.blogs.add(Blog::default())?;
+    first.save_changes_async().await?;
+    assert_eq!(database.count("blogs"), 1);
+
+    // Also when the file was deleted by hand.
+    SqliteConnection::clear_pool_async(&SqliteConnection::new(second.database().get_connection_string()?.as_str())?)
+        .await;
+    first.blogs.to_list_async().await?;
+    if !cfg!(windows) {
+        std::fs::remove_file(database.path()).unwrap();
+        assert!(second.database().ensure_created_async().await?);
+        assert_eq!(first.blogs.to_list_async().await?.len(), 0);
+    }
+    Ok(())
+}
+
+#[derive(Entity, Default)]
+struct Account {
+    #[column(type_name = "bigint")]
+    id: i64,
+}
+
+#[derive(DbContext)]
+struct AccountDb {
+    context: DbContext,
+    #[allow(dead_code)]
+    accounts: DbSet<Account>,
+}
+
+#[test]
+fn a_generated_key_needs_the_type_integer() {
+    let options = DbContextOptionsBuilder::new().use_sqlite("Data Source=:memory:").options();
+    let error = AccountDb::new(options).map(drop).unwrap_err();
+    assert!(error.message().contains("Account.id' has the column type 'bigint'"), "{error}");
+}
+
+#[tokio::test]
+async fn deleting_a_database_in_memory_that_others_keep_alive() -> Result<()> {
+    let text = format!("Data Source={};Mode=Memory;Cache=Shared", Guid::new_guid());
+    let keep_alive = SqliteConnection::new(&text)?;
+    keep_alive.open_async().await?;
+    let options: DbContextOptions<Db> = DbContextOptionsBuilder::new().use_sqlite(text).options();
+    let db = Db::new(options.clone())?;
+    for _ in 0..3 {
+        assert!(db.database().ensure_created_async().await?);
+        let other = Db::new(options.clone())?;
+        other.blogs.add(Blog::default())?;
+        other.save_changes_async().await?;
+        assert_eq!(db.blogs.to_list_async().await?.len(), 1);
+        assert!(db.database().ensure_deleted_async().await?);
+        assert!(db.blogs.to_list_async().await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_for_a_database_does_not_make_it_read_only() -> Result<()> {
+    let database = TempDatabase::new();
+    let text = database.connection_string() + ";Cache=Shared;Pooling=False";
+    let options: DbContextOptions<Db> = DbContextOptionsBuilder::new().use_sqlite(text).options();
+    let db = Db::new(options.clone())?;
+    db.database().ensure_created_async().await?;
+    let probes = tokio::spawn(async move {
+        let db = Db::new(options)?;
+        loop {
+            assert!(db.database().can_connect_async().await?);
+        }
+        #[allow(unreachable_code)]
+        Ok::<(), rustnet_system::Exception>(())
+    });
+    for _ in 0..100 {
+        db.blogs.add(Blog::default())?;
+        db.save_changes_async().await?;
+    }
+    assert!(!probes.is_finished());
+    probes.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_database_gets_write_ahead_logging_also_if_it_is_open() -> Result<()> {
+    let database = TempDatabase::new();
+    let db = Db::new(database.options())?;
+    db.database().open_connection_async().await?;
+    assert!(db.database().ensure_created_async().await?);
+    let mode: String = database.raw().query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
+    assert_eq!(mode, "wal");
+    Ok(())
+}

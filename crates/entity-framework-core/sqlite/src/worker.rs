@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{CachedStatement, Connection, OpenFlags, ffi};
 use rustnet_entity_framework_core::DbValue;
 use rustnet_entity_framework_core_relational::storage::{
@@ -78,7 +79,7 @@ impl Worker {
         let (jobs, receiver) = channel();
         let (reply, opened) = oneshot::channel();
         let (status, registration) = pool::register(settings.clone());
-        let worker = Self { jobs, status };
+        let worker = Self { jobs, status: status.clone() };
         thread::Builder::new()
             .name("sqlite".to_owned())
             .spawn(move || {
@@ -86,9 +87,10 @@ impl Worker {
                 let _registration = registration;
                 match open(&settings) {
                     Ok(connection) => {
+                        status.set_file(connection.path().unwrap_or_default());
                         // An error means that nobody waits for the connection.
                         if reply.send(Ok(())).is_ok() {
-                            run(connection, &receiver, &settings);
+                            run(connection, &receiver, &status);
                         }
                     }
                     Err(error) => drop(reply.send(Err(error))),
@@ -204,6 +206,9 @@ fn open(settings: &SqliteConnectionStringBuilder) -> Result<Connection> {
             PROGRESS_INTERVAL,
             Some(|| current(|c| c.can_interrupt && c.cancellation.is_canceled()).unwrap_or(false)),
         )?;
+        // SQLite would read `"name"` as the text 'name' if there is no such
+        // column, and return that for a table that lacks it.
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
         connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         let foreign_keys = settings.foreign_keys.unwrap_or(true);
         connection.execute_batch(&format!("PRAGMA foreign_keys = {};", i32::from(foreign_keys)))?;
@@ -216,7 +221,7 @@ fn open(settings: &SqliteConnectionStringBuilder) -> Result<Connection> {
     Ok(connection)
 }
 
-fn run(connection: Connection, jobs: &Receiver<Job>, settings: &SqliteConnectionStringBuilder) {
+fn run(connection: Connection, jobs: &Receiver<Job>, status: &Status) {
     let mut transaction = None;
     let mut is_parked = false;
     loop {
@@ -226,7 +231,7 @@ fn run(connection: Connection, jobs: &Receiver<Job>, settings: &SqliteConnection
                 // Nobody has used the connection for a while. If it isn't in
                 // the pool, somebody has just taken it.
                 Err(RecvTimeoutError::Timeout) => {
-                    pool::remove_idle(settings);
+                    pool::remove_idle(status);
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -272,6 +277,12 @@ fn run_batch(
             BatchKind::Rollback => DbBatchResult::default(),
             _ => DbBatchResult::failed(transaction_completed()),
         };
+    } else if batch.transaction.is_none() && is_in_transaction {
+        // Of another context, which can roll it back.
+        return DbBatchResult::failed(Exception::invalid_operation(
+            "Execute requires the command to have a transaction object when the connection assigned to the command is \
+             in a pending local transaction. The Transaction property of the command has not been initialized.",
+        ));
     }
 
     let mut result = DbBatchResult { results: Vec::with_capacity(batch.commands.len()), error: None };

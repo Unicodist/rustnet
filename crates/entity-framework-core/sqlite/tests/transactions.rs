@@ -326,6 +326,30 @@ async fn a_save_that_is_dropped_is_written_entirely_or_not_at_all() -> Result<()
     Ok(())
 }
 
+/// The commit was sent, but nobody has waited for the answer.
+#[tokio::test]
+async fn a_context_goes_on_after_a_commit_that_was_dropped() -> Result<()> {
+    let (database, db) = create().await?;
+    let transaction = db.database().begin_transaction_async().await?;
+    db.blogs.add(blog("a"))?;
+    db.save_changes_async().await?;
+    {
+        let mut commit = std::pin::pin!(transaction.commit_async());
+        std::future::poll_fn(|cx| Poll::Ready(commit.as_mut().poll(cx).is_ready())).await;
+        while database.count("blogs") == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    // It must not say that the changes were rolled back.
+    let error = transaction.rollback_async().await.unwrap_err();
+    assert_eq!(error.message(), "This transaction has completed; it is no longer usable.");
+    assert!(db.database().current_transaction().is_none());
+    db.blogs.add(blog("b"))?;
+    db.save_changes_async().await?;
+    assert_eq!(database.count("blogs"), 2);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn many_contexts_at_once() -> Result<()> {
     let (database, _) = create().await?;

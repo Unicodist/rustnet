@@ -165,7 +165,7 @@ impl SqliteConnection {
     /// without being used, for example to delete them. Connections that are
     /// used now close theirs when they are closed.
     pub async fn clear_pool_async(connection: &SqliteConnection) {
-        pool::clear(Some(connection.data_source())).await;
+        pool::clear(Some(pool::Database::of(connection.data_source()))).await;
     }
 
     /// `ClearAllPools()`: closes all files that are open without being used.

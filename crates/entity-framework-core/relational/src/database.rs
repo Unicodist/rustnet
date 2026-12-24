@@ -176,6 +176,7 @@ impl RelationalDatabase {
                 (current.id(), SaveScope::Savepoint(SavepointScope::create(connection, current.id(), token).await?))
             }
             None => {
+                self.provider().initialize(&*connection.db, token).await?;
                 let scope = TransactionScope::begin(connection.clone(), token).await?;
                 if self.has_tables(Some(scope.id), token).await? {
                     return Ok(false);
