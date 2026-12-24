@@ -14,6 +14,7 @@ rustnet-extensions-hosting.workspace = true
 rustnet-extensions-hosting-abstractions.workspace = true
 rustnet-extensions-dependency-injection.workspace = true
 rustnet-aspnetcore-http.workspace = true
+rustnet-aspnetcore-diagnostics.workspace = true
 rustnet-aspnetcore-routing.workspace = true
 rustnet-aspnetcore-server-kestrel.workspace = true
 parking_lot.workspace = true

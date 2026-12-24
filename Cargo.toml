@@ -45,6 +45,7 @@ members = [
     "crates/aspnetcore/http",
     "crates/aspnetcore/routing",
     "crates/aspnetcore/kestrel",
+    "crates/aspnetcore/diagnostics",
     "crates/aspnetcore/core",
     "crates/rustnet",
     "crates/cli",
@@ -112,4 +113,5 @@ rustnet-entity-framework-core-sqlite = { path = "crates/entity-framework-core/sq
 rustnet-aspnetcore-http = { path = "crates/aspnetcore/http", version = "0.1.0" }
 rustnet-aspnetcore-routing = { path = "crates/aspnetcore/routing", version = "0.1.0" }
 rustnet-aspnetcore-server-kestrel = { path = "crates/aspnetcore/kestrel", version = "0.1.0" }
+rustnet-aspnetcore-diagnostics = { path = "crates/aspnetcore/diagnostics", version = "0.1.0" }
 rustnet-aspnetcore = { path = "crates/aspnetcore/core", version = "0.1.0" }

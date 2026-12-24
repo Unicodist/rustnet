@@ -34,7 +34,9 @@ import { capture, captureOk, run } from "../../src/core/proc";
 const image = process.env.RUSTNET_E2E_IMAGE;
 const engine = (process.env.RUSTNET_E2E_ENGINE ?? "docker") as Engine;
 const buildExtra = (process.env.RUSTNET_E2E_BUILD_ARGS ?? "").split(" ").filter((a) => a !== "");
-const fixture = path.resolve(__dirname, "..", "..", "..", "test", "fixtures", "hello");
+const testDir = path.resolve(__dirname, "..", "..", "..", "test");
+const fixture = path.join(testDir, "fixtures", "hello");
+const lateListener = path.join(testDir, "e2e", "late_listener.py");
 
 describe("container debugging", { skip: image === undefined ? "set RUSTNET_E2E_IMAGE to run" : false }, () => {
   let project: string;
@@ -193,6 +195,51 @@ describe("container debugging", { skip: image === undefined ? "set RUSTNET_E2E_I
         // unless it runs in a terminal (the container's, in VS Code).
         assert.match(lldb.stdout + output, /total = 10\s+arg one/);
       }
+    } finally {
+      await capture({ command: engine, args: ["rm", "-f", name] });
+      container.kill();
+    }
+  });
+
+  // CodeLLDB runs lldb asynchronously; `lldb --batch` above does not.
+  it("resumes the program when lldb handles its first stop late", { timeout: 300_000 }, async () => {
+    const name = debugContainerName();
+    containers.push(name);
+    const args = runArgs(
+      {
+        image: debugTag,
+        mounts: mapper.mounts,
+        workdir: mapper.toContainer(project)!,
+        env: {},
+        command: lldbServerCommand(mapper.toContainer(program)!, []),
+        interactive: false,
+        name,
+        publish: [`127.0.0.1::${DEBUG_PORT}`],
+        debug: true,
+      },
+      host,
+    );
+    const container = cp.spawn(engine, args, { stdio: ["pipe", "ignore", "inherit"] });
+    try {
+      await waitForListening(name);
+      const port = parsePublishedPort(await captureOk({ command: engine, args: ["port", name, `${DEBUG_PORT}/tcp`] }));
+      assert.ok(port !== undefined);
+      const config = containerAttach({
+        name: "e2e",
+        hostProgram: program,
+        port,
+        hostPlatform: process.platform,
+        sourceMap: mapper.sourceMap(),
+        stopOnEntry: false,
+        rust: {},
+      });
+      const commands = [...(config.targetCreateCommands as string[]), ...(config.processCreateCommands as string[])];
+      const lldb = await capture({
+        command: "lldb",
+        args: ["--batch", "-o", `command script import ${JSON.stringify(lateListener)}`],
+        env: { ...process.env, RUSTNET_LLDB_COMMANDS: JSON.stringify(commands) },
+      });
+      assert.match(lldb.stdout, /^states: stopped running .*exited$/m, lldb.stdout + lldb.stderr);
     } finally {
       await capture({ command: engine, args: ["rm", "-f", name] });
       container.kill();
