@@ -112,10 +112,15 @@ container.
 | [`rustnet-entity-framework-core-in-memory`](crates/entity-framework-core/in-memory) | `Microsoft.EntityFrameworkCore.InMemory` | `use_in_memory_database(name)`, for tests (feature `efcore-in-memory`) |
 | [`rustnet-entity-framework-core-relational`](crates/entity-framework-core/relational) | `Microsoft.EntityFrameworkCore.Relational` | What SQL providers share: table creation, batched updates, transactions, SQL logging, `RelationalDatabaseFacadeExtensions` (comes with a SQL provider) |
 | [`rustnet-entity-framework-core-sqlite`](crates/entity-framework-core/sqlite) | `Microsoft.EntityFrameworkCore.Sqlite` | `use_sqlite("Data Source=app.db")`, `add_sqlite`, `SqliteConnection` with pooling, `SqliteConnectionStringBuilder` (feature `efcore-sqlite`) |
-| [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next three) |
+| [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next five) |
 | [`rustnet-aspnetcore-http`](crates/aspnetcore/http) | `Microsoft.AspNetCore.Http` | `HttpContext`, middleware, `Results` |
 | [`rustnet-aspnetcore-routing`](crates/aspnetcore/routing) | `Microsoft.AspNetCore.Routing` | Route templates and constraints, `map_get` and friends, `map_group`, parameter binding |
 | [`rustnet-aspnetcore-server-kestrel`](crates/aspnetcore/kestrel) | `Microsoft.AspNetCore.Server.Kestrel` | `KestrelServer` (HTTP/1.1), limits, graceful shutdown |
+| [`rustnet-aspnetcore-authentication`](crates/aspnetcore/authentication) | `Microsoft.AspNetCore.Authentication` | `add_authentication`, schemes and `AuthenticationHandler`, `Results::challenge` and `forbid` |
+| [`rustnet-aspnetcore-authorization`](crates/aspnetcore/authorization) | `Microsoft.AspNetCore.Authorization` | `require_authorization`, policies, roles, `AuthorizationHandler`, `AuthorizationService` |
+| [`rustnet-aspnetcore-authentication-jwt-bearer`](crates/aspnetcore/authentication-jwt-bearer) | `Microsoft.AspNetCore.Authentication.JwtBearer` | `add_jwt_bearer()`, `JwtBearerEvents` (feature `aspnetcore-jwt-bearer`, with the next one) |
+| [`rustnet-identity-model`](crates/identity-model) | `Microsoft.IdentityModel.Tokens`, `.JsonWebTokens` | `JsonWebTokenHandler` creates and validates JWTs; HMAC, RSA and ECDSA keys, JSON Web Keys |
+| [`rustnet-security-claims`](crates/security-claims) | `System.Security.Claims` | `ClaimsPrincipal`, `ClaimsIdentity`, `Claim` (with `aspnetcore`) |
 
 ## Coming from C#
 

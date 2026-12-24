@@ -278,7 +278,8 @@ async fn the_fallback_policy_covers_everything_else() {
 fn mistakes_are_reported_at_the_start() {
     let error = try_start(&|_| {}, |_| {}, ORDER).err().unwrap();
     assert!(error.message().contains("services.add_authorization()"), "{error}");
-    let mistakes: [(fn(AuthorizationPolicyBuilder) -> AuthorizationPolicyBuilder, &str); 3] = [
+    type Configure = fn(AuthorizationPolicyBuilder) -> AuthorizationPolicyBuilder;
+    let mistakes: [(Configure, &str); 3] = [
         (|policy| policy, "At least one requirement must be specified"),
         (|policy| policy.require_role::<&str>([]), "At least one role must be specified"),
         (|policy| policy.require_claim_values::<&str>("c", []), "At least one value must be specified"),

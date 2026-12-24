@@ -86,7 +86,7 @@ impl AuthenticationHandler for JwtBearerHandler {
         }
         let response = context.http_context().response();
         response.set_status_code(StatusCodes::STATUS_401_UNAUTHORIZED)?;
-        response.headers().append("WWW-Authenticate", &*www_authenticate(&options.challenge, &details))
+        response.headers().append("WWW-Authenticate", &www_authenticate(&options.challenge, &details))
     }
 
     async fn handle_forbidden_async(&self, context: &Context, _properties: &AuthenticationProperties) -> Result<()> {

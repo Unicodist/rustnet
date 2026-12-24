@@ -1507,6 +1507,7 @@ dependencies = [
  "num-bigint",
  "rust_decimal",
  "rustnet-aspnetcore",
+ "rustnet-aspnetcore-authentication-jwt-bearer",
  "rustnet-collections",
  "rustnet-collections-concurrent",
  "rustnet-collections-immutable",

@@ -238,7 +238,8 @@ Environment variables also work, like in .NET: `GREETER__NAME=Bob rustnet run`.
 
 There are more samples in `crates/rustnet/examples/`. Run them from the repo with, for example,
 `cargo run --example configuration`, `cargo run --example logging --features logging-console`,
-`cargo run --example worker_service --features hosting`, or `cargo run --example web_api --features aspnetcore`.
+`cargo run --example worker_service --features hosting`, `cargo run --example web_api --features aspnetcore`,
+or `cargo run --example web_api_auth --features aspnetcore-jwt-bearer`.
 
 ## 6. Optional: the VS Code extension (F5 debugging)
 

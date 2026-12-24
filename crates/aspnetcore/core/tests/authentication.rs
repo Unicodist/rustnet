@@ -85,10 +85,18 @@ async fn is_added_by_itself() {
 #[tokio::test]
 async fn can_be_placed_by_the_application() {
     let steps: [fn(&WebApplication); 4] = [
-        |app| drop(app.use_authentication().use_authorization()),
-        |app| drop(app.use_authentication()),
-        |app| drop(app.use_authorization()),
-        |app| drop(app.use_routing().use_authentication().use_authorization()),
+        |app| {
+            app.use_authentication().use_authorization();
+        },
+        |app| {
+            app.use_authentication();
+        },
+        |app| {
+            app.use_authorization();
+        },
+        |app| {
+            app.use_routing().use_authentication().use_authorization();
+        },
     ];
     for step in steps {
         let app = builder().build().unwrap();

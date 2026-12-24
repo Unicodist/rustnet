@@ -21,6 +21,8 @@ pub struct SecurityKey {
     only: Option<Algorithm>,
 }
 
+// Always behind an `Arc`, so the size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Material {
     Symmetric(Vec<u8>),
     Rsa(Rsa),

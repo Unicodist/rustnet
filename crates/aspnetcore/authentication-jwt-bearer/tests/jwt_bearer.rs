@@ -213,7 +213,7 @@ async fn events_decide() {
     let app = start(|options| {
         options.events.on_message_received(|context| async move {
             assert_eq!(context.scheme_name(), "Bearer");
-            match context.http_context().request().query().get("do").as_deref() {
+            match context.http_context().request().query().get("do") {
                 Some("skip") => context.no_result(),
                 Some("fail") => context.fail("no"),
                 Some("error") => return Err(Exception::invalid_operation("broken")),
