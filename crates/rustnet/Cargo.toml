@@ -35,7 +35,7 @@ immutable = ["dep:rustnet-collections-immutable"]
 concurrent = ["dep:rustnet-collections-concurrent"]
 ## `System.Linq` (implies `collections`)
 linq = ["collections", "dep:rustnet-linq"]
-## `System.IO`
+## `System.IO`; with `threading`, also its asynchronous members (`File::read_all_text_async`, ...)
 io = ["dep:rustnet-io"]
 ## `System.Uri` and `System.UriBuilder` (IRI, IDN, IPv6, file paths, relative resolution)
 uri = ["dep:rustnet-uri"]
@@ -48,7 +48,7 @@ linq-async = ["linq", "dep:rustnet-linq-async"]
 dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
 ## `System.Threading`, `System.Threading.Tasks` and `System.Threading.Channels`:
 ## `Task`, `CancellationToken`, `SemaphoreSlim`, timers, `Channel` (pulls in Tokio).
-threading = ["dep:rustnet-threading", "rustnet-linq-async?/threading"]
+threading = ["dep:rustnet-threading", "rustnet-linq-async?/threading", "rustnet-io?/threading"]
 ## `Microsoft.Extensions.Primitives` (change tokens)
 primitives = ["dep:rustnet-extensions-primitives"]
 ## `Microsoft.Extensions.Options` (implies `dependency-injection` and `primitives`)
@@ -123,6 +123,9 @@ efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
 ## `Microsoft.EntityFrameworkCore.Sqlite`: `use_sqlite("Data Source=app.db")`; implies `efcore`.
 ## Compiles SQLite, which needs a C compiler
 efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-entity-framework-core-sqlite/bundled"]
+## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing and minimal APIs
+## (`app.map_get(...)`) on the Kestrel server; implies `hosting`
+aspnetcore = ["hosting", "dep:rustnet-aspnetcore"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -160,14 +163,16 @@ rustnet-extensions-hosting-abstractions = { workspace = true, optional = true }
 rustnet-entity-framework-core = { workspace = true, optional = true }
 rustnet-entity-framework-core-in-memory = { workspace = true, optional = true }
 rustnet-entity-framework-core-sqlite = { workspace = true, optional = true }
+rustnet-aspnetcore = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "fs", "io-util"] }
 tokio-util = { version = "0.7", default-features = false }
 crossbeam-queue = "0.3"
 dashmap = "6"
 serde.workspace = true
+serde_json = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 log = { version = "0.4.21", features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -204,6 +209,15 @@ required-features = ["concurrent"]
 name = "io"
 harness = false
 required-features = ["io"]
+
+[[bench]]
+name = "io_async"
+harness = false
+required-features = ["io", "threading"]
+
+[[example]]
+name = "async_file_io"
+required-features = ["io", "threading", "linq-async"]
 
 [[bench]]
 name = "system_uri"
@@ -294,6 +308,15 @@ required-features = ["http-json"]
 name = "logging"
 harness = false
 required-features = ["logging"]
+
+[[example]]
+name = "web_api"
+required-features = ["aspnetcore"]
+
+[[bench]]
+name = "aspnetcore"
+harness = false
+required-features = ["aspnetcore"]
 
 [[example]]
 name = "worker_service"

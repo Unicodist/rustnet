@@ -8,8 +8,8 @@
 //! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `numerics`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
-//! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, and `hosting` adds
-//! the generic host), so an
+//! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
+//! the generic host, and `aspnetcore` adds `WebApplication` and minimal APIs), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -186,6 +186,67 @@ pub mod system {
 /// The `Microsoft` namespace: `Microsoft.Extensions.*`,
 /// `Microsoft.EntityFrameworkCore` and, later, `Microsoft.AspNetCore`.
 pub mod microsoft {
+    /// `Microsoft.AspNetCore`: `WebApplication`, middleware, routing and
+    /// minimal APIs.
+    ///
+    /// ```no_run
+    /// use rustnet::prelude::*;
+    ///
+    /// fn main() -> Result<()> {
+    ///     let builder = WebApplication::create_builder_with_args(std::env::args().skip(1));
+    ///     let app = builder.build()?;
+    ///     app.map_get("/hello/{name}", |FromRoute(name): FromRoute<String>| format!("Hello {name}!"));
+    ///     app.run()
+    /// }
+    /// ```
+    #[cfg(feature = "aspnetcore")]
+    pub mod asp_net_core {
+        /// `Microsoft.AspNetCore.Builder`
+        pub mod builder {
+            pub use rustnet_aspnetcore::{
+                ApplicationBuilder, ConfigureWebHostBuilder, EndpointConventionBuilderExtensions,
+                EndpointRoutingApplicationBuilderExtensions, IApplicationBuilder, IEndpointConventionBuilder,
+                IEndpointRouteBuilder, RouteGroupBuilder, RouteHandlerBuilder, ServerAddresses, WebApplication,
+                WebApplicationBuilder, WebApplicationOptions,
+            };
+        }
+
+        /// `Microsoft.AspNetCore.Http`
+        pub mod http {
+            pub use rustnet_aspnetcore::{
+                BadHttpRequestExceptionExt, ConnectionInfo, Endpoint, EndpointMetadataCollection, FeatureCollection,
+                HeaderDictionary, HostString, HttpContext, HttpRequest, HttpResponse, HttpResult, HttpTask,
+                IBindableFromHttpContext, IMiddleware, IResult, ItemsDictionary, Json, Method, ParameterBinder,
+                PathString, QueryCollection, QueryString, RequestBody, RequestDelegate, Results, StatusCodes,
+                bad_http_request_exception,
+            };
+        }
+
+        /// `Microsoft.AspNetCore.Routing`
+        pub mod routing {
+            pub use rustnet_aspnetcore::{
+                EndpointDataSource, EndpointNameMetadata, EndpointRoutes, HttpMethodMetadata, IEndpointRouteBuilder,
+                IRouteConstraint, IRouteHandler, RouteGroupBuilder, RouteOptions, RoutePattern, RouteValueDictionary,
+                TagsMetadata,
+            };
+        }
+
+        /// `Microsoft.AspNetCore.Mvc`: where handler parameters come from.
+        pub mod mvc {
+            pub use rustnet_aspnetcore::{FromBody, FromHeader, FromQuery, FromRoute, FromServices};
+        }
+
+        /// `Microsoft.AspNetCore.Hosting.Server`: for writing a server.
+        pub mod hosting {
+            pub use rustnet_aspnetcore::{HostingApplication, IServer, ProcessRequest, ResponseAborted, ResponseBody};
+        }
+
+        /// `Microsoft.AspNetCore.Server.Kestrel`
+        pub mod server {
+            pub use rustnet_aspnetcore::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
+        }
+    }
+
     /// `Microsoft.EntityFrameworkCore`: `DbContext`, `DbSet`,
     /// `#[derive(Entity)]`, LINQ queries, change tracking and
     /// `services.add_db_context::<T>(...)`. Database providers are features,
@@ -332,6 +393,17 @@ pub mod microsoft {
 /// with `std::fs::File` and `std::path::Path`; an explicit `use` of the std
 /// type takes precedence over the prelude's glob import.
 pub mod prelude {
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::builder::{
+        EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions, IApplicationBuilder,
+        IEndpointRouteBuilder, WebApplication, WebApplicationBuilder,
+    };
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::http::{
+        HttpContext, IMiddleware, IResult, Json, RequestDelegate, Results, StatusCodes,
+    };
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::mvc::{FromBody, FromHeader, FromQuery, FromRoute, FromServices};
     #[cfg(feature = "efcore-in-memory")]
     pub use crate::microsoft::entity_framework_core::InMemoryDbContextOptionsExtensions;
     #[cfg(feature = "efcore")]

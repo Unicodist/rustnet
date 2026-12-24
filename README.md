@@ -96,7 +96,7 @@ container.
 | [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package` |
 | [`rustnet-uri`](crates/uri) | `System.Uri` (`System.Private.Uri`) | `Uri` (IRI, IDN hosts, IPv4/IPv6, implicit file paths, .NET resolution rules), `UriBuilder`, `UriComponents`, `UriKind` (feature `uri`) |
 | [`rustnet-runtime-numerics`](crates/numerics) | `System.Runtime.Numerics` | `BigInteger`: signed integers of any size with .NET's operators, parsing, format strings, `ModPow`, `GreatestCommonDivisor` and byte arrays (feature `numerics`) |
-| [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter` |
+| [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter`; with `threading`, `read_all_text_async`, `read_async`, `read_line_async`, ... |
 | [`rustnet-extensions-logging-abstractions`](crates/extensions/logging-abstractions) | `Microsoft.Extensions.Logging.Abstractions` | `ILogger`, `Logger<T>`, `LogLevel`, `EventId`, scopes, `log_information!` and friends, `#[logger_message]` |
 | [`rustnet-extensions-logging`](crates/extensions/logging) | `Microsoft.Extensions.Logging` | `LoggerFactory`, filter rules, `services.add_logging(...)` (feature `logging`) |
 | [`rustnet-extensions-logging-console`](crates/extensions/logging-console) | `Microsoft.Extensions.Logging.Console` | `add_console()`, simple, systemd and JSON formatters (feature `logging-console`) |
@@ -112,6 +112,10 @@ container.
 | [`rustnet-entity-framework-core-in-memory`](crates/entity-framework-core/in-memory) | `Microsoft.EntityFrameworkCore.InMemory` | `use_in_memory_database(name)`, for tests (feature `efcore-in-memory`) |
 | [`rustnet-entity-framework-core-relational`](crates/entity-framework-core/relational) | `Microsoft.EntityFrameworkCore.Relational` | What SQL providers share: translating queries to SQL, table creation, batched updates, transactions, SQL logging, `RelationalDatabaseFacadeExtensions` (comes with a SQL provider) |
 | [`rustnet-entity-framework-core-sqlite`](crates/entity-framework-core/sqlite) | `Microsoft.EntityFrameworkCore.Sqlite` | `use_sqlite("Data Source=app.db")`, `add_sqlite`, `SqliteConnection` with pooling, `SqliteConnectionStringBuilder` (feature `efcore-sqlite`) |
+| [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next three) |
+| [`rustnet-aspnetcore-http`](crates/aspnetcore/http) | `Microsoft.AspNetCore.Http` | `HttpContext`, middleware, `Results` |
+| [`rustnet-aspnetcore-routing`](crates/aspnetcore/routing) | `Microsoft.AspNetCore.Routing` | Route templates and constraints, `map_get` and friends, `map_group`, parameter binding |
+| [`rustnet-aspnetcore-server-kestrel`](crates/aspnetcore/kestrel) | `Microsoft.AspNetCore.Server.Kestrel` | `KestrelServer` (HTTP/1.1), limits, graceful shutdown |
 
 ## Coming from C#
 
@@ -161,6 +165,7 @@ container.
 | `Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)` | `Environment::get_folder_path(SpecialFolder::ApplicationData)` |
 | `OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)` | `OperatingSystem::is_windows_version_at_least(10, 0, 19041, 0)` |
 | `File.ReadAllText(path)` | `File::read_all_text(path)?` |
+| `await File.ReadAllTextAsync(path, token)` | `File::read_all_text_async_with_token(path, &token).await?` |
 | `foreach (var line in File.ReadLines(p))` | `for line in File::read_lines(p)? { let line = line?; … }` |
 | `using var w = new StreamWriter(path); w.WriteLine(x);` | `let mut w = StreamWriter::from_path(path)?; w.write_line(x)?;` |
 | `services.AddScoped<IOrders, Orders>()` | `services.add_scoped::<dyn IOrders, Orders>()` |
@@ -171,6 +176,7 @@ container.
 | `class ShopContext : DbContext { public DbSet<Order> Orders { get; set; } }` | `#[derive(DbContext)] struct ShopContext { context: DbContext, orders: DbSet<Order> }` |
 | `services.AddDbContext<ShopContext>(o => o.UseInMemoryDatabase("shop"))` | `services.add_db_context::<ShopContext>(\|o\| o.use_in_memory_database("shop"))` |
 | `var order = await db.Orders.FindAsync(7); order.Total = 5; await db.SaveChangesAsync();` | `if let Some(order) = db.orders.find_async(7).await? { order.write().total = 5; } db.save_changes_async().await?;` |
+| `app.MapGet("/orders/{id}", async (int id, IOrders orders) => await orders.Find(id))` | `app.map_get("/orders/{id}", async \|FromRoute(id): FromRoute<i32>, orders: Arc<dyn IOrders>\| Json(orders.find(id).await))` |
 | `await Task.Run(() => Work())` | `Task::run(work()).await?` |
 | `await Task.WhenAll(a, b)` | `Task::when_all([a, b]).await?` |
 | `await Task.Delay(500, token)` | `Task::delay_with_token(Duration::from_millis(500), &token).await?` |
@@ -180,7 +186,7 @@ container.
 | `await using var conn = …;` | `using_async(conn, async \|c\| …).await` |
 
 The full set of conventions and the plan for DI, configuration, logging,
-hosting, async and ASP.NET-style web are in [ROADMAP.md](ROADMAP.md).
+hosting, async and ASP.NET Core are in [ROADMAP.md](ROADMAP.md).
 
 ## Development
 
