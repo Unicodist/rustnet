@@ -46,7 +46,8 @@
 //!   conflicts. .NET leaves it alone.
 //! - A `#[database_generated(computed)]` property that isn't a concurrency
 //!   token keeps the value it is added with: there is no SQL to compute it.
-//! - There are no transactions yet, and no warning about them.
+//! - `begin_transaction_async` is an error, as it is in .NET by default. There is
+//!   no way to have it ignored.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

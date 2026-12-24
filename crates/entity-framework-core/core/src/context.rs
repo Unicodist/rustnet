@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock};
 
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use rustnet_extensions_logging_abstractions::{ILogger, ILoggerFactory, NullLoggerFactory, log_debug, log_error};
-use rustnet_system::{Exception, ExceptionKind, Result};
+use rustnet_system::{Exception, ExceptionKind, Guid, Result};
 use rustnet_threading::CancellationToken;
 
 use crate::change_tracking::state_manager::StateManager;
@@ -18,7 +18,7 @@ use crate::errors::short_name;
 use crate::metadata::{EntityType, Model, ModelBuilder};
 use crate::options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
 use crate::set::DbSet;
-use crate::storage::{IDatabase, Query, UpdateEntry};
+use crate::storage::{IDatabase, IDbContextTransaction, Query, UpdateEntry};
 use crate::value::{DbValue, ENTRIES_DATA_KEY, KeyValues};
 
 /// A class that derives from `DbContext`: a struct with
@@ -94,10 +94,13 @@ pub(crate) struct ContextInner {
     update_logger: Arc<dyn ILogger>,
 }
 
-/// `ConcurrencyDetector`: marks an operation as running until it is dropped.
-struct CriticalSection<'a>(&'a AtomicBool);
+/// `ConcurrencyDetector`: marks an operation of a context as running until it
+/// is dropped. Providers get one from [`DatabaseFacade::begin_operation`].
+#[derive(Debug)]
+#[must_use = "the operation ends when the guard is dropped"]
+pub struct OperationGuard<'a>(&'a AtomicBool);
 
-impl Drop for CriticalSection<'_> {
+impl Drop for OperationGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
@@ -113,7 +116,7 @@ impl Drop for Saving<'_> {
 }
 
 impl ContextInner {
-    fn enter_critical_section(&self) -> Result<CriticalSection<'_>> {
+    fn enter_critical_section(&self) -> Result<OperationGuard<'_>> {
         if self.busy.swap(true, Ordering::Acquire) {
             return Err(Exception::invalid_operation(
                 "A second operation was started on this context instance before a previous operation completed. This is \
@@ -121,7 +124,7 @@ impl ContextInner {
                  context of its own, for example with 'add_db_context_factory'.",
             ));
         }
-        Ok(CriticalSection(&self.busy))
+        Ok(OperationGuard(&self.busy))
     }
 
     pub(crate) async fn query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
@@ -257,7 +260,7 @@ impl DbContext {
         ChangeTracker { context: self.inner.clone() }
     }
 
-    /// `Database`: creates and deletes the database.
+    /// `Database`: creates and deletes the database, and starts transactions.
     pub fn database(&self) -> DatabaseFacade {
         DatabaseFacade { context: self.inner.clone() }
     }
@@ -496,6 +499,152 @@ impl DatabaseFacade {
         token.throw_if_cancellation_requested()?;
         let _section = self.context.enter_critical_section()?;
         self.context.database.can_connect(token).await
+    }
+
+    /// `BeginTransactionAsync()`: starts a transaction. The operations of the
+    /// context are part of it until it is committed or rolled back.
+    ///
+    /// `save_changes_async` needs none: it writes all changes or none. Use one
+    /// to combine several saves, or a query and a save.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # use rustnet_system::Result;
+    /// # #[derive(Entity, Default)]
+    /// # struct Account { id: i32, balance: i64 }
+    /// async fn transfer(db: &DbContext, from: &Tracked<Account>, to: &Tracked<Account>) -> Result<()> {
+    ///     let transaction = db.database().begin_transaction_async().await?;
+    ///     from.write().balance -= 100;
+    ///     db.save_changes_async().await?; // an error here rolls back
+    ///     to.write().balance += 100;
+    ///     db.save_changes_async().await?;
+    ///     transaction.commit_async().await
+    /// }
+    /// ```
+    pub async fn begin_transaction_async(&self) -> Result<DbContextTransaction> {
+        self.begin_transaction_async_with_token(&CancellationToken::default()).await
+    }
+
+    /// `BeginTransactionAsync(cancellationToken)`
+    pub async fn begin_transaction_async_with_token(&self, token: &CancellationToken) -> Result<DbContextTransaction> {
+        token.throw_if_cancellation_requested()?;
+        let _section = self.context.enter_critical_section()?;
+        let transaction = self.context.database.begin_transaction(token).await?;
+        Ok(DbContextTransaction { context: self.context.clone(), transaction })
+    }
+
+    /// `CurrentTransaction`: the transaction that was started with
+    /// [`begin_transaction_async`](Self::begin_transaction_async), or `None`
+    /// if there is none or it has ended.
+    pub fn current_transaction(&self) -> Option<DbContextTransaction> {
+        let transaction = self.context.database.current_transaction()?;
+        Some(DbContextTransaction { context: self.context.clone(), transaction })
+    }
+
+    /// `CommitTransactionAsync()`: commits the current transaction.
+    pub async fn commit_transaction_async(&self) -> Result<()> {
+        self.required_transaction()?.commit_async().await
+    }
+
+    /// `RollbackTransactionAsync()`: rolls the current transaction back.
+    pub async fn rollback_transaction_async(&self) -> Result<()> {
+        self.required_transaction()?.rollback_async().await
+    }
+
+    fn required_transaction(&self) -> Result<DbContextTransaction> {
+        self.current_transaction()
+            .ok_or_else(|| Exception::invalid_operation("The connection does not have any active transactions."))
+    }
+
+    /// For providers: what [`IDatabase::provider_services`] returns, if it is
+    /// a `T`. Their methods on this type are extension traits that start with
+    /// this.
+    pub fn provider_services<T: Any>(&self) -> Option<&T> {
+        self.context.database.provider_services()?.downcast_ref()
+    }
+
+    /// For providers: marks an operation of the context as running, or fails
+    /// if there is one already.
+    pub fn begin_operation(&self) -> Result<OperationGuard<'_>> {
+        self.context.enter_critical_section()
+    }
+}
+
+/// `IDbContextTransaction`: a transaction, started with
+/// [`begin_transaction_async`](DatabaseFacade::begin_transaction_async).
+///
+/// It is rolled back when it is dropped without
+/// [`commit_async`](Self::commit_async), so an early return with `?` leaves
+/// nothing behind in the database. The entities keep their values and states
+/// then; a context whose changes were rolled back is best dropped too.
+#[derive(Clone)]
+#[must_use = "a transaction is rolled back when it is dropped"]
+pub struct DbContextTransaction {
+    context: Arc<ContextInner>,
+    transaction: Arc<dyn IDbContextTransaction>,
+}
+
+impl DbContextTransaction {
+    /// `TransactionId`: identifies the transaction in the log.
+    pub fn transaction_id(&self) -> Guid {
+        self.transaction.transaction_id()
+    }
+
+    /// `CommitAsync()`
+    pub async fn commit_async(&self) -> Result<()> {
+        self.commit_async_with_token(&CancellationToken::default()).await
+    }
+
+    /// `CommitAsync(cancellationToken)`
+    pub async fn commit_async_with_token(&self, token: &CancellationToken) -> Result<()> {
+        token.throw_if_cancellation_requested()?;
+        let _section = self.context.enter_critical_section()?;
+        self.transaction.commit(token).await
+    }
+
+    /// `RollbackAsync()`
+    pub async fn rollback_async(&self) -> Result<()> {
+        self.rollback_async_with_token(&CancellationToken::default()).await
+    }
+
+    /// `RollbackAsync(cancellationToken)`
+    pub async fn rollback_async_with_token(&self, token: &CancellationToken) -> Result<()> {
+        token.throw_if_cancellation_requested()?;
+        let _section = self.context.enter_critical_section()?;
+        self.transaction.rollback(token).await
+    }
+
+    /// `SupportsSavepoints`
+    pub fn supports_savepoints(&self) -> bool {
+        self.transaction.supports_savepoints()
+    }
+
+    /// `CreateSavepointAsync(name)`: marks a point in the transaction that
+    /// [`rollback_to_savepoint_async`](Self::rollback_to_savepoint_async)
+    /// returns to.
+    pub async fn create_savepoint_async(&self, name: &str) -> Result<()> {
+        let _section = self.context.enter_critical_section()?;
+        self.transaction.create_savepoint(name, &CancellationToken::default()).await
+    }
+
+    /// `RollbackToSavepointAsync(name)`: undoes what was done since the
+    /// savepoint was created. The transaction goes on.
+    pub async fn rollback_to_savepoint_async(&self, name: &str) -> Result<()> {
+        let _section = self.context.enter_critical_section()?;
+        self.transaction.rollback_to_savepoint(name, &CancellationToken::default()).await
+    }
+
+    /// `ReleaseSavepointAsync(name)`: forgets a savepoint and keeps the
+    /// changes.
+    pub async fn release_savepoint_async(&self, name: &str) -> Result<()> {
+        let _section = self.context.enter_critical_section()?;
+        self.transaction.release_savepoint(name, &CancellationToken::default()).await
+    }
+}
+
+impl fmt::Debug for DbContextTransaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbContextTransaction").field("transaction_id", &self.transaction_id()).finish()
     }
 }
 

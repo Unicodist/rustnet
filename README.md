@@ -110,6 +110,8 @@ container.
 | [`rustnet-extensions-http`](crates/extensions/http) | `Microsoft.Extensions.Http` | `IHttpClientFactory`, `add_http_client_named`, typed clients, handler lifetimes, request logging (feature `http-client-factory`) |
 | [`rustnet-entity-framework-core`](crates/entity-framework-core/core) | `Microsoft.EntityFrameworkCore` | `DbContext`, `DbSet`, `#[derive(Entity)]`, `ModelBuilder`, change tracking, `save_changes_async`, `add_db_context`, `IDbContextFactory` (feature `efcore`) |
 | [`rustnet-entity-framework-core-in-memory`](crates/entity-framework-core/in-memory) | `Microsoft.EntityFrameworkCore.InMemory` | `use_in_memory_database(name)`, for tests (feature `efcore-in-memory`) |
+| [`rustnet-entity-framework-core-relational`](crates/entity-framework-core/relational) | `Microsoft.EntityFrameworkCore.Relational` | What SQL providers share: table creation, batched updates, transactions, SQL logging, `RelationalDatabaseFacadeExtensions` (comes with a SQL provider) |
+| [`rustnet-entity-framework-core-sqlite`](crates/entity-framework-core/sqlite) | `Microsoft.EntityFrameworkCore.Sqlite` | `use_sqlite("Data Source=app.db")`, `add_sqlite`, `SqliteConnection` with pooling, `SqliteConnectionStringBuilder` (feature `efcore-sqlite`) |
 
 ## Coming from C#
 

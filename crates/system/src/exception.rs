@@ -92,6 +92,10 @@ pub enum ExceptionKind {
     /// match the type it is read into. Derives from `System.Exception`
     /// directly.
     JsonException,
+    /// `System.Data.Common.DbException`: a database reported an error, or the
+    /// connection to it failed. .NET has a derived type for every database,
+    /// such as `SqliteException`.
+    DbException,
     /// `Microsoft.EntityFrameworkCore.DbUpdateException`: saving changes to a
     /// database failed. Derives from `System.Exception` directly.
     DbUpdateException,
@@ -144,6 +148,7 @@ impl ExceptionKind {
             Self::HttpIOException => "System.Net.Http.HttpIOException",
             Self::CookieException => "System.Net.CookieException",
             Self::JsonException => "System.Text.Json.JsonException",
+            Self::DbException => "System.Data.Common.DbException",
             Self::DbUpdateException => "Microsoft.EntityFrameworkCore.DbUpdateException",
             Self::DbUpdateConcurrencyException => "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException",
             Self::UnauthorizedAccessException => "System.UnauthorizedAccessException",
@@ -199,6 +204,7 @@ impl ExceptionKind {
             Self::HttpIOException => "An error occurred while reading or writing the message body.",
             Self::CookieException => "One of the identified items was in an invalid format.",
             Self::JsonException => "Exception of type 'System.Text.Json.JsonException' was thrown.",
+            Self::DbException => "Exception of type 'System.Data.Common.DbException' was thrown.",
             Self::DbUpdateException => {
                 "Exception of type 'Microsoft.EntityFrameworkCore.DbUpdateException' was thrown."
             }

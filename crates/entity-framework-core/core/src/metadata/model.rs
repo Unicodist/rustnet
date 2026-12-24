@@ -1,9 +1,11 @@
 //! The finished model.
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
+use parking_lot::RwLock;
 use rustnet_system::{Exception, Result};
 
 use crate::entity::Entity;
@@ -39,16 +41,45 @@ impl ValueGenerated {
 }
 
 /// `IModel`: the entity types of a context.
-#[derive(Debug)]
 pub struct Model {
     entity_types: Vec<Arc<EntityType>>,
     by_type: HashMap<TypeId, usize>,
+    annotations: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+}
+
+impl fmt::Debug for Model {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Model").field("entity_types", &self.entity_types).finish_non_exhaustive()
+    }
 }
 
 impl Model {
     pub(crate) fn new(entity_types: Vec<EntityType>) -> Self {
         let by_type = entity_types.iter().enumerate().map(|(i, e)| (e.type_id, i)).collect();
-        Self { entity_types: entity_types.into_iter().map(Arc::new).collect(), by_type }
+        Self {
+            entity_types: entity_types.into_iter().map(Arc::new).collect(),
+            by_type,
+            annotations: Default::default(),
+        }
+    }
+
+    /// `GetOrAddRuntimeAnnotationValue`: what a provider derives from the
+    /// model, such as the tables, so that it does so once and not for every
+    /// context. There is one value of each type. A model belongs to one
+    /// provider.
+    pub fn get_or_add_runtime_annotation<T: Any + Send + Sync>(
+        &self,
+        create: impl FnOnce() -> Result<T>,
+    ) -> Result<Arc<T>> {
+        let downcast = |value: &Arc<dyn Any + Send + Sync>| {
+            value.clone().downcast::<T>().unwrap_or_else(|_| unreachable!("the key is the type"))
+        };
+        if let Some(value) = self.annotations.read().get(&TypeId::of::<T>()) {
+            return Ok(downcast(value));
+        }
+        // Not under the lock. If two threads get here, the first value stays.
+        let value: Arc<dyn Any + Send + Sync> = Arc::new(create()?);
+        Ok(downcast(self.annotations.write().entry(TypeId::of::<T>()).or_insert(value)))
     }
 
     /// `GetEntityTypes()`
@@ -88,6 +119,11 @@ impl EntityType {
     /// `Name`: the name of the Rust type with its modules.
     pub fn full_name(&self) -> &str {
         self.full_name
+    }
+
+    /// The position in [`Model::entity_types`].
+    pub fn index(&self) -> usize {
+        self.index
     }
 
     /// `GetTableName()`
