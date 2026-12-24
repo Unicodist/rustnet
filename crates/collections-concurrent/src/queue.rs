@@ -105,7 +105,7 @@ impl<T> Cursor<T> {
 /// while let Some(x) = queue.try_dequeue() {
 ///     sum += x;
 /// }
-/// assert_eq!(sum, (0..400).sum());
+/// assert_eq!(sum, (0..400).sum::<i32>());
 /// ```
 pub struct ConcurrentQueue<T> {
     head: CachePadded<Mutex<Cursor<T>>>,

@@ -408,8 +408,18 @@ impl<'de> de::Deserializer<'de> for NodeDe<'_> {
     node_scalars!(deserialize_bool: "bool", deserialize_i8: "i8", deserialize_i16: "i16", deserialize_i32: "i32",
         deserialize_i64: "i64", deserialize_i128: "i128", deserialize_u8: "u8", deserialize_u16: "u16",
         deserialize_u32: "u32", deserialize_u64: "u64", deserialize_u128: "u128", deserialize_f32: "f32",
-        deserialize_f64: "f64", deserialize_char: "char", deserialize_str: "String", deserialize_string: "String",
+        deserialize_f64: "f64", deserialize_char: "char", deserialize_string: "String",
         deserialize_identifier: "String");
+
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
+        // An empty string is a relative URI, but .NET's UriTypeConverter
+        // makes it null. By name, because `V::Value` isn't `'static` and this
+        // crate doesn't use rustnet-uri.
+        if type_name::<V::Value>() == "rustnet_uri::Uri" {
+            self.reject_empty("System.Uri")?;
+        }
+        self.require_scalar("String")?.deserialize_str(visitor)
+    }
 
     fn deserialize_bytes<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
         self.deserialize_byte_buf(visitor)
