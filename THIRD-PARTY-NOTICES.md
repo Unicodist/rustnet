@@ -30,7 +30,8 @@ behavior, log messages and event ids of its default factory and handlers.
 
 Modeled on in `crates/aspnetcore`: `HttpContext`, the middleware pipeline,
 route template parsing and precedence, minimal-API parameter binding,
-`WebApplication` and Kestrel, for their behavior, defaults, log messages and
+`WebApplication`, error handling (`Microsoft.AspNetCore.Diagnostics`,
+`ProblemDetails`) and Kestrel, for their behavior, defaults, log messages and
 event ids. The same license applies.
 
 ```

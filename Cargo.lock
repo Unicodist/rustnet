@@ -2031,6 +2031,7 @@ dependencies = [
  "parking_lot",
  "rcgen",
  "rustls",
+ "rustnet-aspnetcore-diagnostics",
  "rustnet-aspnetcore-http",
  "rustnet-aspnetcore-routing",
  "rustnet-aspnetcore-server-kestrel",
@@ -2050,6 +2051,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-aspnetcore-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-routing",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-system",
+ "rustnet-threading",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "rustnet-aspnetcore-http"
 version = "0.1.0"
 dependencies = [
@@ -2062,6 +2082,7 @@ dependencies = [
  "rustnet-extensions-dependency-injection",
  "rustnet-extensions-dependency-injection-abstractions",
  "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
  "rustnet-system",
  "rustnet-threading",
  "rustnet-uri",

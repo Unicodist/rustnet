@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub(crate) const CONTENT_TYPE: &str = "application/json; charset=utf-8";
+pub(crate) const PROBLEM_CONTENT_TYPE: &str = "application/problem+json";
 
 /// `application/json`, `text/json` or a `+json` type, with any parameters.
 pub(crate) fn is_json_content_type(content_type: &str) -> bool {

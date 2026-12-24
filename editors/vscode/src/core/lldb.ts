@@ -19,6 +19,17 @@ export interface LldbConfiguration {
  */
 export const RESUME_COMMAND = "process continue";
 
+/**
+ * Waits (up to 30 seconds) for the process `gdb-remote` connected to. CodeLLDB
+ * runs lldb asynchronously, so `gdb-remote` returns before lldb has handled the
+ * process's first stop, and until then `process continue` fails with "process
+ * must be launched". Does nothing when the process has already stopped.
+ */
+export const WAIT_FOR_STOP_COMMAND =
+  "script import time; _ = [time.sleep(0.01) for _ in range(3000) " +
+  "if lldb.debugger.GetSelectedTarget().GetProcess().GetState() " +
+  "not in (lldb.eStateStopped, lldb.eStateExited, lldb.eStateDetached)]";
+
 /** Rust support shared by local and container sessions. */
 export interface RustSupport {
   /** `<sysroot>/lib/rustlib/etc` holding `lldb_lookup.py` and `lldb_commands`, when present. */
@@ -88,7 +99,11 @@ export function containerAttach(options: {
       options.hostPlatform === "linux" ? [targetCreate] : ["platform select remote-linux", targetCreate],
     // CodeLLDB leaves a process made by processCreateCommands as it finds it (stopped where
     // lldb-server launched it, at the dynamic loader's entry) and ignores stopOnEntry.
-    processCreateCommands: [`gdb-remote 127.0.0.1:${options.port}`, ...(options.stopOnEntry ? [] : [RESUME_COMMAND])],
+    processCreateCommands: [
+      `gdb-remote 127.0.0.1:${options.port}`,
+      WAIT_FOR_STOP_COMMAND,
+      ...(options.stopOnEntry ? [] : [RESUME_COMMAND]),
+    ],
     ...rustAttributes(options.rust, { ...options.sourceMap }),
   };
 }
