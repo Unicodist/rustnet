@@ -1,5 +1,7 @@
 //! `System.IO.FileStream` and the enums that control how files are opened.
 
+#[cfg(feature = "threading")]
+use crate::IoFuture;
 use crate::Path;
 use crate::buffered::Buffered;
 use crate::error::{self, Target};
@@ -8,6 +10,7 @@ use crate::stream::Stream;
 use rustnet_system::{Exception, IDisposable, Result};
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 
 /// `System.IO.FileMode`: how to open or create a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,8 +90,9 @@ dotnet_flags! {
         const SEQUENTIAL_SCAN = 0x0800_0000;
         /// Hint that the file is accessed randomly.
         const RANDOM_ACCESS = 0x1000_0000;
-        /// Asynchronous I/O. Accepted for compatibility; rustnet's async
-        /// file API arrives with the async phase.
+        /// Open for asynchronous I/O. As in .NET on Unix this only sets
+        /// [`FileStream::is_async`]: the asynchronous members always run on
+        /// the thread pool's blocking threads.
         const ASYNCHRONOUS = 0x4000_0000;
         /// Write through any cache to the device (`O_SYNC`).
         const WRITE_THROUGH = 0x8000_0000;
@@ -326,11 +330,65 @@ pub(crate) fn open_file(path: &str, options: &FileStreamOptions) -> Result<Opene
 /// # drop(fs); rustnet_io::File::delete(&path)?;
 /// # Ok::<(), rustnet_system::Exception>(())
 /// ```
+///
+/// # Asynchronous members
+///
+/// With the `threading` feature, `read_async` and the
+/// other asynchronous members run system calls on the thread pool's blocking
+/// threads. Each one costs a thread switch, so read and write in large pieces
+/// or open the file with a larger
+/// [`buffer_size`](FileStreamOptions::buffer_size) when throughput matters.
+///
+/// An asynchronous operation that is canceled or dropped finishes in the
+/// background, because the operating system cannot take it back. The next
+/// member called on the stream waits for it, and reports the error if it
+/// failed. An abandoned read leaves its data in the buffer for the next one.
+/// If the stream is dropped instead, the file closes when the operation ends.
 pub struct FileStream {
-    core: Option<Buffered<std::fs::File>>,
+    state: State,
     name: String,
     access: FileAccess,
-    delete_on_close: bool,
+    is_async: bool,
+}
+
+/// The open file and its buffer. Boxed, so that handing it to a blocking
+/// thread and back moves one pointer.
+struct Core {
+    file: Buffered<Arc<std::fs::File>>,
+    /// The path to delete once closed.
+    delete_on_close: Option<String>,
+    /// A copy of the bytes an asynchronous write works on, kept to reuse its memory.
+    #[cfg(feature = "threading")]
+    scratch: Vec<u8>,
+}
+
+impl Core {
+    fn new(file: std::fs::File, buffer_size: usize, seekable: bool, position: u64) -> Box<Core> {
+        // Shared only so that `length` works while an operation is in flight.
+        Box::new(Core {
+            file: Buffered::new(Arc::new(file), buffer_size, seekable, position),
+            delete_on_close: None,
+            #[cfg(feature = "threading")]
+            scratch: Vec::new(),
+        })
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.file.flush_write();
+        if let Some(path) = &self.delete_on_close {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+enum State {
+    Open(Box<Core>),
+    /// A blocking thread has the core.
+    #[cfg(feature = "threading")]
+    InFlight(Box<asynchronous::InFlight>),
+    Closed,
 }
 
 impl FileStream {
@@ -367,15 +425,19 @@ impl FileStream {
     /// `new FileStream(path, FileStreamOptions)`
     pub fn with_options(path: &str, options: &FileStreamOptions) -> Result<FileStream> {
         let opened = open_file(path, options)?;
-        let mut core = Buffered::new(opened.file, options.buffer_size, opened.seekable, opened.position);
+        let mut core = Core::new(opened.file, options.buffer_size, opened.seekable, opened.position);
         if options.mode == FileMode::Append && opened.seekable {
-            core.append_start = Some(opened.position);
+            core.file.append_start = Some(opened.position);
+        }
+        // Windows deletes the file itself.
+        if options.options.has_flag(FileOptions::DELETE_ON_CLOSE) && !cfg!(windows) {
+            core.delete_on_close = Some(opened.full_path.clone());
         }
         Ok(FileStream {
-            core: Some(core),
+            state: State::Open(core),
             name: opened.full_path,
             access: options.access,
-            delete_on_close: options.options.has_flag(FileOptions::DELETE_ON_CLOSE) && !cfg!(windows),
+            is_async: options.options.has_flag(FileOptions::ASYNCHRONOUS),
         })
     }
 
@@ -393,10 +455,10 @@ impl FileStream {
             Err(_) => (false, 0),
         };
         FileStream {
-            core: Some(Buffered::new(file, buffer_size, seekable, pos)),
+            state: State::Open(Core::new(file, buffer_size, seekable, pos)),
             name: String::new(),
             access,
-            delete_on_close: false,
+            is_async: false,
         }
     }
 
@@ -406,14 +468,20 @@ impl FileStream {
         &self.name
     }
 
-    /// `IsAsync`: always `false` for this synchronous stream.
+    /// `IsAsync`: whether the stream was opened with
+    /// [`FileOptions::ASYNCHRONOUS`]. The asynchronous members work either way.
     pub fn is_async(&self) -> bool {
-        false
+        self.is_async
     }
 
     /// The buffer size in use (0 when unbuffered).
     pub fn buffer_size(&self) -> usize {
-        self.core.as_ref().map_or(0, Buffered::buffer_size)
+        match &self.state {
+            State::Open(core) => core.file.buffer_size(),
+            #[cfg(feature = "threading")]
+            State::InFlight(op) => op.buffer_size,
+            State::Closed => 0,
+        }
     }
 
     /// `Flush(flushToDisk: true)`: flushes the buffer and asks the OS to
@@ -428,26 +496,52 @@ impl FileStream {
     /// The `std::fs::File` underneath, after flushing buffered writes and
     /// moving the OS position to the stream's position (`SafeFileHandle`).
     pub fn into_file(mut self) -> Result<std::fs::File> {
-        let name = self.name.clone();
-        let mut core = self.core.take().ok_or_else(error::file_closed)?;
-        core.release().map_err(|e| error::map(e, &name, Target::File))?;
-        self.delete_on_close = false;
-        Ok(core.inner)
+        self.core_mut()?;
+        let State::Open(mut core) = std::mem::replace(&mut self.state, State::Closed) else {
+            return Err(error::file_closed());
+        };
+        core.file.release().map_err(|e| self.map(e))?;
+        core.delete_on_close = None;
+        let file = core.file.inner.clone();
+        drop(core);
+        match Arc::try_unwrap(file) {
+            Ok(file) => Ok(file),
+            Err(shared) => shared.try_clone().map_err(|e| self.map(e)),
+        }
     }
 
-    fn core(&self) -> Result<&Buffered<std::fs::File>> {
-        self.core.as_ref().ok_or_else(error::file_closed)
+    /// The open file, once an abandoned asynchronous operation has finished.
+    fn core_mut(&mut self) -> Result<&mut Buffered<Arc<std::fs::File>>> {
+        #[cfg(feature = "threading")]
+        if let State::InFlight(_) = self.state {
+            self.wait_in_flight()?;
+        }
+        match &mut self.state {
+            State::Open(core) => Ok(&mut core.file),
+            _ => Err(error::file_closed()),
+        }
     }
 
-    fn core_mut(&mut self) -> Result<&mut Buffered<std::fs::File>> {
-        self.core.as_mut().ok_or_else(error::file_closed)
+    fn is_open(&self) -> bool {
+        !matches!(self.state, State::Closed)
+    }
+
+    /// Whether the file can seek, and its logical position. During an
+    /// abandoned operation, the position from before it.
+    fn seekable_position(&self) -> Result<Option<u64>> {
+        match &self.state {
+            State::Open(core) => Ok(core.file.seekable.then(|| core.file.position())),
+            #[cfg(feature = "threading")]
+            State::InFlight(op) => Ok(op.position),
+            State::Closed => Err(error::file_closed()),
+        }
     }
 
     fn map(&self, err: io::Error) -> Exception {
         error::map(err, &self.name, Target::File)
     }
 
-    fn check_read(&mut self) -> Result<&mut Buffered<std::fs::File>> {
+    fn check_read(&mut self) -> Result<&mut Buffered<Arc<std::fs::File>>> {
         let access = self.access;
         let core = self.core_mut()?;
         if !access.can_read() {
@@ -456,7 +550,7 @@ impl FileStream {
         Ok(core)
     }
 
-    fn check_write(&mut self) -> Result<&mut Buffered<std::fs::File>> {
+    fn check_write(&mut self) -> Result<&mut Buffered<Arc<std::fs::File>>> {
         let access = self.access;
         let core = self.core_mut()?;
         if !access.can_write() {
@@ -505,13 +599,9 @@ impl IDisposable for FileStream {
     /// `Dispose()`: flushes and closes the file. Errors are ignored here;
     /// call `flush` first to observe them.
     fn dispose(&mut self) {
-        if let Some(mut core) = self.core.take() {
-            let _ = core.flush_write();
-            drop(core);
-            if self.delete_on_close && !self.name.is_empty() {
-                let _ = std::fs::remove_file(&self.name);
-            }
-        }
+        // Dropping the core flushes and closes. An operation in flight owns
+        // the core, and drops it when it ends.
+        self.state = State::Closed;
     }
 }
 
@@ -523,45 +613,43 @@ impl Drop for FileStream {
 
 impl Stream for FileStream {
     fn can_read(&self) -> bool {
-        self.core.is_some() && self.access.can_read()
+        self.is_open() && self.access.can_read()
     }
 
     fn can_write(&self) -> bool {
-        self.core.is_some() && self.access.can_write()
+        self.is_open() && self.access.can_write()
     }
 
     fn can_seek(&self) -> bool {
-        self.core.as_ref().is_some_and(|c| c.seekable)
+        self.seekable_position().is_ok_and(|p| p.is_some())
     }
 
     fn length(&self) -> Result<u64> {
-        let core = self.core()?;
-        if !core.seekable {
-            return Err(error::unseekable());
-        }
-        let len = core.inner.metadata().map_err(|e| self.map(e))?.len();
-        let written_end = core.position();
-        Ok(if core.pending_write() > 0 { len.max(written_end) } else { len })
+        let position = self.seekable_position()?.ok_or_else(error::unseekable)?;
+        let (file, pending_write) = match &self.state {
+            State::Open(core) => (&core.file.inner, core.file.pending_write() > 0),
+            #[cfg(feature = "threading")]
+            State::InFlight(op) => (&op.file, false),
+            State::Closed => return Err(error::file_closed()),
+        };
+        let len = file.metadata().map_err(|e| self.map(e))?.len();
+        Ok(if pending_write { len.max(position) } else { len })
     }
 
     fn position(&self) -> Result<u64> {
-        let core = self.core()?;
-        if !core.seekable {
-            return Err(error::unseekable());
-        }
-        Ok(core.position())
+        self.seekable_position()?.ok_or_else(error::unseekable)
     }
 
     fn set_length(&mut self, value: u64) -> Result<()> {
         let name = self.name.clone();
+        let access = self.access;
         let core = self.core_mut()?;
         if !core.seekable {
             return Err(error::unseekable());
         }
-        if !self.access.can_write() {
+        if !access.can_write() {
             return Err(error::unwritable());
         }
-        let core = self.core.as_mut().expect("checked");
         let position = core.prepare_set_length(value)?;
         core.inner.set_len(value).map_err(|e| error::map(e, &name, Target::File))?;
         core.finish_set_length(position, value)
@@ -574,6 +662,21 @@ impl Stream for FileStream {
             Err(e) => Err(self.map(e)),
         }
     }
+
+    #[cfg(feature = "threading")]
+    fn read_async<'a>(&'a mut self, buffer: &'a mut [u8]) -> IoFuture<'a, usize> {
+        asynchronous::read(self, buffer)
+    }
+
+    #[cfg(feature = "threading")]
+    fn write_async<'a>(&'a mut self, buffer: &'a [u8]) -> IoFuture<'a, ()> {
+        asynchronous::write(self, buffer)
+    }
+
+    #[cfg(feature = "threading")]
+    fn flush_async(&mut self) -> IoFuture<'_, ()> {
+        asynchronous::flush(self)
+    }
 }
 
 impl std::fmt::Debug for FileStream {
@@ -581,8 +684,205 @@ impl std::fmt::Debug for FileStream {
         f.debug_struct("FileStream")
             .field("name", &self.name)
             .field("access", &self.access)
-            .field("closed", &self.core.is_none())
+            .field("closed", &!self.is_open())
             .finish()
+    }
+}
+
+/// The asynchronous members: system calls on the thread pool's blocking threads.
+#[cfg(feature = "threading")]
+mod asynchronous {
+    use super::*;
+    use rustnet_system::{DisposeAsyncFuture, IAsyncDisposable};
+    use rustnet_threading::Task;
+    use std::sync::{Mutex, PoisonError};
+
+    /// The most one blocking call transfers, which bounds the memory an
+    /// operation needs and lets a cancellation take effect in between.
+    const MAX_TRANSFER: usize = 1024 * 1024;
+
+    /// An operation running on a blocking thread, and what the stream can
+    /// report about the file meanwhile.
+    pub(super) struct InFlight {
+        /// In a mutex only to be `Sync`; it is never locked.
+        task: Mutex<Task<Finished>>,
+        pub(super) file: Arc<std::fs::File>,
+        /// The position before the operation; `None` if the file cannot seek.
+        pub(super) position: Option<u64>,
+        pub(super) buffer_size: usize,
+    }
+
+    struct Finished {
+        core: Box<Core>,
+        result: io::Result<usize>,
+    }
+
+    impl FileStream {
+        fn finish(&mut self, finished: Result<Finished>) -> Result<usize> {
+            match finished {
+                Ok(Finished { core, result }) => {
+                    self.state = State::Open(core);
+                    result.map_err(|e| self.map(e))
+                }
+                Err(e) => {
+                    // The runtime shut down before the operation ran, which closed the file.
+                    self.state = State::Closed;
+                    Err(e)
+                }
+            }
+        }
+
+        /// Blocks until an abandoned operation ends, and reports its error.
+        pub(super) fn wait_in_flight(&mut self) -> Result<()> {
+            match std::mem::replace(&mut self.state, State::Closed) {
+                State::InFlight(op) => {
+                    let finished = op.task.into_inner().unwrap_or_else(PoisonError::into_inner).result();
+                    self.finish(finished).map(drop)
+                }
+                state => {
+                    self.state = state;
+                    Ok(())
+                }
+            }
+        }
+
+        /// Waits for the operation in flight, if any. Dropping the future
+        /// leaves the operation in flight.
+        async fn join(&mut self) -> Result<usize> {
+            let State::InFlight(op) = &mut self.state else { return Ok(0) };
+            let finished = op.task.get_mut().unwrap_or_else(PoisonError::into_inner).await;
+            self.finish(finished)
+        }
+
+        /// The core, once an abandoned operation has finished.
+        async fn core_async(&mut self) -> Result<&mut Box<Core>> {
+            self.join().await?;
+            match &mut self.state {
+                State::Open(core) => Ok(core),
+                _ => Err(error::file_closed()),
+            }
+        }
+
+        /// Runs `operation` on a blocking thread and waits for it.
+        async fn run<F>(&mut self, operation: F) -> Result<usize>
+        where
+            F: FnOnce(&mut Core) -> io::Result<usize> + Send + 'static,
+        {
+            self.join().await?;
+            let mut core = match std::mem::replace(&mut self.state, State::Closed) {
+                State::Open(core) => core,
+                _ => return Err(error::file_closed()),
+            };
+            let file = core.file.inner.clone();
+            let position = core.file.seekable.then(|| core.file.position());
+            let buffer_size = core.file.buffer_size();
+            let task = Task::run_blocking(move || {
+                let result = operation(&mut core);
+                Ok(Finished { core, result })
+            });
+            self.state = State::InFlight(Box::new(InFlight { task: Mutex::new(task), file, position, buffer_size }));
+            self.join().await
+        }
+    }
+
+    pub(super) fn read<'a>(stream: &'a mut FileStream, buffer: &'a mut [u8]) -> IoFuture<'a, usize> {
+        if stream.is_open() && !stream.access.can_read() {
+            return IoFuture::from_exception(error::unreadable());
+        }
+        match &mut stream.state {
+            State::Open(core) => {
+                if let Some(n) = core.file.try_read(buffer) {
+                    return IoFuture::from_result(Ok(n));
+                }
+            }
+            State::InFlight(_) => {}
+            State::Closed => return IoFuture::from_exception(error::file_closed()),
+        }
+        IoFuture::new(async move {
+            // An abandoned read may already have what we need.
+            if let Some(n) = stream.core_async().await?.file.try_read(buffer) {
+                return Ok(n);
+            }
+            let wanted = buffer.len().min(MAX_TRANSFER);
+            stream.run(move |core| core.file.fill(wanted)).await?;
+            // Nothing in the buffer after filling it is the end of the file.
+            Ok(stream.core_async().await?.file.try_read(buffer).unwrap_or(0))
+        })
+    }
+
+    pub(super) fn write<'a>(stream: &'a mut FileStream, buffer: &'a [u8]) -> IoFuture<'a, ()> {
+        if stream.is_open() && !stream.access.can_write() {
+            return IoFuture::from_exception(error::unwritable());
+        }
+        match &mut stream.state {
+            State::Open(core) if core.file.can_buffer(buffer.len()) => {
+                let result = core.file.write_all(buffer);
+                return IoFuture::from_result(result.map_err(|e| stream.map(e)));
+            }
+            State::Open(_) | State::InFlight(_) => {}
+            State::Closed => return IoFuture::from_exception(error::file_closed()),
+        }
+        IoFuture::new(async move {
+            let mut rest = buffer;
+            loop {
+                let core = stream.core_async().await?;
+                if rest.is_empty() {
+                    return Ok(());
+                }
+                if core.file.can_buffer(rest.len()) {
+                    return core.file.write_all(rest).map_err(|e| stream.map(e));
+                }
+                let (chunk, tail) = rest.split_at(rest.len().min(MAX_TRANSFER));
+                let mut bytes = std::mem::take(&mut core.scratch);
+                bytes.clear();
+                bytes.extend_from_slice(chunk);
+                stream
+                    .run(move |core| {
+                        let result = core.file.write_all(&bytes);
+                        core.scratch = bytes;
+                        result.map(|()| 0)
+                    })
+                    .await?;
+                rest = tail;
+            }
+        })
+    }
+
+    pub(super) fn flush(stream: &mut FileStream) -> IoFuture<'_, ()> {
+        match &stream.state {
+            // `File::flush` does nothing, so only buffered data needs a system call.
+            State::Open(core) if core.file.pending_write() == 0 => return IoFuture::from_result(Ok(())),
+            State::Open(_) | State::InFlight(_) => {}
+            State::Closed => return IoFuture::from_exception(error::file_closed()),
+        }
+        IoFuture::new(async move {
+            if stream.core_async().await?.file.pending_write() > 0 {
+                stream.run(|core| core.file.flush().map(|()| 0)).await?;
+            }
+            Ok(())
+        })
+    }
+
+    impl IAsyncDisposable for FileStream {
+        /// `DisposeAsync()`: flushes and closes the file without blocking
+        /// the caller. Errors are ignored here; await
+        /// [`flush_async`](Stream::flush_async) first to observe them.
+        fn dispose_async(&mut self) -> DisposeAsyncFuture<'_> {
+            Box::pin(async move {
+                // An abandoned read of a pipe or terminal may never end, so
+                // only wait for regular files.
+                if self.can_seek() {
+                    let _ = self.join().await;
+                }
+                if let State::Open(core) = std::mem::replace(&mut self.state, State::Closed) {
+                    let _ = Task::run_blocking(move || {
+                        drop(core);
+                        Ok(())
+                    })
+                    .await;
+                }
+            })
+        }
     }
 }
 

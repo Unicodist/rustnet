@@ -331,6 +331,36 @@ impl Directory {
         file_system::set_time(&checked_full_path(path)?, TimeKind::LastWrite, value, Target::Directory)
     }
 
+    /// `Directory.GetCreationTime(path)`: the local time, with `Kind` `Local`.
+    pub fn get_creation_time(path: &str) -> Result<DateTime> {
+        Ok(Self::get_creation_time_utc(path)?.to_local_time())
+    }
+
+    /// `Directory.GetLastAccessTime(path)`: the local time, with `Kind` `Local`.
+    pub fn get_last_access_time(path: &str) -> Result<DateTime> {
+        Ok(Self::get_last_access_time_utc(path)?.to_local_time())
+    }
+
+    /// `Directory.GetLastWriteTime(path)`: the local time, with `Kind` `Local`.
+    pub fn get_last_write_time(path: &str) -> Result<DateTime> {
+        Ok(Self::get_last_write_time_utc(path)?.to_local_time())
+    }
+
+    /// `Directory.SetCreationTime(path, value)`: an `Unspecified` value is a local time.
+    pub fn set_creation_time(path: &str, value: DateTime) -> Result<()> {
+        Self::set_creation_time_utc(path, value.to_universal_time())
+    }
+
+    /// `Directory.SetLastAccessTime(path, value)`: an `Unspecified` value is a local time.
+    pub fn set_last_access_time(path: &str, value: DateTime) -> Result<()> {
+        Self::set_last_access_time_utc(path, value.to_universal_time())
+    }
+
+    /// `Directory.SetLastWriteTime(path, value)`: an `Unspecified` value is a local time.
+    pub fn set_last_write_time(path: &str, value: DateTime) -> Result<()> {
+        Self::set_last_write_time_utc(path, value.to_universal_time())
+    }
+
     /// `Directory.CreateSymbolicLink(path, pathToTarget)`
     pub fn create_symbolic_link(path: &str, path_to_target: &str) -> Result<FileSystemInfo> {
         file_system::create_symbolic_link(path, path_to_target, true)?;

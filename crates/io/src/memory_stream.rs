@@ -1,5 +1,7 @@
 //! `System.IO.MemoryStream` and `System.IO.BufferedStream`.
 
+#[cfg(feature = "threading")]
+use crate::IoFuture;
 use crate::buffered::Buffered;
 use crate::error;
 use crate::stream::Stream;
@@ -321,13 +323,29 @@ impl Stream for MemoryStream {
     }
 }
 
+#[cfg(feature = "threading")]
+impl rustnet_system::IAsyncDisposable for MemoryStream {
+    /// `DisposeAsync()`: the same as `Dispose()`.
+    fn dispose_async(&mut self) -> rustnet_system::DisposeAsyncFuture<'_> {
+        self.dispose();
+        Box::pin(std::future::ready(()))
+    }
+}
+
 /// `System.IO.BufferedStream`: adds a read/write buffer to another stream.
 ///
 /// Useful over streams where each operation is expensive (network,
 /// unbuffered files). [`FileStream`](crate::FileStream) is already
 /// buffered.
+///
+/// After an asynchronous operation is canceled or dropped, the stream carries
+/// on from where the underlying stream stopped. If that stream cannot seek,
+/// buffered data that was being written may be lost.
 pub struct BufferedStream<S: Stream> {
     core: Option<Buffered<S>>,
+    /// An asynchronous operation on the underlying stream was abandoned, so
+    /// the position the buffer assumes for it may be wrong.
+    interrupted: bool,
 }
 
 impl<S: Stream> BufferedStream<S> {
@@ -344,7 +362,8 @@ impl<S: Stream> BufferedStream<S> {
         let seekable = stream.can_seek();
         let pos = if seekable { stream.position()? } else { 0 };
         // A buffer size of one still buffers in BufferedStream.
-        Ok(BufferedStream { core: Some(Buffered::new(stream, buffer_size.max(2), seekable, pos)) })
+        let core = Buffered::new(stream, buffer_size.max(2), seekable, pos);
+        Ok(BufferedStream { core: Some(core), interrupted: false })
     }
 
     /// `UnderlyingStream`
@@ -370,7 +389,12 @@ impl<S: Stream> BufferedStream<S> {
     }
 
     fn core_mut(&mut self) -> Result<&mut Buffered<S>> {
-        self.core.as_mut().ok_or_else(error::stream_closed)
+        let core = self.core.as_mut().ok_or_else(error::stream_closed)?;
+        if self.interrupted {
+            core.resync()?;
+            self.interrupted = false;
+        }
+        Ok(core)
     }
 }
 
@@ -444,6 +468,9 @@ impl<S: Stream> Stream for BufferedStream<S> {
         if !core.seekable {
             return Err(error::unseekable());
         }
+        if self.interrupted && core.pending_write() == 0 {
+            return core.inner.position();
+        }
         Ok(core.position())
     }
 
@@ -469,5 +496,85 @@ impl<S: Stream> Stream for BufferedStream<S> {
             return Err(error::unreadable());
         }
         Ok(core.read_byte()?)
+    }
+
+    #[cfg(feature = "threading")]
+    fn read_async<'a>(&'a mut self, buffer: &'a mut [u8]) -> IoFuture<'a, usize> {
+        let Some(core) = &mut self.core else { return IoFuture::from_exception(error::stream_closed()) };
+        if !core.inner.can_read() {
+            return IoFuture::from_exception(error::unreadable());
+        }
+        if !self.interrupted {
+            if let Some(n) = core.try_read(buffer) {
+                return IoFuture::from_result(Ok(n));
+            }
+        }
+        IoFuture::new(async move {
+            let core = self.start_async().await?;
+            let result = core.read_async(buffer).await;
+            self.interrupted = false;
+            result
+        })
+    }
+
+    #[cfg(feature = "threading")]
+    fn write_async<'a>(&'a mut self, buffer: &'a [u8]) -> IoFuture<'a, ()> {
+        let Some(core) = &mut self.core else { return IoFuture::from_exception(error::stream_closed()) };
+        if !core.inner.can_write() {
+            return IoFuture::from_exception(error::unwritable());
+        }
+        if !self.interrupted && core.can_buffer(buffer.len()) {
+            return IoFuture::from_result(core.write_all(buffer).map_err(Exception::from));
+        }
+        IoFuture::new(async move {
+            let core = self.start_async().await?;
+            let result = core.write_async(buffer).await;
+            self.interrupted = false;
+            result
+        })
+    }
+
+    #[cfg(feature = "threading")]
+    fn flush_async(&mut self) -> IoFuture<'_, ()> {
+        if self.core.is_none() {
+            return IoFuture::from_exception(error::stream_closed());
+        }
+        IoFuture::new(async move {
+            let core = self.start_async().await?;
+            let result = core.flush_async().await;
+            self.interrupted = false;
+            result
+        })
+    }
+}
+
+#[cfg(feature = "threading")]
+impl<S: Stream> BufferedStream<S> {
+    /// The buffer, in step with the underlying stream, to run an operation on.
+    /// Marks the operation as interrupted until the caller clears the mark,
+    /// which it does not get to do if its future is dropped.
+    async fn start_async(&mut self) -> Result<&mut Buffered<S>> {
+        let core = self.core.as_mut().ok_or_else(error::stream_closed)?;
+        if self.interrupted {
+            // Waits for what the abandoned operation left behind, without blocking.
+            core.inner.flush_async().await?;
+            core.resync()?;
+        }
+        self.interrupted = true;
+        Ok(core)
+    }
+}
+
+#[cfg(feature = "threading")]
+impl<S: Stream> rustnet_system::IAsyncDisposable for BufferedStream<S> {
+    /// `DisposeAsync()`: flushes (ignoring errors) without blocking the
+    /// caller, then disposes the underlying stream.
+    fn dispose_async(&mut self) -> rustnet_system::DisposeAsyncFuture<'_> {
+        Box::pin(async move {
+            if self.core.is_some() {
+                let _ = self.flush_async().await;
+                self.dispose();
+            }
+        })
     }
 }
