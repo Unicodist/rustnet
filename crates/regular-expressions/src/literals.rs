@@ -160,7 +160,14 @@ fn collect_first_bytes(node: &Node, set: &mut ByteSet) -> bool {
             }
             false
         }
-        Node::Alternate(nodes) => nodes.iter().fold(true, |all, node| collect_first_bytes(node, set) && all),
+        Node::Alternate(nodes) => {
+            // Every branch has to add its bytes.
+            let mut all = true;
+            for node in nodes {
+                all &= collect_first_bytes(node, set);
+            }
+            all
+        }
         Node::Loop { node, min, .. } => collect_first_bytes(node, set) && *min > 0,
         Node::Capture { node, .. } | Node::Atomic(node) => collect_first_bytes(node, set),
         _ => false,

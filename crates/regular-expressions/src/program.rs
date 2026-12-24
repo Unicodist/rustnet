@@ -130,7 +130,7 @@ pub(crate) struct Program {
     pub code: Vec<Inst>,
     pub matchers: Vec<Matcher>,
     pub literals: Vec<Box<[u8]>>,
-    pub byte_sets: Vec<Box<ByteSet>>,
+    pub byte_sets: Vec<ByteSet>,
     /// Whether a backreference to a group that hasn't captured matches, as
     /// in ECMAScript.
     pub ecma: bool,
@@ -189,7 +189,7 @@ impl Compiler {
         if set.iter().all(|&possible| possible) {
             return None;
         }
-        self.program.byte_sets.push(set);
+        self.program.byte_sets.push(*set);
         Some(self.program.byte_sets.len() - 1)
     }
 

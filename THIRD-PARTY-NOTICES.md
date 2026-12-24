@@ -19,6 +19,12 @@ Ported in `crates/uri`: `System.Private.Uri` (`Uri`, `UriExt`, `UriHelper`,
 Ported in `crates/numerics`: the text and bit semantics of
 `System.Runtime.Numerics` (`BigInteger.cs`, `Number.BigInteger.cs`).
 
+Ported in `crates/regular-expressions`: the parser, character classes,
+tree optimizations and interpreter of `System.Text.RegularExpressions`
+(`RegexParser.cs`, `RegexCharClass.cs`, `RegexNode.cs`, `RegexWriter.cs`,
+`RegexInterpreter.cs`, `RegexReplacement.cs`, `Match.cs`, `Regex*.cs`), its case
+table, and cases from its tests.
+
 Ported in `crates/net-http`: `System.Net` cookies (`Cookie.cs`,
 `CookieCollection.cs`, `CookieContainer.cs`, `CookieParser.cs`,
 `CookieComparer.cs`).
