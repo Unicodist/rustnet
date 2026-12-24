@@ -355,31 +355,30 @@ mod tests {
     #[test]
     fn mpmc_delivers_every_item_once_in_producer_order() {
         let (producers, per) = if cfg!(miri) { (2, 100) } else { (4, 50_000) };
-        let q = std::sync::Arc::new(ConcurrentQueue::new());
+        let q = ConcurrentQueue::new();
+        let running = std::sync::atomic::AtomicUsize::new(producers);
         std::thread::scope(|s| {
+            let (q, running) = (&q, &running);
             for p in 0..producers {
-                let q = &q;
-                s.spawn(move || (0..per).for_each(|i| q.enqueue((p, i))));
+                s.spawn(move || {
+                    (0..per).for_each(|i| q.enqueue((p, i)));
+                    running.fetch_sub(1, std::sync::atomic::Ordering::Release);
+                });
             }
             let consumers: Vec<_> = (0..producers)
                 .map(|_| {
-                    let q = &q;
                     s.spawn(move || {
                         let mut got = Vec::new();
-                        let mut idle = 0;
-                        while idle < 1000 {
+                        loop {
+                            // Looked at first: only a queue that is empty after
+                            // the last producer has ended stays empty.
+                            let is_last = running.load(std::sync::atomic::Ordering::Acquire) == 0;
                             match q.try_dequeue() {
-                                Some(x) => {
-                                    got.push(x);
-                                    idle = 0;
-                                }
-                                None => {
-                                    idle += 1;
-                                    std::thread::yield_now();
-                                }
+                                Some(x) => got.push(x),
+                                None if is_last => break got,
+                                None => std::thread::yield_now(),
                             }
                         }
-                        got
                     })
                 })
                 .collect();
@@ -393,7 +392,7 @@ mod tests {
                 }
                 all.extend(got);
             }
-            all.extend(std::iter::from_fn(|| q.try_dequeue()));
+            assert!(q.is_empty());
             all.sort_unstable();
             let expected: Vec<_> = (0..producers).flat_map(|p| (0..per).map(move |i| (p, i))).collect();
             assert_eq!(all, expected);
