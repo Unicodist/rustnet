@@ -1,0 +1,27 @@
+[package]
+name = "rustnet-aspnetcore-routing"
+description = "Microsoft.AspNetCore.Routing for rustnet: route templates and constraints, endpoint routing, route groups and minimal-API endpoints with parameter binding."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
+rustnet-threading.workspace = true
+rustnet-aspnetcore-http.workspace = true
+bytes = "1.7"
+parking_lot.workspace = true
+regex = "1"
+serde.workspace = true
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+http = "1.1"
+http-body-util = "0.1.2"
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

@@ -39,6 +39,10 @@ members = [
     "crates/entity-framework-core/core",
     "crates/entity-framework-core/macros",
     "crates/entity-framework-core/in-memory",
+    "crates/aspnetcore/http",
+    "crates/aspnetcore/routing",
+    "crates/aspnetcore/kestrel",
+    "crates/aspnetcore/core",
     "crates/rustnet",
     "crates/cli",
 ]
@@ -99,3 +103,7 @@ rustnet-extensions-http = { path = "crates/extensions/http", version = "0.1.0" }
 rustnet-entity-framework-core = { path = "crates/entity-framework-core/core", version = "0.1.0" }
 rustnet-entity-framework-core-macros = { path = "crates/entity-framework-core/macros", version = "0.1.0" }
 rustnet-entity-framework-core-in-memory = { path = "crates/entity-framework-core/in-memory", version = "0.1.0" }
+rustnet-aspnetcore-http = { path = "crates/aspnetcore/http", version = "0.1.0" }
+rustnet-aspnetcore-routing = { path = "crates/aspnetcore/routing", version = "0.1.0" }
+rustnet-aspnetcore-server-kestrel = { path = "crates/aspnetcore/kestrel", version = "0.1.0" }
+rustnet-aspnetcore = { path = "crates/aspnetcore/core", version = "0.1.0" }
