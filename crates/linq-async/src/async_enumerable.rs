@@ -7,7 +7,7 @@ use crate::adapters::{
 use crate::{OrderedAsyncEnumerable, async_enumerable};
 use futures_core::Stream;
 use rustnet_collections::{Dictionary, HashSet, List};
-use rustnet_linq::{Grouping, IEnumerable, Lookup, RangeIterator};
+use rustnet_linq::{Averageable, Grouping, IEnumerable, Lookup, RangeIterator};
 use rustnet_system::{Exception, Result};
 use std::cmp::Ordering;
 use std::collections::HashSet as StdHashSet;
@@ -827,19 +827,33 @@ pub trait IAsyncEnumerable: Stream + Sized {
         }
     }
 
-    /// `AverageAsync()`: fails on an empty sequence.
-    fn average_async(self) -> impl Future<Output = Result<f64>>
+    /// `AverageAsync()`: fails on an empty sequence. The result is a
+    /// `Decimal` for a sequence of `Decimal` and `f64` for the other number
+    /// types.
+    fn average_async(self) -> impl Future<Output = Result<<Self::Item as Averageable>::Average>>
     where
-        Self::Item: Into<f64>,
+        Self::Item: Averageable,
     {
-        self.average_by_async(Into::into)
+        self.average_by_async(|x| x)
     }
 
     /// `AverageAsync(selector)`
-    fn average_by_async(self, mut selector: impl FnMut(Self::Item) -> f64) -> impl Future<Output = Result<f64>> {
+    fn average_by_async<T: Averageable>(
+        self,
+        mut selector: impl FnMut(Self::Item) -> T,
+    ) -> impl Future<Output = Result<T::Average>> {
         async move {
-            let (sum, n) = fold(self, (0.0, 0usize), |(sum, n), x| (sum + selector(x), n + 1)).await;
-            if n == 0 { Err(no_elements()) } else { Ok(sum / n as f64) }
+            let sum = fold_while(self, (T::Average::default(), 0usize), |(mut sum, n), x| {
+                match selector(x).add_to(&mut sum) {
+                    Ok(()) => ControlFlow::Continue((sum, n + 1)),
+                    Err(e) => ControlFlow::Break(e),
+                }
+            });
+            match sum.await {
+                ControlFlow::Break(e) => Err(e),
+                ControlFlow::Continue((_, 0)) => Err(no_elements()),
+                ControlFlow::Continue((sum, n)) => Ok(T::divide(sum, n)),
+            }
         }
     }
 

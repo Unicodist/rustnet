@@ -1,7 +1,7 @@
 //! `System.Math`, `System.MathF` and `System.MidpointRounding`.
 
 use crate::number::formatting::{FloatDigits, StackWriter};
-use crate::{Exception, IFormattable, Result};
+use crate::{Decimal, Exception, IFormattable, Result};
 use std::fmt::Write as _;
 
 /// `System.MidpointRounding`: how [`Math::round_mode`] and friends round.
@@ -50,13 +50,13 @@ pub type MathF = Math;
 mod sealed {
     pub trait Sealed {}
     macro_rules! seal { ($($t:ty)*) => { $(impl Sealed for $t {})* } }
-    seal!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
+    seal!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 crate::Decimal);
 }
 
 /// The numeric types [`Math::abs`] accepts. Integers can overflow
-/// (`Abs(MinValue)`), so their output is a [`Result`]; floats cannot.
+/// (`Abs(MinValue)`), so their output is a [`Result`]; the others cannot.
 pub trait MathAbs: sealed::Sealed + Sized {
-    /// `T` for floats, `Result<T>` for signed integers.
+    /// `T` for floats and `Decimal`, `Result<T>` for signed integers.
     type Output;
     #[doc(hidden)]
     fn math_abs(this: Self) -> Self::Output;
@@ -65,7 +65,7 @@ pub trait MathAbs: sealed::Sealed + Sized {
 /// The numeric types [`Math::sign`] accepts. `Sign(NaN)` throws, so the
 /// float output is a [`Result`].
 pub trait MathSign: sealed::Sealed + Sized {
-    /// `i32` for integers, `Result<i32>` for floats.
+    /// `i32` for integers and `Decimal`, `Result<i32>` for floats.
     type Output;
     #[doc(hidden)]
     fn math_sign(this: Self) -> Self::Output;
@@ -91,6 +91,18 @@ pub trait MathBigMul: sealed::Sealed + Sized {
     type Wide;
     #[doc(hidden)]
     fn math_big_mul(this: Self, other: Self) -> Self::Wide;
+}
+
+/// The types the rounding functions of [`Math`] accept: `f32`, `f64` and
+/// [`Decimal`].
+pub trait MathRound: sealed::Sealed + Sized {
+    /// What rounding to a number of decimal places returns: `T` for floats
+    /// and `Result<T>` for `Decimal`, which has 28 at most.
+    type Rounded;
+    #[doc(hidden)]
+    fn math_round(this: Self, mode: MidpointRounding) -> Self;
+    #[doc(hidden)]
+    fn math_round_digits(this: Self, digits: u32, mode: MidpointRounding) -> Self::Rounded;
 }
 
 macro_rules! unary_ops {
@@ -132,12 +144,6 @@ macro_rules! unary_ops {
             acosh => acosh;
             /// `Math.Atanh(d)`
             atanh => atanh;
-            /// `Math.Floor(d)`
-            floor => floor;
-            /// `Math.Ceiling(a)`
-            ceiling => ceil;
-            /// `Math.Truncate(d)`
-            truncate => trunc;
         }
     };
 }
@@ -147,7 +153,7 @@ macro_rules! declare_unary {
         /// `f32` and `f64`, the types of the floating-point [`Math`] functions
         /// (`Math` for `double`, `MathF` for `float`). Each function calls the
         /// type's own implementation, so `f32` results match `MathF`.
-        pub trait MathFloat: sealed::Sealed + FloatDigits + PartialOrd + Sized {
+        pub trait MathFloat: MathRound<Rounded = Self> + FloatDigits + PartialOrd {
             #[doc(hidden)]
             const INTEGER_BOUNDARY: Self;
             #[doc(hidden)]
@@ -158,8 +164,6 @@ macro_rules! declare_unary {
             fn parse_decimal(s: &str) -> Self;
             #[doc(hidden)]
             fn negate(this: Self) -> Self;
-            #[doc(hidden)]
-            fn round_with(this: Self, mode: MidpointRounding) -> Self;
             #[doc(hidden)]
             fn bit_increment(this: Self) -> Self;
             #[doc(hidden)]
@@ -282,6 +286,28 @@ macro_rules! float_impls {
                 } else if this.is_sign_negative() { this } else { other }
             }
         }
+        impl MathRound for $t {
+            type Rounded = $t;
+            fn math_round(this: Self, mode: MidpointRounding) -> Self {
+                match mode {
+                    MidpointRounding::ToEven => this.round_ties_even(),
+                    MidpointRounding::AwayFromZero => this.round(),
+                    MidpointRounding::ToZero => this.trunc(),
+                    MidpointRounding::ToNegativeInfinity => this.floor(),
+                    MidpointRounding::ToPositiveInfinity => this.ceil(),
+                }
+            }
+            fn math_round_digits(this: Self, digits: u32, mode: MidpointRounding) -> Self {
+                // Values at or beyond 2^52 (2^23 for f32), NaN and infinities are unchanged.
+                if digits == 0 {
+                    Self::math_round(this, mode)
+                } else if this.abs() < Self::INTEGER_BOUNDARY {
+                    round_to_decimal_digits(this, digits, mode)
+                } else {
+                    this
+                }
+            }
+        }
         impl MathFloat for $t {
             const INTEGER_BOUNDARY: Self = $boundary;
             const MAX_FAST_ROUNDING_DIGITS: u32 = $fast;
@@ -295,15 +321,6 @@ macro_rules! float_impls {
             }
             fn parse_decimal(s: &str) -> Self { s.parse().unwrap_or(0.0) }
             fn negate(this: Self) -> Self { -this }
-            fn round_with(this: Self, mode: MidpointRounding) -> Self {
-                match mode {
-                    MidpointRounding::ToEven => this.round_ties_even(),
-                    MidpointRounding::AwayFromZero => this.round(),
-                    MidpointRounding::ToZero => this.trunc(),
-                    MidpointRounding::ToNegativeInfinity => this.floor(),
-                    MidpointRounding::ToPositiveInfinity => this.ceil(),
-                }
-            }
             fn bit_increment(this: Self) -> $t {
                 let bits = this.to_bits() as $bits;
                 let inf = <$t>::INFINITY.to_bits() as $bits;
@@ -378,6 +395,39 @@ macro_rules! float_impls {
         }
     )*};
 }
+impl MathAbs for Decimal {
+    type Output = Decimal;
+    fn math_abs(this: Self) -> Decimal {
+        this.abs()
+    }
+}
+
+impl MathSign for Decimal {
+    type Output = i32;
+    fn math_sign(this: Self) -> i32 {
+        this.sign()
+    }
+}
+
+impl MathMinMax for Decimal {
+    fn math_max(this: Self, other: Self) -> Self {
+        this.max(other)
+    }
+    fn math_min(this: Self, other: Self) -> Self {
+        this.min(other)
+    }
+}
+
+impl MathRound for Decimal {
+    type Rounded = Result<Decimal>;
+    fn math_round(this: Self, mode: MidpointRounding) -> Self {
+        this.round_mode(mode)
+    }
+    fn math_round_digits(this: Self, digits: u32, mode: MidpointRounding) -> Result<Decimal> {
+        this.round_digits_mode(digits, mode)
+    }
+}
+
 macro_rules! impl_unary {
     ($($(#[$doc:meta])* $name:ident => $std:ident;)*) => {
         $(fn $name(this: Self) -> Self { this.$std() })*
@@ -528,7 +578,13 @@ impl Math {
                 format!("'{}' cannot be greater than {}.", show(min), show(max)),
             ));
         }
-        Ok(T::math_min(T::math_max(value, min), max))
+        Ok(if value < min {
+            min
+        } else if value > max {
+            max
+        } else {
+            value
+        })
     }
 
     /// `Math.Sign(value)`: -1, 0 or 1. Fails with `ArithmeticException` for
@@ -550,28 +606,43 @@ impl Math {
     }
 
     /// `Math.Round(value)`: to the nearest integer, midpoints to even.
-    pub fn round<T: MathFloat>(value: T) -> T {
-        T::round_with(value, MidpointRounding::ToEven)
+    pub fn round<T: MathRound>(value: T) -> T {
+        T::math_round(value, MidpointRounding::ToEven)
     }
 
     /// `Math.Round(value, mode)`
-    pub fn round_mode<T: MathFloat>(value: T, mode: MidpointRounding) -> T {
-        T::round_with(value, mode)
+    pub fn round_mode<T: MathRound>(value: T, mode: MidpointRounding) -> T {
+        T::math_round(value, mode)
     }
 
     /// `Math.Round(value, digits)`: to `digits` decimal places, midpoints to
-    /// even, on the exact binary value (so `2.675` rounds to `2.67`).
-    pub fn round_digits<T: MathFloat>(value: T, digits: u32) -> T {
-        Self::round_digits_mode(value, digits, MidpointRounding::ToEven)
+    /// even. Floats round on the exact binary value, so `2.675` rounds to
+    /// `2.67`.
+    ///
+    /// The result is a `Result` for a [`Decimal`]: it fails with
+    /// `ArgumentOutOfRangeException` for more than 28 digits.
+    pub fn round_digits<T: MathRound>(value: T, digits: u32) -> T::Rounded {
+        T::math_round_digits(value, digits, MidpointRounding::ToEven)
     }
 
     /// `Math.Round(value, digits, mode)`
-    pub fn round_digits_mode<T: MathFloat>(value: T, digits: u32, mode: MidpointRounding) -> T {
-        if digits == 0 {
-            return T::round_with(value, mode);
-        }
-        // Values at or beyond 2^52 (2^23 for f32), NaN and infinities are unchanged.
-        if value.abs_value() < T::INTEGER_BOUNDARY { round_to_decimal_digits(value, digits, mode) } else { value }
+    pub fn round_digits_mode<T: MathRound>(value: T, digits: u32, mode: MidpointRounding) -> T::Rounded {
+        T::math_round_digits(value, digits, mode)
+    }
+
+    /// `Math.Floor(d)`
+    pub fn floor<T: MathRound>(x: T) -> T {
+        T::math_round(x, MidpointRounding::ToNegativeInfinity)
+    }
+
+    /// `Math.Ceiling(a)`
+    pub fn ceiling<T: MathRound>(x: T) -> T {
+        T::math_round(x, MidpointRounding::ToPositiveInfinity)
+    }
+
+    /// `Math.Truncate(d)`
+    pub fn truncate<T: MathRound>(x: T) -> T {
+        T::math_round(x, MidpointRounding::ToZero)
     }
 
     /// `Math.MaxMagnitude(x, y)`: the input with the larger absolute value

@@ -2,7 +2,7 @@
 //! in .NET's little-endian binary format.
 
 use crate::error;
-use rustnet_system::{Encoding, Exception, IDisposable, Result};
+use rustnet_system::{Decimal, Encoding, Exception, IDisposable, Result};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 /// `System.IO.BinaryReader`: reads primitives written by
@@ -163,6 +163,14 @@ impl<R: Read> BinaryReader<R> {
         read_single -> f32;
         /// `ReadDouble()`
         read_double -> f64;
+    }
+
+    /// `ReadDecimal()`: fails with `IOException` for 16 bytes that are no
+    /// `Decimal`.
+    pub fn read_decimal(&mut self) -> Result<Decimal> {
+        let mut bytes = [0u8; 16];
+        self.fill(&mut bytes)?;
+        Decimal::from_le_bytes(bytes).map_err(|e| Exception::io(e.message()).with_inner(e))
     }
 
     /// `ReadBytes(count)`: up to `count` bytes; fewer only at the end of
@@ -355,6 +363,13 @@ macro_rules! writable_primitive {
 }
 
 writable_primitive!(u8, i8, u16, i16, u32, i32, u64, i64, u128, i128, f32, f64);
+
+impl BinaryWritable for Decimal {
+    /// `Write(decimal)`: the 16 bytes of its `GetBits`.
+    fn write_binary(&self, out: &mut dyn Write, _encoding: Encoding) -> io::Result<()> {
+        out.write_all(&self.to_le_bytes())
+    }
+}
 
 impl BinaryWritable for bool {
     /// `Write(bool)`: one byte, 0 or 1.
@@ -625,6 +640,21 @@ mod tests {
         r.base_stream_mut().set_position(0).unwrap();
         r.discard_read_ahead();
         assert_eq!(r.read_byte().unwrap(), b'x');
+    }
+
+    #[test]
+    fn decimals() {
+        let price = rustnet_system::decimal!(-19.990);
+        let mut w = BinaryWriter::new(MemoryStream::new());
+        w.write(price).unwrap();
+        let mut bytes = w.into_inner().unwrap().to_array();
+        assert_eq!(bytes, [0x16, 0x4E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x80]);
+        let read = BinaryReader::new(&bytes[..]).read_decimal().unwrap();
+        assert_eq!(read.to_string(), "-19.990");
+        bytes[12] = 1;
+        let e = BinaryReader::new(&bytes[..]).read_decimal().unwrap_err();
+        assert_eq!(e.kind(), &rustnet_system::ExceptionKind::IOException);
+        assert_eq!(e.message(), "Decimal constructor requires an array or span of four valid decimal bytes.");
     }
 
     #[test]

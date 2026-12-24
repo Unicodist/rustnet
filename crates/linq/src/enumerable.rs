@@ -1,6 +1,6 @@
 //! The query operators.
 
-use crate::OrderedEnumerable;
+use crate::{Averageable, OrderedEnumerable};
 use rustnet_collections::{Dictionary, HashSet, List};
 use rustnet_system::{Exception, Result};
 use std::borrow::Borrow;
@@ -444,18 +444,31 @@ pub trait IEnumerable: Iterator + Sized {
         self.filter(|x| predicate(x)).count()
     }
 
-    /// `Average()`: fails on an empty sequence.
-    fn average(self) -> Result<f64>
+    /// `Average()`: fails on an empty sequence. The result is a `Decimal`
+    /// for a sequence of `Decimal` and `f64` for the other number types.
+    ///
+    /// ```
+    /// use rustnet_linq::prelude::*;
+    /// use rustnet_system::decimal;
+    ///
+    /// assert_eq!([1, 2].into_iter().average()?, 1.5);
+    /// assert_eq!([decimal!(0.1), decimal!(0.2)].into_iter().average()?, decimal!(0.15));
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    fn average(self) -> Result<<Self::Item as Averageable>::Average>
     where
-        Self::Item: Into<f64>,
+        Self::Item: Averageable,
     {
-        self.average_by(Into::into)
+        self.average_by(|x| x)
     }
 
     /// `Average(selector)`
-    fn average_by(self, mut selector: impl FnMut(Self::Item) -> f64) -> Result<f64> {
-        let (sum, n) = self.fold((0.0, 0usize), |(s, n), x| (s + selector(x), n + 1));
-        if n == 0 { Err(no_elements()) } else { Ok(sum / n as f64) }
+    fn average_by<T: Averageable>(mut self, mut selector: impl FnMut(Self::Item) -> T) -> Result<T::Average> {
+        let (sum, n) = self.try_fold((T::Average::default(), 0usize), |(mut sum, n), x| {
+            selector(x).add_to(&mut sum)?;
+            Ok::<_, Exception>((sum, n + 1))
+        })?;
+        if n == 0 { Err(no_elements()) } else { Ok(T::divide(sum, n)) }
     }
 
     /// `Sum(selector)`
@@ -754,6 +767,7 @@ impl<I: Iterator> IEnumerable for I {}
 mod tests {
     use super::*;
     use rustnet_system::ExceptionKind;
+    use rustnet_system::{Decimal, decimal};
 
     #[test]
     fn element_operators() {
@@ -787,6 +801,10 @@ mod tests {
         assert_eq!(v.iter().count_where(|x| **x > 1), 3);
         assert_eq!(v.iter().copied().average().unwrap(), 2.5);
         assert!(Enumerable::empty::<i32>().average().is_err());
+        assert_eq!(v.iter().average_by(|&x| Decimal::from(x)).unwrap(), decimal!(2.5));
+        assert_eq!([decimal!(1.10), decimal!(2.20)].iter().sum::<Decimal>(), decimal!(3.3));
+        assert!(Enumerable::empty::<Decimal>().average().is_err());
+        assert!([Decimal::MAX_VALUE; 2].into_iter().average().is_err(), "the sum overflows");
         assert_eq!(["a", "bb"].iter().sum_by(|s| s.len()), 3);
         assert_eq!(v.iter().copied().aggregate(|a, b| a * b).unwrap(), 24);
         assert_eq!(v.iter().aggregate_with_seed(String::new(), |acc, x| acc + &x.to_string()), "1234");

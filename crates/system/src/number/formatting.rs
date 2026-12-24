@@ -182,15 +182,22 @@ pub(crate) fn number_to_string(
         }
         b'G' | b'g' | b'R' | b'r' => {
             let format = if format | 0x20 == b'r' { format - (b'R' - b'G') } else { format };
-            if n_max_digits < 1 {
-                // Pads to the digits actually present when no precision is given.
-                n_max_digits = number.digits_count as i32;
+            // Without a precision a decimal keeps its trailing zeros and gets
+            // no exponent.
+            let as_is = number.kind == NumberBufferKind::Decimal && n_max_digits == -1;
+            if as_is {
+                number.is_negative &= number.digits_count != 0;
+            } else {
+                if n_max_digits < 1 {
+                    // Pads to the digits actually present when no precision is given.
+                    n_max_digits = number.digits_count as i32;
+                }
+                number.round(n_max_digits, is_correctly_rounded);
             }
-            number.round(n_max_digits, is_correctly_rounded);
             if number.is_negative {
                 out.push_str(&info.negative_sign);
             }
-            format_general(out, number, n_max_digits, info, format - (b'G' - b'E'));
+            format_general(out, number, n_max_digits, info, format - (b'G' - b'E'), as_is);
         }
         b'P' | b'p' => {
             if n_max_digits < 0 {
@@ -441,10 +448,11 @@ fn format_general(
     n_max_digits: i32,
     info: &NumberFormatInfo,
     exp_char: u8,
+    suppress_scientific: bool,
 ) {
     let mut dig_pos = number.scale;
     let mut scientific = false;
-    if dig_pos > n_max_digits || dig_pos < -3 {
+    if !suppress_scientific && (dig_pos > n_max_digits || dig_pos < -3) {
         dig_pos = 1;
         scientific = true;
     }
