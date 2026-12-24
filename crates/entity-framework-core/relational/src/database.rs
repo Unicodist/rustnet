@@ -15,6 +15,7 @@ use rustnet_threading::CancellationToken;
 
 use crate::connection::{RelationalConnection, SavepointScope, TransactionScope};
 use crate::metadata::RelationalModel;
+use crate::query::QueryTranslator;
 use crate::storage::{BatchKind, DbCommand, IRelationalProvider, TransactionId};
 use crate::update::{UpdateSqlGenerator, consume, sort_entries};
 
@@ -109,13 +110,32 @@ impl RelationalDatabase {
         &*self.connection.provider
     }
 
-    async fn query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
+    fn query_command(&self, query: &Query) -> Result<DbCommand> {
         let table = self.model.table(&query.entity_type);
-        let command = DbCommand {
-            text: if query.key.is_some() { &table.select_by_key } else { &table.select_all }.clone(),
-            parameters: query.key.clone().unwrap_or_default(),
-            columns: table.column_types.clone(),
-        };
+        match &query.key {
+            Some(key) => Ok(DbCommand {
+                text: table.select_by_key.clone(),
+                masked_text: None,
+                parameters: key.clone(),
+                columns: table.column_types.clone(),
+            }),
+            None => QueryTranslator::new(self.provider(), table).translate(query),
+        }
+    }
+
+    /// `RelationalQueryStringFactory.Create`
+    fn query_string(&self, query: &Query) -> Result<String> {
+        let command = self.query_command(query)?;
+        let parameters = self.connection.format_parameters(&command.parameters);
+        // A line break in a value would end the comment, and what follows would
+        // be SQL.
+        let parameters = parameters.replace('\r', "\\r").replace('\n', "\\n");
+        let text = command.text_to_log(self.connection.sensitive);
+        Ok(if parameters.is_empty() { text.to_owned() } else { format!("-- {parameters}\n{text}") })
+    }
+
+    async fn query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
+        let command = self.query_command(query)?;
         let _lease = self.connection.open(token).await?;
         let transaction = self.connection.current_transaction().map(|t| t.id());
         self.connection.execute_command(command, BatchKind::Query, transaction, token).await
@@ -227,6 +247,10 @@ impl RelationalDatabase {
 impl IDatabase for RelationalDatabase {
     fn query<'a>(&'a self, query: &'a Query, token: &'a CancellationToken) -> DatabaseFuture<'a, Vec<Vec<DbValue>>> {
         Box::pin(self.query(query, token))
+    }
+
+    fn query_string(&self, query: &Query) -> Result<String> {
+        self.query_string(query)
     }
 
     fn save_changes<'a>(

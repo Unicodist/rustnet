@@ -1,6 +1,7 @@
 //! What a database provider implements, and what it is given.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,7 +13,8 @@ use crate::change_tracking::EntityState;
 use crate::metadata::{EntityType, Model, Property};
 use crate::options::CoreOptions;
 use crate::property_set::PropertySet;
-use crate::value::DbValue;
+use crate::query::ExpressionNode;
+use crate::value::{DbType, DbValue};
 
 pub use crate::context::OperationGuard;
 pub use crate::errors::{db_update_concurrency_exception, db_update_exception, format_properties, format_values};
@@ -36,10 +38,18 @@ pub trait IDatabaseProvider: Send + Sync {
 ///
 /// The context runs one operation at a time.
 pub trait IDatabase: Send + Sync {
-    /// The rows that match `query`, each with the values of all properties
-    /// in the order of their indexes. Integers can have another size than
-    /// their property.
+    /// The rows of `query`: for entities, each has the values of all
+    /// properties in the order of their indexes. Integers can have another
+    /// size than their property.
     fn query<'a>(&'a self, query: &'a Query, token: &'a CancellationToken) -> DatabaseFuture<'a, Vec<Vec<DbValue>>>;
+
+    /// `ToQueryString()`: the text that is sent to the database.
+    fn query_string(&self, query: &Query) -> Result<String> {
+        let _ = query;
+        Err(Exception::not_supported(
+            "There is no query string because the database provider in use does not have a query language.",
+        ))
+    }
 
     /// Writes the entries: all of them, or none if one fails.
     ///
@@ -146,17 +156,153 @@ pub struct Query {
     /// The table.
     pub entity_type: Arc<EntityType>,
     /// The primary key of the row to read, in the order of the key's
-    /// properties, or `None` for all rows.
+    /// properties, or `None` for all rows. With a key, there are no operators
+    /// and the result is the row.
     pub key: Option<Vec<DbValue>>,
+    /// What to do with the rows, step by step. Each operator gets the rows
+    /// that the one before it returns.
+    pub operators: Vec<QueryOperator>,
+    /// What to return.
+    pub result: QueryResultKind,
+}
+
+/// A step of a [`Query`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum QueryOperator {
+    /// `Where(predicate)`: keeps the rows for which this is true.
+    Where(ExpressionNode),
+    /// `OrderBy(key).ThenBy(key)`: sorts the rows. There is at least one key.
+    OrderBy(Vec<Ordering>),
+    /// `Skip(offset).Take(limit)`: leaves out rows at the start, and then all
+    /// after the limit.
+    Limit {
+        /// How many rows to leave out.
+        offset: u64,
+        /// How many rows to keep, or `None` for all.
+        limit: Option<u64>,
+    },
+}
+
+/// A key to sort by.
+#[derive(Debug, Clone)]
+pub struct Ordering {
+    /// The value to compare.
+    pub key: ExpressionNode,
+    /// From the largest value to the smallest.
+    pub is_descending: bool,
+}
+
+/// What a [`Query`] returns.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum QueryResultKind {
+    /// The rows, each with the values of all properties.
+    Entities,
+    /// One row with one value: whether there are rows.
+    Any,
+    /// One row with one value: the number of rows.
+    Count,
+    /// One row with one value that is computed from all rows. Null is ignored.
+    Aggregate {
+        /// How to compute it.
+        aggregate: Aggregate,
+        /// The value of each row.
+        selector: ExpressionNode,
+        /// The type of the result.
+        db_type: DbType,
+    },
+}
+
+/// The functions of [`QueryResultKind::Aggregate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Aggregate {
+    /// The smallest value, or null if there is none.
+    Min,
+    /// The largest value, or null if there is none.
+    Max,
+    /// The sum, or 0 if there are no values.
+    Sum,
+    /// The average, or null if there are no values.
+    Average,
 }
 
 impl Query {
     pub(crate) fn all(entity_type: Arc<EntityType>) -> Self {
-        Self { entity_type, key: None }
+        Self { entity_type, key: None, operators: Vec::new(), result: QueryResultKind::Entities }
     }
 
     pub(crate) fn by_key(entity_type: Arc<EntityType>, key: Vec<DbValue>) -> Self {
-        Self { entity_type, key: Some(key) }
+        Self { key: Some(key), ..Self::all(entity_type) }
+    }
+
+    /// The same query, with expressions that providers can recurse into.
+    pub(crate) fn balanced(&self) -> Result<Cow<'_, Self>> {
+        let is_shallow = |operator: &QueryOperator| match operator {
+            QueryOperator::Where(predicate) => predicate.is_shallow(),
+            QueryOperator::OrderBy(orderings) => orderings.iter().all(|o| o.key.is_shallow()),
+            QueryOperator::Limit { .. } => true,
+        };
+        let is_result_shallow = match &self.result {
+            QueryResultKind::Aggregate { selector, .. } => selector.is_shallow(),
+            _ => true,
+        };
+        if is_result_shallow && self.operators.iter().all(is_shallow) {
+            return Ok(Cow::Borrowed(self));
+        }
+        let balance = |node: &mut ExpressionNode| -> Result<()> {
+            *node = node.balance().ok_or_else(|| {
+                Exception::invalid_operation(
+                    "The query contains an expression with too many nested operations. Compute a part of it before the \
+                     query, or use 'is_in' to compare with many values.",
+                )
+            })?;
+            Ok(())
+        };
+        let mut query = self.clone();
+        for operator in &mut query.operators {
+            match operator {
+                QueryOperator::Where(predicate) => balance(predicate)?,
+                QueryOperator::OrderBy(orderings) => orderings.iter_mut().try_for_each(|o| balance(&mut o.key))?,
+                QueryOperator::Limit { .. } => {}
+            }
+        }
+        if let QueryResultKind::Aggregate { selector, .. } = &mut query.result {
+            balance(selector)?;
+        }
+        Ok(Cow::Owned(query))
+    }
+
+    /// The order of the rows, or nothing if they have none.
+    pub(crate) fn orderings(&self) -> &[Ordering] {
+        let orderings = self.operators.iter().rev().find_map(|o| match o {
+            QueryOperator::OrderBy(orderings) => Some(&orderings[..]),
+            _ => None,
+        });
+        orderings.unwrap_or_default()
+    }
+
+    /// The limit at the end, to change it.
+    fn last_limit(&mut self) -> (&mut u64, &mut Option<u64>) {
+        if !matches!(self.operators.last(), Some(QueryOperator::Limit { .. })) {
+            self.operators.push(QueryOperator::Limit { offset: 0, limit: None });
+        }
+        match self.operators.last_mut() {
+            Some(QueryOperator::Limit { offset, limit }) => (offset, limit),
+            _ => unreachable!("added above"),
+        }
+    }
+
+    pub(crate) fn skip(&mut self, count: u64) {
+        let (offset, limit) = self.last_limit();
+        *offset = offset.saturating_add(count);
+        *limit = limit.map(|l| l.saturating_sub(count));
+    }
+
+    pub(crate) fn take(&mut self, count: u64) {
+        let (_, limit) = self.last_limit();
+        *limit = Some(limit.map_or(count, |l| l.min(count)));
     }
 }
 

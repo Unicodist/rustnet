@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use rusqlite::ffi::SQLITE_CANTOPEN;
 use rustnet_entity_framework_core::metadata::Property;
+use rustnet_entity_framework_core::query::{BinaryOperator, Method};
 use rustnet_entity_framework_core::storage::DatabaseFuture;
 use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
+use rustnet_entity_framework_core_relational::SqlExpression;
 use rustnet_entity_framework_core_relational::metadata::{RelationalModel, Table};
 use rustnet_entity_framework_core_relational::storage::{
     BatchKind, DbBatch, DbCommand, DbConnection, IRelationalProvider, ISqlGenerationHelper, TransactionId,
@@ -21,6 +23,8 @@ use crate::connection::SqliteConnection;
 use crate::connection_string::{SqliteCacheMode, SqliteConnectionStringBuilder, SqliteOpenMode};
 use crate::exception::SqliteExceptionExtensions;
 use crate::pool::{self, Database};
+use crate::query::{translate_binary, translate_method};
+use crate::value::append_literal;
 
 /// Where contexts get their connection from.
 pub(crate) enum Source {
@@ -45,6 +49,10 @@ impl ISqlGenerationHelper for SqliteSqlGenerationHelper {
 
     fn are_identifiers_case_sensitive(&self) -> bool {
         false
+    }
+
+    fn append_literal(&self, sql: &mut String, value: &DbValue) -> Result<()> {
+        append_literal(sql, value)
     }
 
     /// Locks the database for writing at once. A transaction that reads first
@@ -82,15 +90,48 @@ impl IRelationalProvider for SqliteProvider {
         }
     }
 
-    fn store_type(&self, property: &Property) -> String {
-        match property.db_type() {
+    fn type_name(&self, db_type: DbType) -> &'static str {
+        match db_type {
             DbType::Single | DbType::Double => "REAL",
             DbType::Binary => "BLOB",
             DbType::Boolean => "INTEGER",
             db_type if db_type.is_integer() => "INTEGER",
             _ => "TEXT",
         }
-        .to_owned()
+    }
+
+    fn translate_method(&self, method: Method, arguments: &[(DbType, SqlExpression)]) -> Option<SqlExpression> {
+        translate_method(method, arguments)
+    }
+
+    fn translate_binary(
+        &self,
+        operator: BinaryOperator,
+        db_type: DbType,
+        left: &SqlExpression,
+        right: &SqlExpression,
+    ) -> Option<SqlExpression> {
+        translate_binary(operator, db_type, left, right)
+    }
+
+    fn is_undefined_null(&self) -> bool {
+        true
+    }
+
+    /// `SqliteSqlTranslatingExpressionVisitor.RestrictedBinaryExpressions`:
+    /// the texts of these don't sort like the values, and a large `u64` is
+    /// stored as a negative number.
+    fn is_ordered(&self, db_type: DbType) -> bool {
+        !matches!(db_type, DbType::DateTimeOffset | DbType::TimeSpan | DbType::UInt64)
+    }
+
+    /// `SQLITE_MAX_VARIABLE_NUMBER`
+    fn max_parameters(&self) -> usize {
+        32766
+    }
+
+    fn no_limit(&self) -> Option<&'static str> {
+        Some("-1")
     }
 
     fn validate(&self, model: &RelationalModel, options: &CoreOptions) -> Result<()> {
@@ -107,6 +148,10 @@ impl IRelationalProvider for SqliteProvider {
                     entity_type.name(),
                     schema
                 );
+            }
+            // Nothing is added to a view.
+            if entity_type.is_view() {
+                continue;
             }
             let key = entity_type.key_properties();
             if let Some(property) = key.clone().find(|p| is_generated_integer(p)) {

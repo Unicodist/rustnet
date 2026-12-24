@@ -22,6 +22,7 @@ mod entity;
     attributes(
         entity,
         table,
+        keyless,
         key,
         column,
         required,

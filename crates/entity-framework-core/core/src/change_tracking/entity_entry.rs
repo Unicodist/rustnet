@@ -10,9 +10,10 @@ use rustnet_threading::CancellationToken;
 use crate::change_tracking::state_manager::CurrentValues;
 use crate::change_tracking::{EntityState, PropertyValues};
 use crate::context::ContextInner;
-use crate::entity::{Entity, EntityCell, MemberExpression, Tracked, address_of};
-use crate::errors::key_read_only;
+use crate::entity::{Entity, EntityCell, Tracked, address_of};
+use crate::errors::{check_has_key, key_read_only};
 use crate::metadata::{EntityType, Property};
+use crate::query::MemberExpression;
 use crate::storage::Query;
 use crate::value::{DbValue, PropertyValue};
 
@@ -117,6 +118,7 @@ impl<T: Entity> EntityEntry<T> {
         &self,
         token: &CancellationToken,
     ) -> Result<Option<PropertyValues<T>>> {
+        check_has_key(&self.entity_type)?;
         let key = self.entity_type.key_values(&self.original_values()?.values);
         let query = Query::by_key(self.entity_type.clone(), key);
         let row = self.context.query(&query, token).await?.pop();

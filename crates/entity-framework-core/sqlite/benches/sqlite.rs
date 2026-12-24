@@ -79,6 +79,29 @@ fn benches(c: &mut Criterion) {
     group.bench_function("read_1000/context", |b| {
         b.to_async(&runtime).iter(|| async { context().blogs.to_list_async().await.unwrap().len() });
     });
+    group.bench_function("read_1000/context_no_tracking", |b| {
+        b.to_async(&runtime).iter(|| async { context().blogs.as_no_tracking().to_list_async().await.unwrap().len() });
+    });
+    group.bench_function("filter_and_sort/context", |b| {
+        b.to_async(&runtime).iter(|| async {
+            let db = context();
+            let query = db.blogs.as_no_tracking().where_(|b| b.rating.gt(500).and(b.url.contains("9")));
+            query.order_by_descending(|b| b.rating).take(10).to_list_async().await.unwrap().len()
+        });
+    });
+    group.bench_function("filter_and_sort/rusqlite", |b| {
+        b.iter(|| {
+            let sql = "SELECT blog_id, url, rating FROM blogs WHERE rating > ? AND instr(url, ?) > 0 ORDER BY rating DESC \
+                       LIMIT ?";
+            let mut statement = raw.prepare_cached(sql).unwrap();
+            let rows = statement
+                .query_map((500, "9", 10), |row| {
+                    Ok(Blog { blog_id: row.get(0)?, url: row.get(1)?, rating: row.get(2)? })
+                })
+                .unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap().len()
+        });
+    });
     group.bench_function("read_1000/rusqlite", |b| {
         b.iter(|| {
             let mut statement = raw.prepare_cached("SELECT blog_id, url, rating FROM blogs").unwrap();

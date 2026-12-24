@@ -22,7 +22,7 @@ pub(crate) struct RelationalConnection {
     pub(crate) provider: Arc<dyn IRelationalProvider>,
     pub(crate) db: Arc<dyn DbConnection>,
     pub(crate) command_timeout: Duration,
-    sensitive: bool,
+    pub(crate) sensitive: bool,
     connection_logger: Arc<dyn ILogger>,
     command_logger: Arc<dyn ILogger>,
     transaction_logger: Arc<dyn ILogger>,
@@ -188,7 +188,7 @@ impl RelationalConnection {
                     done.elapsed.as_millis() as u64,
                     self.format_parameters(&command.parameters),
                     self.command_timeout.as_secs(),
-                    &*command.text
+                    command.text_to_log(self.sensitive)
                 );
             }
         }
@@ -202,7 +202,7 @@ impl RelationalConnection {
                      CommandTimeout='{CommandTimeout}']\n{CommandText}",
                     self.format_parameters(&command.parameters),
                     self.command_timeout.as_secs(),
-                    &*command.text
+                    command.text_to_log(self.sensitive)
                 );
             }
         }
@@ -246,7 +246,7 @@ impl RelationalConnection {
     }
 
     /// `DbParameterCollectionExtensions.FormatParameters`
-    fn format_parameters(&self, parameters: &[DbValue]) -> String {
+    pub(crate) fn format_parameters(&self, parameters: &[DbValue]) -> String {
         let helper = self.provider.sql_generation_helper();
         let mut text = String::new();
         for (index, value) in parameters.iter().enumerate() {

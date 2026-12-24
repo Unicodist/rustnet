@@ -72,6 +72,24 @@
 //! `ensure_created_async` can't declare yet. SQLite reads it back before an
 //! `AFTER` trigger runs, so a value that such a trigger sets isn't seen.
 //!
+//! ## Queries
+//!
+//! - `<`, `order_by`, `min_async`, `max_async` and calculations are errors for
+//!   `u64`, `DateTimeOffset` and `TimeSpan`, because SQLite can't sort what they
+//!   are stored as. Reading the entities and sorting them in memory works.
+//! - Two `DateTimeOffset`s are equal only if their offsets are equal too.
+//! - `like`, `to_lower` and `to_upper` know upper and lower case only of the
+//!   letters of ASCII. `contains`, `starts_with` and `ends_with` distinguish
+//!   between them.
+//! - `starts_with` uses an index if there is one.
+//! - `length` counts the characters before the first null character (`\0`).
+//! - A division by zero is null and not an error or infinity, so a condition
+//!   that compares it is `false`. So is what would be `NaN`.
+//! - Integers are calculated with 64 bits. A result that is too large for its
+//!   type is only an error when it is returned.
+//! - Calculations with `f32` are as exact as with `f64`, also after
+//!   `cast::<f32>()`. Compare the results with `lt` or `gt`, not with `eq`.
+//!
 //! ## Several connections
 //!
 //! - One connection writes at a time. Others wait for it, up to the
@@ -92,8 +110,8 @@
 //! - Deleting a database in memory that another connection shares drops its
 //!   tables.
 //! - Not implemented yet: SQL of your own, `|DataDirectory|` in the
-//!   connection string, encryption, and what the core lacks, such as queries,
-//!   relationships and migrations. See `ROADMAP.md`.
+//!   connection string, encryption, and what the core lacks, such as
+//!   projections, relationships and migrations. See `ROADMAP.md`.
 //!
 //! ## The SQLite library
 //!
@@ -108,6 +126,7 @@ mod connection_string;
 mod exception;
 mod pool;
 mod provider;
+mod query;
 mod value;
 mod worker;
 

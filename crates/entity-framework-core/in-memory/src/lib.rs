@@ -46,6 +46,12 @@
 //!   conflicts. .NET leaves it alone.
 //! - A `#[database_generated(computed)]` property that isn't a concurrency
 //!   token keeps the value it is added with: there is no SQL to compute it.
+//! - Texts are compared and sorted by the numbers of their characters, as
+//!   databases do, and not by the rules of the current culture.
+//! - A method of a text or date that is null returns null, or `false`, as in
+//!   SQL. In .NET it throws a `NullReferenceException`.
+//! - Calculations that overflow are errors.
+//! - The table of a keyless entity type or view is always empty.
 //! - `begin_transaction_async` is an error, as it is in .NET by default. There is
 //!   no way to have it ignored.
 
@@ -53,6 +59,7 @@
 #![warn(missing_docs)]
 
 mod database;
+mod query;
 mod store;
 
 use std::sync::Arc;
