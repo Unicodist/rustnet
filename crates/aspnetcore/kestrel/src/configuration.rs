@@ -4,9 +4,7 @@ use crate::address;
 use crate::https::{CertificateFile, Https, Sni, SslProtocols};
 use crate::listen::{HttpProtocols, ListenOptions};
 use crate::options::KestrelServerOptions;
-use rustnet_extensions_configuration_abstractions::{
-    ConfigurationExtensions, IConfiguration, IConfigurationSection,
-};
+use rustnet_extensions_configuration_abstractions::{ConfigurationExtensions, IConfiguration, IConfigurationSection};
 use rustnet_system::{Exception, ExceptionKind, Result};
 use std::sync::Arc;
 
@@ -71,31 +69,23 @@ fn endpoint(section: &dyn IConfigurationSection, options: &KestrelServerOptions)
     if listen.https.is_none() {
         listen.use_https();
     }
-    if let Some(https) = &mut listen.https {
-        apply(https, ssl_protocols, certificate);
-        let base = Https { sni: Vec::new(), ..https.clone() };
-        for section in sni {
-            let host = section.key().to_owned();
-            let wildcard = host.strip_prefix('*');
-            if wildcard.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('.')) {
-                return Err(Exception::invalid_operation(format!(
-                    "The endpoint {name} has the invalid SNI host name '{host}'. A wildcard is '*' or starts with '*.'."
-                )));
-            }
-            let EndpointSettings { protocols, ssl_protocols, certificate } = settings(&*section)?;
-            let mut https = base.clone();
-            apply(&mut https, ssl_protocols, certificate);
-            // Kept by the listener once it has built each one.
-            listen_sni(&mut listen.https, Sni { host, protocols, https });
+    let Some(https) = &mut listen.https else { return Ok(listen) };
+    apply(https, ssl_protocols, certificate);
+    let mut hosts = Vec::with_capacity(sni.len());
+    for section in sni {
+        let host = section.key().to_owned();
+        if host.strip_prefix('*').is_some_and(|rest| !rest.is_empty() && !rest.starts_with('.')) {
+            return Err(Exception::invalid_operation(format!(
+                "The endpoint {name} has the invalid SNI host name '{host}'. A wildcard is '*' or starts with '*.'."
+            )));
         }
+        let EndpointSettings { protocols, ssl_protocols, certificate } = settings(&*section)?;
+        let mut https = https.clone();
+        apply(&mut https, ssl_protocols, certificate);
+        hosts.push(Sni { host, protocols, https });
     }
+    https.sni = hosts;
     Ok(listen)
-}
-
-fn listen_sni(https: &mut Option<Https>, sni: Sni) {
-    if let Some(https) = https {
-        https.sni.push(sni);
-    }
 }
 
 fn apply(https: &mut Https, ssl_protocols: Option<SslProtocols>, certificate: Option<CertificateFile>) {

@@ -110,9 +110,7 @@ fn find(data: &[u8], text: &str) -> Option<usize> {
 
 pub(crate) fn encrypted_pem_key(pem: &[u8], password: &str) -> Result<PrivateKeyDer<'static>> {
     let missing = || {
-        error(
-            "The key contents do not contain a PEM with an ENCRYPTED PRIVATE KEY label, or the content is malformed.",
-        )
+        error("The key contents do not contain a PEM with an ENCRYPTED PRIVATE KEY label, or the content is malformed.")
     };
     let block = &pem[find(pem, ENCRYPTED).ok_or_else(missing)?..];
     let block = &block[..find(block, ENCRYPTED_END).ok_or_else(missing)? + ENCRYPTED_END.len()];

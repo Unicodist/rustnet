@@ -208,7 +208,9 @@ pub struct KestrelServerLimits {
     /// `MaxConcurrentConnections`: no limit. Connections above it are closed.
     pub max_concurrent_connections: Option<usize>,
     /// `KeepAliveTimeout`: closes a connection idle for 130 seconds, or
-    /// whose client takes nothing of a waiting response for that long.
+    /// whose client takes nothing of a waiting response for that long (over
+    /// HTTP/2, a client may first take the time that 240 bytes per second
+    /// need).
     pub keep_alive_timeout: Duration,
     /// `RequestHeadersTimeout`: closes a connection that takes over 30
     /// seconds to send the headers of a request. HTTP/2 connections have
@@ -280,11 +282,7 @@ impl Http2Limits {
         let check = |name: &str, valid: bool, message: &str| {
             if valid { Ok(()) } else { Err(Exception::argument_out_of_range(name, message)) }
         };
-        check(
-            "max_streams_per_connection",
-            self.max_streams_per_connection > 0,
-            "Value must be greater than zero.",
-        )?;
+        check("max_streams_per_connection", self.max_streams_per_connection > 0, "Value must be greater than zero.")?;
         check(
             "max_frame_size",
             (16 * 1024..=16 * 1024 * 1024 - 1).contains(&self.max_frame_size),

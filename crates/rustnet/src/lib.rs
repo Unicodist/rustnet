@@ -243,7 +243,10 @@ pub mod microsoft {
 
         /// `Microsoft.AspNetCore.Server.Kestrel`
         pub mod server {
-            pub use rustnet_aspnetcore::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
+            pub use rustnet_aspnetcore::{
+                Http2Limits, HttpProtocols, HttpsConnectionAdapterOptions, KestrelServer, KestrelServerLimits,
+                KestrelServerOptions, ListenOptions, ServerCertificateSelector,
+            };
         }
     }
 

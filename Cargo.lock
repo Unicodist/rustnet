@@ -1964,7 +1964,12 @@ dependencies = [
 name = "rustnet-aspnetcore"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "h2",
+ "http",
  "parking_lot",
+ "rcgen",
+ "rustls",
  "rustnet-aspnetcore-http",
  "rustnet-aspnetcore-routing",
  "rustnet-aspnetcore-server-kestrel",
@@ -1975,9 +1980,12 @@ dependencies = [
  "rustnet-net-http-json",
  "rustnet-system",
  "rustnet-threading",
+ "rustnet-x509-certificates",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -2026,21 +2034,30 @@ dependencies = [
 name = "rustnet-aspnetcore-server-kestrel"
 version = "0.1.0"
 dependencies = [
+ "atomic-waker",
  "bytes",
+ "h2",
  "http",
  "http-body",
  "hyper",
  "hyper-util",
  "parking_lot",
+ "rcgen",
+ "rustls",
  "rustnet-aspnetcore-http",
+ "rustnet-extensions-configuration",
+ "rustnet-extensions-configuration-abstractions",
  "rustnet-extensions-dependency-injection",
  "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-hosting-abstractions",
  "rustnet-extensions-logging-abstractions",
  "rustnet-extensions-options",
  "rustnet-system",
  "rustnet-threading",
+ "rustnet-x509-certificates",
  "socket2",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
 ]
 

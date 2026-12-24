@@ -39,16 +39,40 @@
 //! ## Addresses
 //!
 //! The server listens on `http://localhost:5000` unless told otherwise.
-//! Highest priority first: `configure_kestrel` with `listen`,
+//! Highest priority first: `configure_kestrel` with `listen` and
+//! `Kestrel:Endpoints` in the configuration (both are used),
 //! [`WebApplication::urls`], then the `urls` setting (`--urls`,
-//! `ASPNETCORE_URLS`, `use_urls`), then `http_ports` (`ASPNETCORE_HTTP_PORTS`).
-//! Several URLs are separated by semicolons.
+//! `ASPNETCORE_URLS`, `use_urls`), then `http_ports` (`ASPNETCORE_HTTP_PORTS`)
+//! and `https_ports`. Several URLs are separated by semicolons.
+//!
+//! ## HTTPS and HTTP/2
+//!
+//! An `https://` address uses the certificate at `Kestrel:Certificates:Default`
+//! in the configuration, or else the development certificate, which
+//! `rustnet dev-certs https --trust` creates. In `appsettings.json`:
+//!
+//! ```json
+//! {
+//!   "Kestrel": {
+//!     "Endpoints": {
+//!       "Https": {
+//!         "Url": "https://*:443",
+//!         "Certificate": { "Path": "fullchain.pem", "KeyPath": "privkey.pem" }
+//!       }
+//!     }
+//!   }
+//! }
+//! ```
+//!
+//! Or in code, with [`ListenOptions::use_https_with_file`] and its
+//! variants. Clients that can use HTTP/2 over HTTPS do so;
+//! [`ListenOptions::protocols`] limits an endpoint to one version.
 //!
 //! ## Differences from .NET
 //!
 //! - Middleware and endpoints are checked when the application starts, so a
 //!   malformed route template fails `run_async`, not `map_get`.
-//! - Not available yet: HTTPS and HTTP/2, the developer exception page, host
+//! - Not available yet: the developer exception page, host
 //!   filtering (`AllowedHosts`), forwarded headers and static files.
 
 #![forbid(unsafe_code)]
@@ -62,5 +86,8 @@ pub use application::{ServerAddresses, WebApplication};
 pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplicationOptions};
 pub use rustnet_aspnetcore_http::*;
 pub use rustnet_aspnetcore_routing::*;
-pub use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
+pub use rustnet_aspnetcore_server_kestrel::{
+    Http2Limits, HttpProtocols, HttpsConnectionAdapterOptions, KestrelServer, KestrelServerLimits,
+    KestrelServerOptions, ListenOptions, ServerCertificateSelector, SslProtocols,
+};
 pub use rustnet_extensions_hosting::*;

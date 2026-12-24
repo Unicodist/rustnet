@@ -38,7 +38,7 @@ pub struct WebApplicationOptions {
 /// `builder.services`, `builder.configuration`, `builder.environment` and
 /// `builder.logging()`. The defaults are that builder's, plus configuration
 /// from `ASPNETCORE_` environment variables (below the `DOTNET_` ones) and
-/// the Kestrel server.
+/// the Kestrel server, which reads the `Kestrel` section.
 ///
 /// ```
 /// use rustnet_aspnetcore::*;
@@ -70,7 +70,11 @@ impl WebApplicationBuilder {
             configuration: Some(configuration),
             ..Default::default()
         });
-        host.services.add_options::<KestrelServerOptions>();
+        host.services.add_options::<KestrelServerOptions>().configure_with_services::<Arc<dyn IConfiguration>, _>(
+            |options, configuration| {
+                options.configure(configuration.get_section("Kestrel"));
+            },
+        );
         host.services.add_singleton_factory::<dyn IServer, _>(|sp| Ok(Arc::new(KestrelServer::from_services(sp)?)));
         Self { host }
     }
@@ -158,7 +162,8 @@ impl ConfigureWebHostBuilder<'_> {
         self
     }
 
-    /// `ConfigureKestrel(options => ...)`
+    /// `ConfigureKestrel(options => ...)`: endpoints, HTTPS and limits. It
+    /// runs after the `Kestrel` configuration section has been set.
     pub fn configure_kestrel<F>(self, configure: F) -> Self
     where
         F: Fn(&mut KestrelServerOptions) + Send + Sync + 'static,
