@@ -9,7 +9,8 @@ rust-version.workspace = true
 
 [dependencies]
 rustnet-system.workspace = true
-p12-keystore = "0.2.1"
+# 0.2.1 needs Rust 1.88, and later versions build on pre-releases.
+p12-keystore = "=0.2.0"
 pkcs8 = { version = "0.10.2", features = ["encryption", "pem", "std", "3des", "sha1-insecure"] }
 rustls-pki-types = { version = "1.10", features = ["std"] }
 sha1 = "0.10"

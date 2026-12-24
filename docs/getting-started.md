@@ -240,7 +240,37 @@ There are more samples in `crates/rustnet/examples/`. Run them from the repo wit
 `cargo run --example configuration`, `cargo run --example logging --features logging-console`,
 `cargo run --example worker_service --features hosting`, or `cargo run --example web_api --features aspnetcore`.
 
-## 6. Optional: the VS Code extension (F5 debugging)
+## 6. HTTPS on localhost
+
+A web app (`rustnet new webapi`) serves HTTPS on any `https://` address. On `localhost` it uses a development
+certificate, which you create once per machine:
+
+```sh
+rustnet dev-certs https --trust
+rustnet run -- --urls "https://localhost:5001;http://localhost:5000"
+```
+
+`--trust` makes browsers and other programs of your user accept it. On Linux it also prints the `SSL_CERT_DIR` line that
+curl, OpenSSL and rustnet apps need in your shell's profile. In a devcontainer the certificate is trusted
+inside the container only. To avoid the warning of the browser on your own machine, copy `localhost.pem` out of the
+container with `rustnet dev-certs https --export-path localhost.pem` and trust it there.
+
+In production, point the app at your own certificate in `appsettings.json`:
+
+```json
+{
+  "Kestrel": {
+    "Endpoints": {
+      "Https": {
+        "Url": "https://*:443",
+        "Certificate": { "Path": "fullchain.pem", "KeyPath": "privkey.pem" }
+      }
+    }
+  }
+}
+```
+
+## 7. Optional: the VS Code extension (F5 debugging)
 
 The extension lives in `editors/vscode`. Build it, together with a CLI from the same checkout (the extension calls
 `rustnet sdk env`):

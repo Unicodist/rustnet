@@ -9,7 +9,7 @@
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
-//! the generic host, and `aspnetcore` adds `WebApplication` and minimal APIs), so an
+//! the generic host, and `aspnetcore` adds `WebApplication` and minimal APIs, with `x509-certificates`), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -116,6 +116,24 @@ pub mod system {
         /// `System.Threading.Tasks`
         pub mod tasks {
             pub use rustnet_threading::{Task, TaskCompletionSource, TaskStatus, ValueTask, WhenAny, YieldAwaitable};
+        }
+    }
+
+    /// `System.Security`
+    #[cfg(feature = "x509-certificates")]
+    pub mod security {
+        /// `System.Security.Cryptography`
+        pub mod cryptography {
+            /// `System.Security.Cryptography.X509Certificates`
+            pub mod x509_certificates {
+                pub use rustnet_x509_certificates::{X509Certificate2, X509CertificateLoader};
+            }
+        }
+
+        /// `System.Security.Authentication`
+        #[cfg(feature = "aspnetcore")]
+        pub mod authentication {
+            pub use rustnet_aspnetcore::SslProtocols;
         }
     }
 

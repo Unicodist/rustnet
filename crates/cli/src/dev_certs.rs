@@ -354,7 +354,7 @@ impl Store {
             if crt.is_file() && self.is_trusted() {
                 quietly(Command::new("security").arg("remove-trusted-cert").arg(&crt));
             }
-        } else if self.trust_folder().is_dir() {
+        } else if self.trust_folder().join("localhost.pem").is_file() {
             let _ = fs::remove_dir_all(self.trust_folder());
             if let Some((certutil, database)) = browser_database() {
                 quietly(Command::new(certutil).args(["-d", &database, "-D", "-n", NICKNAME]));

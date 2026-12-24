@@ -10,6 +10,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+type ConfigureListen = dyn Fn(&mut ListenOptions) + Send + Sync;
+
 /// `KestrelServerOptions`: configure it with
 /// `builder.web_host().configure_kestrel(|options| ...)`.
 ///
@@ -36,7 +38,7 @@ pub struct KestrelServerOptions {
     pub limits: KestrelServerLimits,
     pub(crate) endpoints: Vec<ListenOptions>,
     configuration: Option<Arc<dyn IConfiguration>>,
-    endpoint_defaults: Option<Arc<dyn Fn(&mut ListenOptions) + Send + Sync>>,
+    endpoint_defaults: Option<Arc<ConfigureListen>>,
     https_defaults: Option<HttpsDefaults>,
 }
 
