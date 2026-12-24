@@ -138,6 +138,18 @@ fn environment() -> rustnet::system::Result<()> {
     Ok(())
 }
 
+#[test]
+fn decimals() -> rustnet::system::Result<()> {
+    const PRICE: Decimal = decimal!(19.99);
+    let total = PRICE * 3;
+    assert_eq!(string_format!("{0:C} / {1}", total, decimal!(1.50))?, "¤59.97 / 1.50");
+    assert_eq!(Math::round_digits(total / 7, 2), decimal!(8.57));
+    assert_eq!(Convert::to_decimal("1,000.5")?, decimal!(1000.5));
+    #[cfg(feature = "linq")]
+    assert_eq!([PRICE, decimal!(20.01)].iter().average_by(|x| *x)?, 20);
+    Ok(())
+}
+
 #[cfg(feature = "numerics")]
 #[test]
 fn big_integers() -> rustnet::system::Result<()> {

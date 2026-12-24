@@ -82,6 +82,7 @@ fn write_value(w: &mut JsonWriter<'_>, name: Option<&str>, value: LogValue<'_>) 
         LogValue::F32(v) if v.is_finite() => w.raw_number(name, &round_trip(&v)),
         LogValue::F64(v) if v.is_finite() => w.raw_number(name, &round_trip(&v)),
         LogValue::F32(_) | LogValue::F64(_) => w.string(name, &value.to_string()),
+        LogValue::Decimal(v) => w.raw_number(name, &v.to_string()),
         v if v.as_i128().is_some() => w.raw_number(name, &v.to_string()),
         LogValue::U128(v) => w.raw_number(name, &v.to_string()),
         other => w.string(name, &other.to_string()),

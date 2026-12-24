@@ -208,6 +208,9 @@ async fn quantifiers_and_aggregates() {
     assert_eq!(words().max_by_async(|w| w.len()).await.unwrap(), "bb", "first maximum");
     assert_eq!(s().average_async().await.unwrap(), 2.8);
     assert!(slow(vec![]).average_async().await.is_err());
+    let price = |x: i32| rustnet_system::Decimal::from(x) / 4;
+    assert_eq!(s().average_by_async(price).await.unwrap(), rustnet_system::decimal!(0.7));
+    assert!(s().average_by_async(|_| rustnet_system::Decimal::MAX_VALUE).await.is_err(), "the sum overflows");
     assert_eq!(s().aggregate_async(|a, b| a * b).await.unwrap(), 60);
     assert_eq!(s().aggregate_with_seed_async(String::new(), |acc, x| acc + &x.to_string()).await, "31415");
     let total = s().aggregate_await_async(0, |acc, x| async move { acc + x }).await;

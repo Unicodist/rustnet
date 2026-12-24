@@ -10,6 +10,9 @@ pub(crate) enum NumberBufferKind {
     /// Digits of a binary floating-point value; standard formats request
     /// correctly rounded digits, and `-0` keeps its sign.
     FloatingPoint,
+    /// Digits of a `Decimal`, whose trailing zeros count; rounding is half
+    /// away from zero and `-0` is never written.
+    Decimal,
 }
 
 /// A number as ASCII digits `d1 d2 d3 …` with value `0.d1d2d3… × 10^scale`.

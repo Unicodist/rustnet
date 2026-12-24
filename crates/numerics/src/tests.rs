@@ -542,3 +542,15 @@ fn thousands_of_digits() {
         );
     }
 }
+
+#[test]
+fn decimals() -> Result<()> {
+    use rustnet_system::{Decimal, decimal};
+    assert_eq!(BigInteger::from(decimal!(-12.9)), -12);
+    assert_eq!(BigInteger::from(Decimal::MAX_VALUE), BigInteger::parse("79228162514264337593543950335")?);
+    assert_eq!(Decimal::try_from(BigInteger::from(Decimal::MIN_VALUE))?, Decimal::MIN_VALUE);
+    for too_large in [BigInteger::from(Decimal::MAX_VALUE) + 1, -BigInteger::new(10).pow(60)?] {
+        assert!(Decimal::try_from(too_large).unwrap_err().is(&ExceptionKind::OverflowException));
+    }
+    Ok(())
+}
