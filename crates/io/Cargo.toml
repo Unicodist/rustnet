@@ -7,8 +7,15 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+## The asynchronous members (`File::read_all_text_async`, `Stream::read_async`, ...), on
+## rustnet-threading's `Task` and `CancellationToken` (pulls in Tokio).
+threading = ["dep:rustnet-threading", "dep:futures-core"]
+
 [dependencies]
 rustnet-system.workspace = true
+rustnet-threading = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }
 getrandom.workspace = true
 memchr = "2.7"
 
@@ -17,3 +24,13 @@ libc = "0.2.155"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros"] }
+
+[[test]]
+name = "async_io"
+required-features = ["threading"]
+
+[package.metadata.docs.rs]
+all-features = true

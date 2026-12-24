@@ -2013,10 +2013,13 @@ dependencies = [
 name = "rustnet-io"
 version = "0.1.0"
 dependencies = [
+ "futures-core",
  "getrandom 0.3.4",
  "libc",
  "memchr",
  "rustnet-system",
+ "rustnet-threading",
+ "tokio",
  "windows-sys 0.59.0",
 ]
 

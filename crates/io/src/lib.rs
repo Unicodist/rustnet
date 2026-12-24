@@ -16,16 +16,32 @@
 //! | `TextWriter`, `StreamWriter`, `StringWriter` | [`TextWriter`], [`StreamWriter`], [`StringWriter`] |
 //! | `BinaryReader`, `BinaryWriter` | [`BinaryReader`], [`BinaryWriter`] |
 //!
-//! Paths are `&str`, as .NET paths are strings. File and directory times
-//! are UTC (`GetLastWriteTimeUtc`); the local-time variants arrive with
-//! `TimeZoneInfo`. Asynchronous variants (`ReadAllTextAsync`, ...) arrive
-//! with the async phase.
+//! Paths are `&str`, as .NET paths are strings.
 //!
 //! Streams implement `std::io::Read`, `Write` and `Seek`, so the .NET
 //! members that Rust already has under the same name (`Read`, `Write`,
 //! `Flush`, `Seek`) are the standard ones and every stream works with
 //! `std::io` code. Members that throw in .NET return
 //! [`rustnet_system::Result`].
+//!
+//! ## Asynchronous I/O
+//!
+//! The `threading` feature adds the asynchronous members:
+//!
+//! | .NET | rustnet |
+//! |------|---------|
+//! | `File.ReadAllTextAsync`, `WriteAllBytesAsync`, `AppendAllLinesAsync`, ... | `File::read_all_text_async`, ...: a hot `Task` |
+//! | `File.ReadLinesAsync` | `File::read_lines_async`: an `IAsyncEnumerable` of lines |
+//! | `Stream.ReadAsync`, `WriteAsync`, `FlushAsync`, `CopyToAsync`, `ReadExactlyAsync`, ... | `Stream::read_async`, ...: an `IoFuture` |
+//! | `TextReader.ReadLineAsync`, `ReadToEndAsync`, ... | the `AsyncTextReader` trait |
+//! | `TextWriter.WriteAsync`, `WriteLineAsync`, `FlushAsync` | the `AsyncTextWriter` trait |
+//! | `await using` (`DisposeAsync`) | `IAsyncDisposable` with `using_async` |
+//!
+//! Overloads that take a `CancellationToken` end in `_with_token`. File
+//! operations run on the thread pool's blocking threads, so they never hold
+//! up async tasks.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod binary;
 mod buffered;
@@ -33,13 +49,19 @@ mod directory;
 mod enumeration;
 mod error;
 mod file;
+#[cfg(feature = "threading")]
+mod file_async;
 mod file_stream;
 mod file_system;
 mod file_system_info;
 mod flags;
+#[cfg(feature = "threading")]
+mod io_future;
 mod memory_stream;
 mod path;
 mod stream;
+#[cfg(feature = "threading")]
+mod text_async;
 mod text_reader;
 mod text_writer;
 
@@ -60,6 +82,12 @@ pub use file_stream::{
 pub use memory_stream::{BufferedStream, MemoryStream};
 pub use path::Path;
 pub use stream::{DEFAULT_COPY_BUFFER_SIZE, NullStream, SeekOrigin, Stream};
+#[cfg(feature = "threading")]
+pub use {
+    file_async::ReadLinesAsync,
+    io_future::IoFuture,
+    text_async::{AsyncTextReader, AsyncTextWriter},
+};
 
 /// Fills `buf` with random bytes for temporary names.
 pub(crate) fn random_bytes(buf: &mut [u8]) {

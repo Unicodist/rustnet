@@ -566,3 +566,32 @@ fn moving_onto_itself_through_symlinked_parent() -> Result<()> {
     assert!(Directory::exists(&sb.path("real/d")));
     Ok(())
 }
+
+#[test]
+fn local_times_match_utc_times() -> Result<()> {
+    let sb = Sandbox::new();
+    let p = sb.path("t");
+    File::write_all_text(&p, "x")?;
+    let summer = DateTime::new_hms(2021, 7, 1, 12, 0, 0)?; // Unspecified: a local time
+    File::set_last_write_time(&p, summer)?;
+    let read = File::get_last_write_time(&p)?;
+    assert_eq!(read, summer);
+    assert_eq!(read.kind(), rustnet_system::DateTimeKind::Local);
+    assert_eq!(File::get_last_write_time_utc(&p)?, summer.to_universal_time());
+    // A UTC value is converted, not reinterpreted.
+    let utc = summer.specify_kind(rustnet_system::DateTimeKind::Utc);
+    File::set_last_access_time(&p, utc)?;
+    assert_eq!(File::get_last_access_time_utc(&p)?, utc);
+    assert_eq!(File::get_creation_time(&p)?, File::get_creation_time_utc(&p)?.to_local_time());
+    assert_eq!(File::get_last_write_time(&sb.path("missing"))?.to_universal_time().year(), 1601);
+
+    let mut info = FileInfo::new(&p)?;
+    info.set_last_write_time(utc)?;
+    assert_eq!(info.last_write_time()?, utc.to_local_time());
+    let mut info = FileSystemInfo::from(DirectoryInfo::new(&sb.0)?);
+    info.set_last_access_time(summer)?;
+    assert_eq!(info.last_access_time()?, summer);
+    Directory::set_last_write_time(&sb.0, summer)?;
+    assert_eq!(Directory::get_last_write_time(&sb.0)?, summer);
+    Ok(())
+}
