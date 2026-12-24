@@ -233,7 +233,7 @@ impl Numeric {
         let mut parts = bytes.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]]));
         let (count, weight, sign, scale) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
         let digits: Vec<_> = parts.collect();
-        if digits.len() != count.into() || !matches!(sign, 0 | NUMERIC_NEGATIVE) {
+        if digits.len() != usize::from(count) || !matches!(sign, 0 | NUMERIC_NEGATIVE) {
             return None;
         }
         Some(Self { weight: (weight as i16).into(), is_negative: sign != 0, scale: scale.into(), digits })
