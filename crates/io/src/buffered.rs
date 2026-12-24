@@ -3,6 +3,7 @@
 //! holds either unread data or unwritten data, never both.
 
 use crate::error;
+use crate::stream::Stream;
 use rustnet_system::{Exception, Result};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
@@ -41,15 +42,78 @@ impl<T: Read + Write + Seek> Buffered<T> {
         self.capacity
     }
 
-    fn ensure_buffer(&mut self) {
-        if self.buf.len() != self.capacity {
-            self.buf = vec![0; self.capacity];
+    /// Makes `buf` at least `len` bytes. The async members may make it
+    /// longer than `capacity`.
+    fn ensure_buffer(&mut self, len: usize) {
+        if self.buf.len() < len {
+            self.buf.resize(len, 0);
         }
+    }
+
+    /// Serves a read from the buffer, without I/O. `None` when it needs I/O.
+    #[cfg(feature = "threading")]
+    pub(crate) fn try_read(&mut self, out: &mut [u8]) -> Option<usize> {
+        if out.is_empty() {
+            return Some(0);
+        }
+        if self.write_pos > 0 || self.read_pos == self.read_len {
+            return None;
+        }
+        Some(self.take_read(out))
+    }
+
+    /// Whether [`write`](Self::write) would only copy `len` bytes to the buffer.
+    #[cfg(feature = "threading")]
+    pub(crate) fn can_buffer(&self, len: usize) -> bool {
+        self.read_pos == self.read_len && len < self.capacity && self.write_pos + len <= self.capacity
+    }
+
+    /// Reads up to `max(len, capacity)` bytes ahead into the buffer and
+    /// returns how many. Data read this way stays available to the next
+    /// read, whoever asked for it.
+    #[cfg(feature = "threading")]
+    pub(crate) fn fill(&mut self, len: usize) -> io::Result<usize> {
+        self.flush_write()?;
+        if self.read_pos == self.read_len {
+            let len = len.max(self.capacity);
+            self.read_pos = 0;
+            self.read_len = 0;
+            self.ensure_buffer(len);
+            let n = crate::stream::read_retry(&mut self.inner, &mut self.buf[..len])?;
+            self.pos += n as u64;
+            self.read_len = n;
+        }
+        Ok(self.read_len - self.read_pos)
+    }
+
+    #[cfg(feature = "threading")]
+    pub(crate) fn write_all(&mut self, mut data: &[u8]) -> io::Result<()> {
+        while !data.is_empty() {
+            match self.write(data) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => data = &data[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn take_read(&mut self, out: &mut [u8]) -> usize {
+        let n = out.len().min(self.read_len - self.read_pos);
+        out[..n].copy_from_slice(&self.buf[self.read_pos..self.read_pos + n]);
+        self.read_pos += n;
+        n
     }
 
     /// The logical position: the inner position adjusted for buffered data.
     pub(crate) fn position(&self) -> u64 {
         self.pos - (self.read_len - self.read_pos) as u64 + self.write_pos as u64
+    }
+
+    /// Bytes read ahead but not consumed yet.
+    pub(crate) fn unread(&self) -> usize {
+        self.read_len - self.read_pos
     }
 
     /// Bytes written but not yet passed to `inner`.
@@ -72,8 +136,8 @@ impl<T: Read + Write + Seek> Buffered<T> {
                 self.read_len = 0;
                 return Ok(n);
             }
-            self.ensure_buffer();
-            let n = self.inner.read(&mut self.buf)?;
+            self.ensure_buffer(self.capacity);
+            let n = self.inner.read(&mut self.buf[..self.capacity])?;
             self.pos += n as u64;
             self.read_pos = 0;
             self.read_len = n;
@@ -81,10 +145,7 @@ impl<T: Read + Write + Seek> Buffered<T> {
                 return Ok(0);
             }
         }
-        let n = out.len().min(self.read_len - self.read_pos);
-        out[..n].copy_from_slice(&self.buf[self.read_pos..self.read_pos + n]);
-        self.read_pos += n;
-        Ok(n)
+        Ok(self.take_read(out))
     }
 
     /// `ReadByte` without going through a one-byte slice copy.
@@ -142,7 +203,7 @@ impl<T: Read + Write + Seek> Buffered<T> {
             self.inner.write_all(data)?;
             self.pos += data.len() as u64;
         } else {
-            self.ensure_buffer();
+            self.ensure_buffer(self.capacity);
             self.buf[self.write_pos..self.write_pos + data.len()].copy_from_slice(data);
             self.write_pos += data.len();
         }
@@ -257,6 +318,82 @@ impl<T: Read + Write + Seek> Buffered<T> {
         self.read_pos = 0;
         self.read_len = 0;
         Ok(())
+    }
+}
+
+impl<S: Stream> Buffered<S> {
+    /// Takes the position from `inner`, after an operation on it was abandoned.
+    pub(crate) fn resync(&mut self) -> Result<()> {
+        if self.seekable {
+            let pos = self.inner.stream_position()?;
+            // If the operation was to write out the buffer, keep what it did not get to.
+            let written = usize::try_from(pos.saturating_sub(self.pos)).unwrap_or(usize::MAX).min(self.write_pos);
+            self.buf.copy_within(written..self.write_pos, 0);
+            self.write_pos -= written;
+            self.pos = pos;
+        }
+        Ok(())
+    }
+}
+
+/// The asynchronous members of `BufferedStream`. If a future is dropped,
+/// [`resync`](Buffered::resync) must run before anything else uses the buffer.
+#[cfg(feature = "threading")]
+impl<S: Stream> Buffered<S> {
+    pub(crate) async fn read_async(&mut self, out: &mut [u8]) -> Result<usize> {
+        self.flush_write_async().await?;
+        if self.read_pos == self.read_len {
+            self.read_pos = 0;
+            self.read_len = 0;
+            if out.len() >= self.capacity {
+                let n = self.inner.read_async(out).await?;
+                self.pos += n as u64;
+                return Ok(n);
+            }
+            self.ensure_buffer(self.capacity);
+            let n = self.inner.read_async(&mut self.buf[..self.capacity]).await?;
+            self.pos += n as u64;
+            self.read_len = n;
+        }
+        Ok(self.take_read(out))
+    }
+
+    pub(crate) async fn write_async(&mut self, data: &[u8]) -> Result<()> {
+        if self.read_len > 0 {
+            self.discard_read()?;
+        }
+        if self.write_pos + data.len() > self.capacity {
+            self.flush_write_async().await?;
+        }
+        if data.len() >= self.capacity {
+            self.inner.write_async(data).await?;
+            self.pos += data.len() as u64;
+            Ok(())
+        } else {
+            Ok(self.write_all(data)?)
+        }
+    }
+
+    async fn flush_write_async(&mut self) -> Result<()> {
+        if self.write_pos > 0 {
+            let n = self.write_pos;
+            if !self.seekable {
+                // `resync` could not tell what was written if this is
+                // dropped: rather lose data than write it twice.
+                self.write_pos = 0;
+            }
+            let result = self.inner.write_async(&self.buf[..n]).await;
+            // Clear even on failure, like `flush_write`.
+            self.write_pos = 0;
+            result?;
+            self.pos += n as u64;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn flush_async(&mut self) -> Result<()> {
+        self.flush_write_async().await?;
+        self.inner.flush_async().await
     }
 }
 

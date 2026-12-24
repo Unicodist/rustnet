@@ -3,6 +3,10 @@
 use crate::error;
 use crate::file_stream::{FileAccess, FileMode, FileShare, FileStream, FileStreamOptions};
 use crate::stream::Stream;
+#[cfg(feature = "threading")]
+use crate::text_reader::MAX_ASYNC_BUFFER_SIZE;
+#[cfg(feature = "threading")]
+use crate::{AsyncTextWriter, IoFuture};
 use rustnet_system::{Encoding, Exception, IDisposable, Result};
 use std::fmt::{self, Display};
 use std::io::Write;
@@ -100,11 +104,13 @@ pub trait TextWriter {
         let mut adapter = Adapter { writer: self, error: None };
         match fmt::write(&mut adapter, args) {
             Ok(()) => Ok(()),
-            Err(_) => {
-                Err(adapter.error.unwrap_or_else(|| Exception::format("A Display implementation returned an error.")))
-            }
+            Err(_) => Err(adapter.error.unwrap_or_else(display_failed)),
         }
     }
+}
+
+fn display_failed() -> Exception {
+    Exception::format("A Display implementation returned an error.")
 }
 
 /// The default buffer size of `StreamWriter`, in bytes.
@@ -135,18 +141,32 @@ pub struct StreamWriter<W: Write = FileStream> {
     new_line: String,
     auto_flush: bool,
     preamble_pending: bool,
+    /// Whether asynchronous writes may enlarge the buffer: the caller did not
+    /// choose its size.
+    #[cfg(feature = "threading")]
+    grow: bool,
 }
 
 impl<W: Write> StreamWriter<W> {
+    fn with_default_buffer(stream: W, encoding: Encoding) -> StreamWriter<W> {
+        #[allow(unused_mut)]
+        let mut writer = Self::with_options(stream, encoding, DEFAULT_BUFFER_SIZE);
+        #[cfg(feature = "threading")]
+        {
+            writer.grow = true;
+        }
+        writer
+    }
+
     /// `new StreamWriter(stream)`: UTF-8 without a byte order mark.
     pub fn new(stream: W) -> StreamWriter<W> {
-        Self::with_options(stream, Encoding::DEFAULT, DEFAULT_BUFFER_SIZE)
+        Self::with_default_buffer(stream, Encoding::DEFAULT)
     }
 
     /// `new StreamWriter(stream, encoding)`: the encoding's preamble (if
     /// any) is written before the first text.
     pub fn with_encoding(stream: W, encoding: Encoding) -> StreamWriter<W> {
-        Self::with_options(stream, encoding, DEFAULT_BUFFER_SIZE)
+        Self::with_default_buffer(stream, encoding)
     }
 
     /// `new StreamWriter(stream, encoding, bufferSize)`
@@ -160,6 +180,8 @@ impl<W: Write> StreamWriter<W> {
             new_line: NEW_LINE.to_owned(),
             auto_flush: false,
             preamble_pending: !encoding.get_preamble().is_empty(),
+            #[cfg(feature = "threading")]
+            grow: false,
         }
     }
 
@@ -235,7 +257,7 @@ impl StreamWriter<FileStream> {
         }
         let stream = FileStream::with_options(path, options)?;
         let at_start = !stream.can_seek() || stream.position()? == 0;
-        let mut writer = Self::with_options(stream, encoding, DEFAULT_BUFFER_SIZE);
+        let mut writer = Self::with_default_buffer(stream, encoding);
         writer.preamble_pending &= at_start;
         Ok(writer)
     }
@@ -289,6 +311,150 @@ impl<W: Write> TextWriter for StreamWriter<W> {
 
     fn flush(&mut self) -> Result<()> {
         self.flush_buffer(true)
+    }
+}
+
+/// Writing asynchronously: text is encoded into the buffer right away, and
+/// awaiting the future writes the buffer to the stream if it is full.
+#[cfg(feature = "threading")]
+impl<W: Stream> StreamWriter<W> {
+    /// Appends encoded text to the buffer, whatever its size.
+    fn push(&mut self, text: &str) {
+        if self.encoding.code_page() == Encoding::DEFAULT.code_page() {
+            self.buf.extend_from_slice(text.as_bytes());
+        } else {
+            self.encoding.get_bytes_into(text, &mut self.buf);
+        }
+    }
+
+    fn push_fmt(&mut self, args: fmt::Arguments<'_>) -> Result<()> {
+        struct Adapter<'a, W: Stream>(&'a mut StreamWriter<W>);
+        impl<W: Stream> fmt::Write for Adapter<'_, W> {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                self.0.push(s);
+                Ok(())
+            }
+        }
+        if self.inner.is_none() {
+            return Err(error::writer_closed());
+        }
+        let len = self.buf.len();
+        fmt::write(&mut Adapter(self), args).map_err(|_| {
+            self.buf.truncate(len);
+            display_failed()
+        })
+    }
+
+    /// Writes the buffer out if it is full or the writer flushes after every write.
+    fn after_push(&mut self) -> IoFuture<'_, ()> {
+        if self.auto_flush || self.buf.len() >= self.capacity {
+            let flush_stream = self.auto_flush;
+            if self.grow && !flush_stream && self.capacity < MAX_ASYNC_BUFFER_SIZE {
+                // Each write may cost a thread switch, so make them rarer.
+                self.capacity *= 2;
+            }
+            IoFuture::new(self.flush_buffer_async(flush_stream))
+        } else {
+            IoFuture::from_result(Ok(()))
+        }
+    }
+
+    async fn flush_buffer_async(&mut self, flush_stream: bool) -> Result<()> {
+        let inner = self.inner.as_mut().ok_or_else(error::writer_closed)?;
+        if self.preamble_pending {
+            self.preamble_pending = false;
+            self.buf.splice(..0, self.encoding.get_preamble().iter().copied());
+        }
+        if !self.buf.is_empty() {
+            // Take the text first: on failure it is dropped, as .NET does.
+            let mut bytes = std::mem::take(&mut self.buf);
+            let result = inner.write_async(&bytes).await;
+            bytes.clear();
+            self.buf = bytes;
+            result?;
+        }
+        if flush_stream {
+            inner.flush_async().await?;
+        }
+        Ok(())
+    }
+}
+
+/// ```
+/// use rustnet_io::{AsyncTextWriter, MemoryStream, StreamWriter, TextWriter};
+/// use rustnet_threading::Task;
+///
+/// # Task::run(async {
+/// let mut writer = StreamWriter::new(MemoryStream::new());
+/// writer.set_new_line("\n");
+/// writer.write_async("total: ").await?;
+/// writer.write_line_async(42).await?;
+/// writer.flush_async().await?;
+/// assert_eq!(writer.base_stream()?.to_array(), b"total: 42\n");
+/// # Ok(()) }).result().unwrap();
+/// ```
+#[cfg(feature = "threading")]
+impl<W: Stream> AsyncTextWriter for StreamWriter<W> {
+    fn write_str_async<'a>(&'a mut self, value: &'a str) -> IoFuture<'a, ()> {
+        if self.inner.is_none() {
+            return IoFuture::from_exception(error::writer_closed());
+        }
+        if value.len() >= self.capacity && self.encoding.code_page() == Encoding::DEFAULT.code_page() {
+            // Skip the buffer: the text is already in the right encoding.
+            return IoFuture::new(async move {
+                self.flush_buffer_async(false).await?;
+                let inner = self.inner.as_mut().ok_or_else(error::writer_closed)?;
+                inner.write_async(value.as_bytes()).await?;
+                if self.auto_flush {
+                    inner.flush_async().await?;
+                }
+                Ok(())
+            });
+        }
+        self.push(value);
+        self.after_push()
+    }
+
+    fn write_fmt_async(&mut self, args: fmt::Arguments<'_>) -> IoFuture<'_, ()> {
+        match self.push_fmt(args) {
+            Ok(()) => self.after_push(),
+            Err(e) => IoFuture::from_exception(e),
+        }
+    }
+
+    fn write_line_async<T: Display>(&mut self, value: T) -> IoFuture<'_, ()> {
+        if let Err(e) = self.push_fmt(format_args!("{value}")) {
+            return IoFuture::from_exception(e);
+        }
+        self.write_line_empty_async()
+    }
+
+    fn write_line_empty_async(&mut self) -> IoFuture<'_, ()> {
+        if self.inner.is_none() {
+            return IoFuture::from_exception(error::writer_closed());
+        }
+        let new_line = std::mem::take(&mut self.new_line);
+        self.push(&new_line);
+        self.new_line = new_line;
+        self.after_push()
+    }
+
+    fn flush_async(&mut self) -> IoFuture<'_, ()> {
+        IoFuture::new(self.flush_buffer_async(true))
+    }
+}
+
+#[cfg(feature = "threading")]
+impl<W: Stream> rustnet_system::IAsyncDisposable for StreamWriter<W> {
+    /// `DisposeAsync()`: flushes (ignoring errors) without blocking the
+    /// caller, then closes the stream.
+    fn dispose_async(&mut self) -> rustnet_system::DisposeAsyncFuture<'_> {
+        Box::pin(async move {
+            if self.inner.is_some() {
+                let _ = self.flush_buffer_async(true).await;
+                self.inner = None;
+            }
+        })
     }
 }
 
@@ -388,6 +554,25 @@ impl TextWriter for StringWriter {
 
 impl IDisposable for StringWriter {
     fn dispose(&mut self) {}
+}
+
+#[cfg(feature = "threading")]
+impl AsyncTextWriter for StringWriter {
+    fn write_str_async<'a>(&'a mut self, value: &'a str) -> IoFuture<'a, ()> {
+        IoFuture::from_result(self.write_str(value))
+    }
+
+    fn write_fmt_async(&mut self, args: fmt::Arguments<'_>) -> IoFuture<'_, ()> {
+        IoFuture::from_result(self.write_fmt(args))
+    }
+
+    fn write_line_empty_async(&mut self) -> IoFuture<'_, ()> {
+        IoFuture::from_result(self.write_line_empty())
+    }
+
+    fn flush_async(&mut self) -> IoFuture<'_, ()> {
+        IoFuture::from_result(Ok(()))
+    }
 }
 
 #[cfg(test)]
