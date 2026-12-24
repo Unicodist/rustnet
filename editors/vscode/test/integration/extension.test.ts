@@ -42,19 +42,39 @@ async function debugToBreakpoint(config: vscode.DebugConfiguration, timeoutMs: n
         );
       }, timeoutMs);
       let total: string | undefined;
+      let sessionStarted = false;
+      const fail = (error: Error) => {
+        clearTimeout(timer);
+        reject(error);
+      };
       disposables.push(
         vscode.debug.registerDebugAdapterTrackerFactory("lldb", {
           createDebugAdapterTracker(session) {
+            sessionStarted = true;
+            let startRequest: number | undefined;
             return {
-              onWillReceiveMessage: (message: unknown) => console.log(`[dap ->] ${JSON.stringify(message)}`),
+              onWillReceiveMessage: (message: { command?: string; seq?: number }) => {
+                console.log(`[dap ->] ${JSON.stringify(message)}`);
+                if (message.command === "launch" || message.command === "attach") {
+                  startRequest = message.seq;
+                }
+              },
               onError: (error: Error) => console.log(`[dap error] ${error.message}`),
               onExit: (code: number | undefined) => console.log(`[dap exit] ${String(code)}`),
               onDidSendMessage: (message: {
                 type?: string;
                 event?: string;
+                request_seq?: number;
+                success?: boolean;
+                message?: string;
                 body?: { threadId?: number; reason?: string };
               }) => {
                 console.log(`[dap <-] ${JSON.stringify(message).slice(0, 500)}`);
+                // VS Code reports no terminated session when a session fails to start.
+                if (message.type === "response" && message.request_seq === startRequest && message.success === false) {
+                  fail(new Error(`CodeLLDB could not start the session: ${message.message ?? "no message"}`));
+                  return;
+                }
                 if (message.type !== "event" || message.event !== "stopped" || message.body?.reason !== "breakpoint") {
                   return;
                 }
@@ -74,7 +94,7 @@ async function debugToBreakpoint(config: vscode.DebugConfiguration, timeoutMs: n
                     vscode.debug.removeBreakpoints([breakpoint]);
                     await session.customRequest("continue", { threadId });
                   } catch (e) {
-                    reject(e instanceof Error ? e : new Error(String(e)));
+                    fail(e instanceof Error ? e : new Error(String(e)));
                   }
                 })();
               },
@@ -83,16 +103,21 @@ async function debugToBreakpoint(config: vscode.DebugConfiguration, timeoutMs: n
         }),
         vscode.debug.onDidTerminateDebugSession((session) => {
           if (session.type === "lldb") {
-            clearTimeout(timer);
             if (total === undefined) {
-              reject(new Error("the session ended without stopping at the breakpoint"));
+              fail(new Error("the session ended without stopping at the breakpoint"));
             } else {
+              clearTimeout(timer);
               resolve({ total });
             }
           }
         }),
       );
-      vscode.debug.startDebugging(folder(), config).then(undefined, reject);
+      vscode.debug.startDebugging(folder(), config).then(() => {
+        // By now rustnet has built the program and started CodeLLDB, or reported why it couldn't.
+        if (!sessionStarted) {
+          fail(new Error("rustnet did not start a CodeLLDB session; see the errors logged above"));
+        }
+      }, fail);
     });
   } finally {
     vscode.debug.removeBreakpoints([breakpoint]);

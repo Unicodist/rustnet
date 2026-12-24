@@ -23,7 +23,7 @@ use std::fmt;
 use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Poll, Waker};
 
@@ -56,7 +56,10 @@ struct Inner {
     entries: Mutex<Vec<(EntryKey, Arc<dyn Any + Send + Sync>)>>,
     connection: Arc<ConnectionInfo>,
     request_number: u64,
-    services: OnceLock<RequestServices>,
+    services: ServiceScopes,
+    /// Which of `services` is in use, and how many there are after the first.
+    current_scope: AtomicUsize,
+    extra_scopes: AtomicUsize,
     scope_factory: Arc<dyn IServiceScopeFactory>,
     aborted: AtomicBool,
     aborted_source: OnceLock<CancellationTokenSource>,
@@ -172,6 +175,33 @@ impl ResponseState {
     }
 }
 
+/// The request's service scopes: a list that only grows, because
+/// `request_services` lends them out for as long as the request.
+#[derive(Default)]
+struct ServiceScopes {
+    services: OnceLock<RequestServices>,
+    next: OnceLock<Box<ServiceScopes>>,
+}
+
+/// Puts the request's previous services back when dropped. From
+/// [`HttpContext::use_new_request_services`].
+pub struct RequestServicesScope {
+    context: HttpContext,
+    previous: usize,
+}
+
+impl Drop for RequestServicesScope {
+    fn drop(&mut self) {
+        self.context.inner.current_scope.store(self.previous, Ordering::SeqCst);
+    }
+}
+
+impl fmt::Debug for RequestServicesScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RequestServicesScope")
+    }
+}
+
 /// `context.RequestServices`: a scope opened when first used.
 enum RequestServices {
     Scope(Box<dyn IServiceScope>),
@@ -271,7 +301,9 @@ impl HttpContext {
                 entries: Mutex::new(Vec::new()),
                 connection,
                 request_number,
-                services: OnceLock::new(),
+                services: ServiceScopes::default(),
+                current_scope: AtomicUsize::new(0),
+                extra_scopes: AtomicUsize::new(0),
                 scope_factory,
                 aborted: AtomicBool::new(false),
                 aborted_source: OnceLock::new(),
@@ -311,10 +343,25 @@ impl HttpContext {
     /// `RequestServices`: the request's own service scope, created on first
     /// use. Scoped services resolved here live until the request ends.
     pub fn request_services(&self) -> &dyn IServiceProvider {
-        self.inner.services.get_or_init(|| match self.inner.scope_factory.create_scope() {
+        let mut scopes = &self.inner.services;
+        for _ in 0..self.inner.current_scope.load(Ordering::SeqCst) {
+            scopes = scopes.next.get_or_init(Box::default);
+        }
+        scopes.services.get_or_init(|| match self.inner.scope_factory.create_scope() {
             Ok(scope) => RequestServices::Scope(scope),
             Err(error) => RequestServices::Failed(error),
         })
+    }
+
+    /// `RequestServices = scopeFactory.CreateAsyncScope().ServiceProvider`:
+    /// gives the request a new service scope until the returned guard is
+    /// dropped, so that an error handler doesn't share the scoped services
+    /// of the code that failed. Both scopes live until the request ends.
+    #[must_use = "the previous services return when this is dropped"]
+    pub fn use_new_request_services(&self) -> RequestServicesScope {
+        let new = self.inner.extra_scopes.fetch_add(1, Ordering::SeqCst) + 1;
+        let previous = self.inner.current_scope.swap(new, Ordering::SeqCst);
+        RequestServicesScope { context: self.clone(), previous }
     }
 
     /// `RequestAborted`: canceled when the client disconnects before the

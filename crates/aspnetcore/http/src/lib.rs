@@ -16,6 +16,8 @@
 //! | `HttpContext.User`, `ClaimsPrincipal` | [`HttpContext::user`], [`ClaimsPrincipal`] |
 //! | `[Authorize]`, `[AllowAnonymous]` | [`AuthorizeAttribute`], [`AllowAnonymousAttribute`] |
 //! | `IResult`, `Results` | [`IResult`], [`Results`], [`Json`] |
+//! | `ProblemDetails`, `HttpValidationProblemDetails`, `AddProblemDetails`, `IProblemDetailsService`, `IProblemDetailsWriter` | [`ProblemDetails`], [`HttpValidationProblemDetails`], [`ProblemDetailsServiceCollectionExtensions`], [`IProblemDetailsService`], [`IProblemDetailsWriter`] |
+//! | `ReasonPhrases` | [`ReasonPhrases`] |
 //! | `StatusCodes`, `BadHttpRequestException` | [`StatusCodes`], [`bad_http_request_exception`] |
 //! | `IServer`, `IHttpApplication<TContext>` | [`IServer`], [`HostingApplication`] |
 //!
@@ -28,6 +30,8 @@
 //!   a server hands over a request.
 //! - A header, query or route value is a `String`; repeated ones are read
 //!   with `get_values` instead of `StringValues`.
+//! - A problem's `traceId` is the request's `TraceIdentifier`: there is no
+//!   `System.Diagnostics.Activity` to take a W3C trace id from.
 //! - The names in JSON come from `serde` attributes
 //!   (`#[serde(rename_all = "camelCase")]` gives .NET's web defaults). The
 //!   values of `System` types (`Guid`, `DateTime`, `DateOnly`, `Decimal`, ...)
@@ -46,17 +50,20 @@ mod error;
 mod headers;
 mod json;
 mod path;
+mod problem_details;
 mod results;
 mod server;
 mod status_codes;
 #[doc(hidden)]
 pub mod values;
 
-pub use application::{HostingApplication, ProcessRequest, ResponseAborted, ResponseBody};
+pub use application::{HostingApplication, ProcessRequest, ResponseAborted, ResponseBody, catch_panics};
 pub use body::RequestBody;
 pub use builder::{ApplicationBuilder, HttpTask, IApplicationBuilder, IMiddleware, MiddlewareFactory, RequestDelegate};
 pub use collections::{QueryCollection, RouteValueDictionary};
-pub use context::{ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary};
+pub use context::{
+    ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary, RequestServicesScope,
+};
 pub use endpoint::{AllowAnonymousAttribute, AuthorizeAttribute, Endpoint, EndpointMetadataCollection};
 #[doc(hidden)]
 pub use endpoint::{AuthorizationInvoked, add_authorization_policy_type};
@@ -65,7 +72,12 @@ pub use headers::HeaderDictionary;
 /// The request method, `HttpMethods` in .NET.
 pub use http::Method;
 pub use path::{HostString, PathString, QueryString};
+pub use problem_details::{
+    HttpValidationProblemDetails, IProblemDetailsService, IProblemDetailsWriter, ProblemDetails, ProblemDetailsContext,
+    ProblemDetailsExtensions, ProblemDetailsOptions, ProblemDetailsServiceCollectionExtensions, ProblemDetailsTask,
+    accepted_media_types,
+};
 pub use results::{HttpResult, IResult, Json, Results};
 pub use rustnet_security_claims::{Claim, ClaimTypes, ClaimValueTypes, ClaimsIdentity, ClaimsPrincipal};
 pub use server::IServer;
-pub use status_codes::StatusCodes;
+pub use status_codes::{ReasonPhrases, StatusCodes};

@@ -7,6 +7,7 @@ use rustnet_aspnetcore_http::{
 };
 use rustnet_extensions_dependency_injection_abstractions::{FromServiceProvider, ServiceProviderExt};
 use rustnet_extensions_logging_abstractions::{ILoggerFactory, Logger, log_debug};
+use rustnet_extensions_options::IOptions;
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 use serde::de::DeserializeOwned;
@@ -16,14 +17,35 @@ use std::sync::Arc;
 
 use crate::endpoints::RouteParameterNames;
 
+/// `RouteHandlerOptions`: configure it with
+/// `services.configure::<RouteHandlerOptions>(...)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RouteHandlerOptions {
+    /// `ThrowOnBadRequest`: whether a request whose parameters don't bind
+    /// throws a `BadHttpRequestException`, for the exception handler or the
+    /// developer exception page to show, instead of getting an empty 400
+    /// response. `WebApplication` turns it on in Development.
+    ///
+    /// The exception handler answers with status 500 unless its
+    /// `status_code_selector` says otherwise.
+    pub throw_on_bad_request: bool,
+}
+
 /// What a handler's parameters are bound from: the request, and how far
 /// binding has come.
 pub struct ParameterBinder<'a> {
     context: &'a HttpContext,
     next_route_parameter: usize,
+    /// The body has a content type no parameter accepts, which .NET finds
+    /// out while routing: always a 415 response, never an exception.
+    unsupported_media_type: bool,
 }
 
 impl<'a> ParameterBinder<'a> {
+    fn new(context: &'a HttpContext) -> Self {
+        Self { context, next_route_parameter: 0, unsupported_media_type: false }
+    }
+
     /// The request.
     pub fn http_context(&self) -> &'a HttpContext {
         self.context
@@ -201,17 +223,20 @@ impl<T: DeserializeOwned + Send> IBindableFromHttpContext for FromHeader<T> {
     }
 }
 
-async fn read_body<T: DeserializeOwned>(context: &HttpContext) -> Result<Option<T>> {
-    let request = context.request();
+async fn read_body<T: DeserializeOwned>(binder: &mut ParameterBinder<'_>) -> Result<Option<T>> {
+    let request = binder.context.request();
     let body = request.body();
-    if !body.can_have_body() {
-        return Ok(None);
-    }
-    if !request.has_json_content_type() {
+    let content_type = request.content_type();
+    // Without a content type, only a body needs one.
+    if !request.has_json_content_type() && (content_type.is_some() || body.can_have_body()) {
+        binder.unsupported_media_type = content_type.is_some();
         return Err(bad_http_request_exception(
-            format!("Expected a supported JSON media type but got \"{}\".", request.content_type().unwrap_or_default()),
+            format!("Expected a supported JSON media type but got \"{}\".", content_type.unwrap_or_default()),
             StatusCodes::STATUS_415_UNSUPPORTED_MEDIA_TYPE,
         ));
+    }
+    if !body.can_have_body() {
+        return Ok(None);
     }
     let json = body.read_to_end_async().await?;
     if json.is_empty() {
@@ -232,7 +257,7 @@ impl<T: DeserializeOwned + Send> IBindableFromHttpContext for FromBody<T> {
     const READS_BODY: bool = true;
 
     async fn bind_async(binder: &mut ParameterBinder<'_>) -> Result<Self> {
-        read_body(binder.context).await?.map(Self).ok_or_else(|| {
+        read_body(binder).await?.map(Self).ok_or_else(|| {
             bad_http_request_exception(
                 format!("The parameter \"{}\" needs a body but no body was provided.", std::any::type_name::<T>()),
                 StatusCodes::STATUS_400_BAD_REQUEST,
@@ -245,7 +270,7 @@ impl<T: DeserializeOwned + Send> IBindableFromHttpContext for Option<FromBody<T>
     const READS_BODY: bool = true;
 
     async fn bind_async(binder: &mut ParameterBinder<'_>) -> Result<Self> {
-        Ok(read_body(binder.context).await?.map(FromBody))
+        Ok(read_body(binder).await?.map(FromBody))
     }
 }
 
@@ -336,10 +361,10 @@ macro_rules! handlers {
                 RequestDelegate::new(move |context| {
                     let handler = handler.clone();
                     async move {
-                        let mut binder = ParameterBinder { context: &context, next_route_parameter: 0 };
+                        let mut binder = ParameterBinder::new(&context);
                         $(let $parameter = match $parameter::bind_async(&mut binder).await {
                             Ok(value) => value,
-                            Err(error) => return refuse(&context, error),
+                            Err(error) => return refuse(&binder, error),
                         };)*
                         let result = handler($($parameter,)*);
                         result.execute_async(context).await
@@ -362,10 +387,10 @@ macro_rules! handlers {
                 RequestDelegate::new(move |context| {
                     let handler = handler.clone();
                     async move {
-                        let mut binder = ParameterBinder { context: &context, next_route_parameter: 0 };
+                        let mut binder = ParameterBinder::new(&context);
                         $(let $parameter = match $parameter::bind_async(&mut binder).await {
                             Ok(value) => value,
-                            Err(error) => return refuse(&context, error),
+                            Err(error) => return refuse(&binder, error),
                         };)*
                         let result = handler($($parameter,)*).await;
                         result.execute_async(context).await
@@ -392,8 +417,16 @@ handlers!(A B C D E F G H I J K L);
 
 /// Answers a request whose parameters didn't bind: the client's mistake
 /// gets its status code, anything else is thrown.
-fn refuse(context: &HttpContext, error: Exception) -> Result<()> {
+/// With `ThrowOnBadRequest`, everything is.
+fn refuse(binder: &ParameterBinder<'_>, error: Exception) -> Result<()> {
     let Some(status_code) = error.bad_request_status_code() else { return Err(error) };
+    let context = binder.context;
+    if !binder.unsupported_media_type {
+        let options = context.request_services().get_service::<dyn IOptions<RouteHandlerOptions>>()?;
+        if options.map(|options| options.value()).transpose()?.is_some_and(|options| options.throw_on_bad_request) {
+            return Err(error);
+        }
+    }
     if let Ok(Some(loggers)) = context.request_services().get_service::<dyn ILoggerFactory>() {
         let logger = loggers.create_logger("Microsoft.AspNetCore.Http.RequestDelegateFactory");
         log_debug!(logger, event_id = 3, "{Message}", error.message());
