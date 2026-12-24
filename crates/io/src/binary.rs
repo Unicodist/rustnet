@@ -531,6 +531,20 @@ impl<W: Write> IDisposable for BinaryWriter<W> {
     }
 }
 
+#[cfg(feature = "threading")]
+impl<W: crate::Stream> rustnet_system::IAsyncDisposable for BinaryWriter<W> {
+    /// `DisposeAsync()`: flushes (ignoring errors) without blocking the
+    /// caller, then closes the stream.
+    fn dispose_async(&mut self) -> rustnet_system::DisposeAsyncFuture<'_> {
+        Box::pin(async move {
+            if let Some(inner) = &mut self.inner {
+                let _ = inner.flush_async().await;
+            }
+            self.inner = None;
+        })
+    }
+}
+
 impl<W: Write> Drop for BinaryWriter<W> {
     fn drop(&mut self) {
         self.dispose();

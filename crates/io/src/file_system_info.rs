@@ -117,6 +117,36 @@ macro_rules! common_members {
             file_system::set_time(&self.info.full, TimeKind::LastWrite, value, $target)
         }
 
+        /// `CreationTime`: the local time, with `Kind` `Local`.
+        pub fn creation_time(&self) -> Result<DateTime> {
+            Ok(self.creation_time_utc()?.to_local_time())
+        }
+
+        /// `LastAccessTime`: the local time, with `Kind` `Local`.
+        pub fn last_access_time(&self) -> Result<DateTime> {
+            Ok(self.last_access_time_utc()?.to_local_time())
+        }
+
+        /// `LastWriteTime`: the local time, with `Kind` `Local`.
+        pub fn last_write_time(&self) -> Result<DateTime> {
+            Ok(self.last_write_time_utc()?.to_local_time())
+        }
+
+        /// `CreationTime = value`: an `Unspecified` value is a local time.
+        pub fn set_creation_time(&mut self, value: DateTime) -> Result<()> {
+            self.set_creation_time_utc(value.to_universal_time())
+        }
+
+        /// `LastAccessTime = value`: an `Unspecified` value is a local time.
+        pub fn set_last_access_time(&mut self, value: DateTime) -> Result<()> {
+            self.set_last_access_time_utc(value.to_universal_time())
+        }
+
+        /// `LastWriteTime = value`: an `Unspecified` value is a local time.
+        pub fn set_last_write_time(&mut self, value: DateTime) -> Result<()> {
+            self.set_last_write_time_utc(value.to_universal_time())
+        }
+
         /// `UnixFileMode`. Throws `PlatformNotSupportedException` on Windows.
         pub fn unix_file_mode(&self) -> Result<UnixFileMode> {
             match self.info.status()? {
@@ -600,6 +630,12 @@ impl FileSystemInfo {
         fn last_access_time_utc(&self) -> Result<DateTime>;
         /// `LastWriteTimeUtc`
         fn last_write_time_utc(&self) -> Result<DateTime>;
+        /// `CreationTime`
+        fn creation_time(&self) -> Result<DateTime>;
+        /// `LastAccessTime`
+        fn last_access_time(&self) -> Result<DateTime>;
+        /// `LastWriteTime`
+        fn last_write_time(&self) -> Result<DateTime>;
         /// `UnixFileMode`
         fn unix_file_mode(&self) -> Result<UnixFileMode>;
         /// `LinkTarget`
@@ -617,6 +653,12 @@ impl FileSystemInfo {
         fn set_last_access_time_utc(&mut self, value: DateTime) -> Result<()>;
         /// `LastWriteTimeUtc = value`
         fn set_last_write_time_utc(&mut self, value: DateTime) -> Result<()>;
+        /// `CreationTime = value`
+        fn set_creation_time(&mut self, value: DateTime) -> Result<()>;
+        /// `LastAccessTime = value`
+        fn set_last_access_time(&mut self, value: DateTime) -> Result<()>;
+        /// `LastWriteTime = value`
+        fn set_last_write_time(&mut self, value: DateTime) -> Result<()>;
         /// `UnixFileMode = value`
         fn set_unix_file_mode(&mut self, mode: UnixFileMode) -> Result<()>;
         /// `Refresh()`

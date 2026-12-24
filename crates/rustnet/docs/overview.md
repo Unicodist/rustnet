@@ -25,4 +25,4 @@ assert_eq!(sb.to_string(), "games, books");
 | `System.Globalization`        | [`system::globalization`]               |
 | `System.Collections.Generic`  | [`system::collections::generic`]        |
 | `System.Linq`                 | [`system::linq`]                        |
-| `System.IO`                   | `system::io` (feature `io`)             |
+| `System.IO`                   | `system::io` (feature `io`; asynchronous members with `threading`) |

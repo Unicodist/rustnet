@@ -96,7 +96,7 @@ container.
 | [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package` |
 | [`rustnet-uri`](crates/uri) | `System.Uri` (`System.Private.Uri`) | `Uri` (IRI, IDN hosts, IPv4/IPv6, implicit file paths, .NET resolution rules), `UriBuilder`, `UriComponents`, `UriKind` (feature `uri`) |
 | [`rustnet-runtime-numerics`](crates/numerics) | `System.Runtime.Numerics` | `BigInteger`: signed integers of any size with .NET's operators, parsing, format strings, `ModPow`, `GreatestCommonDivisor` and byte arrays (feature `numerics`) |
-| [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter` |
+| [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter`; with `threading`, `read_all_text_async`, `read_async`, `read_line_async`, ... |
 | [`rustnet-extensions-logging-abstractions`](crates/extensions/logging-abstractions) | `Microsoft.Extensions.Logging.Abstractions` | `ILogger`, `Logger<T>`, `LogLevel`, `EventId`, scopes, `log_information!` and friends, `#[logger_message]` |
 | [`rustnet-extensions-logging`](crates/extensions/logging) | `Microsoft.Extensions.Logging` | `LoggerFactory`, filter rules, `services.add_logging(...)` (feature `logging`) |
 | [`rustnet-extensions-logging-console`](crates/extensions/logging-console) | `Microsoft.Extensions.Logging.Console` | `add_console()`, simple, systemd and JSON formatters (feature `logging-console`) |
@@ -166,6 +166,7 @@ container.
 | `Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)` | `Environment::get_folder_path(SpecialFolder::ApplicationData)` |
 | `OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)` | `OperatingSystem::is_windows_version_at_least(10, 0, 19041, 0)` |
 | `File.ReadAllText(path)` | `File::read_all_text(path)?` |
+| `await File.ReadAllTextAsync(path, token)` | `File::read_all_text_async_with_token(path, &token).await?` |
 | `foreach (var line in File.ReadLines(p))` | `for line in File::read_lines(p)? { let line = line?; … }` |
 | `using var w = new StreamWriter(path); w.WriteLine(x);` | `let mut w = StreamWriter::from_path(path)?; w.write_line(x)?;` |
 | `services.AddScoped<IOrders, Orders>()` | `services.add_scoped::<dyn IOrders, Orders>()` |
