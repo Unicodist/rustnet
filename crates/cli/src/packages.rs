@@ -64,6 +64,11 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.AspNetCore.Diagnostics", "aspnetcore"),
     ("Microsoft.AspNetCore.Routing", "aspnetcore"),
     ("Microsoft.AspNetCore.Server.Kestrel", "aspnetcore"),
+    ("Microsoft.AspNetCore.Authentication", "aspnetcore"),
+    ("Microsoft.AspNetCore.Authorization", "aspnetcore"),
+    ("Microsoft.AspNetCore.Authentication.JwtBearer", "aspnetcore-jwt-bearer"),
+    ("Microsoft.IdentityModel.Tokens", "aspnetcore-jwt-bearer"),
+    ("Microsoft.IdentityModel.JsonWebTokens", "aspnetcore-jwt-bearer"),
 ];
 
 /// The `rustnet` crate's default features (kept in sync with
@@ -124,6 +129,7 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
         ],
     ),
     ("aspnetcore", &["hosting", "json", "x509-certificates"]),
+    ("aspnetcore-jwt-bearer", &["aspnetcore"]),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).

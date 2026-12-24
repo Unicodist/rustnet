@@ -122,6 +122,12 @@ pub mod system {
     /// `System.Security`
     #[cfg(feature = "x509-certificates")]
     pub mod security {
+        /// `System.Security.Claims`: users and what is known about them.
+        #[cfg(feature = "aspnetcore")]
+        pub mod claims {
+            pub use rustnet_aspnetcore::{Claim, ClaimTypes, ClaimValueTypes, ClaimsIdentity, ClaimsPrincipal};
+        }
+
         /// `System.Security.Cryptography`
         pub mod cryptography {
             /// `System.Security.Cryptography.X509Certificates`
@@ -204,6 +210,25 @@ pub mod system {
 /// The `Microsoft` namespace: `Microsoft.Extensions.*`,
 /// `Microsoft.EntityFrameworkCore` and, later, `Microsoft.AspNetCore`.
 pub mod microsoft {
+    /// `Microsoft.IdentityModel`
+    #[cfg(feature = "aspnetcore-jwt-bearer")]
+    pub mod identity_model {
+        /// `Microsoft.IdentityModel.Tokens`: keys, and what tokens must
+        /// satisfy.
+        pub mod tokens {
+            pub use rustnet_aspnetcore_authentication_jwt_bearer::{
+                ECDsaSecurityKey, JsonWebKey, JsonWebKeySet, RsaSecurityKey, SecurityAlgorithms, SecurityKey,
+                SecurityTokenDescriptor, SecurityTokenError, SecurityTokenExceptionExt, SigningCredentials,
+                SymmetricSecurityKey, TokenValidationParameters, TokenValidationResult,
+            };
+        }
+
+        /// `Microsoft.IdentityModel.JsonWebTokens`
+        pub mod json_web_tokens {
+            pub use rustnet_aspnetcore_authentication_jwt_bearer::{JsonWebToken, JsonWebTokenHandler};
+        }
+    }
+
     /// `Microsoft.AspNetCore`: `WebApplication`, middleware, routing and
     /// minimal APIs.
     ///
@@ -222,12 +247,13 @@ pub mod microsoft {
         /// `Microsoft.AspNetCore.Builder`
         pub mod builder {
             pub use rustnet_aspnetcore::{
-                ApplicationBuilder, ConfigureWebHostBuilder, DeveloperExceptionPageExtensions,
-                EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions,
-                ExceptionHandlerExtensions, ExceptionHandlerOptions, IApplicationBuilder, IEndpointConventionBuilder,
-                IEndpointRouteBuilder, RouteGroupBuilder, RouteHandlerBuilder, ServerAddresses,
-                StatusCodePagesExtensions, StatusCodePagesOptions, WebApplication, WebApplicationBuilder,
-                WebApplicationOptions,
+                ApplicationBuilder, AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions,
+                AuthorizationEndpointConventionBuilderExtensions, ConfigureWebHostBuilder,
+                DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
+                EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
+                IApplicationBuilder, IEndpointConventionBuilder, IEndpointRouteBuilder, RouteGroupBuilder,
+                RouteHandlerBuilder, ServerAddresses, StatusCodePagesExtensions, StatusCodePagesOptions,
+                WebApplication, WebApplicationBuilder, WebApplicationOptions,
             };
         }
 
@@ -261,6 +287,42 @@ pub mod microsoft {
                 EndpointDataSource, EndpointNameMetadata, EndpointRoutes, HttpMethodMetadata, IEndpointRouteBuilder,
                 IRouteConstraint, IRouteHandler, RouteGroupBuilder, RouteHandlerOptions, RouteOptions, RoutePattern,
                 RouteValueDictionary, TagsMetadata,
+            };
+        }
+
+        /// `Microsoft.AspNetCore.Authentication`: finds out who sent a
+        /// request. JWT bearer tokens need the feature
+        /// `aspnetcore-jwt-bearer`.
+        pub mod authentication {
+            pub use rustnet_aspnetcore::{
+                AuthenticateResult, AuthenticationBuilder, AuthenticationFuture, AuthenticationHandler,
+                AuthenticationHandlerContext, AuthenticationHttpContextExtensions, AuthenticationOptions,
+                AuthenticationProperties, AuthenticationResultsExtensions, AuthenticationScheme,
+                AuthenticationSchemeProvider, AuthenticationService, AuthenticationServiceCollectionExtensions,
+                AuthenticationTicket, IClaimsTransformation,
+            };
+
+            /// `Microsoft.AspNetCore.Authentication.JwtBearer`
+            #[cfg(feature = "aspnetcore-jwt-bearer")]
+            pub mod jwt_bearer {
+                pub use rustnet_aspnetcore_authentication_jwt_bearer::{
+                    AuthenticationFailedContext, ForbiddenContext, JwtBearerChallengeContext, JwtBearerDefaults,
+                    JwtBearerEvents, JwtBearerExtensions, JwtBearerHandler, JwtBearerOptions, MessageReceivedContext,
+                    TokenValidatedContext,
+                };
+            }
+        }
+
+        /// `Microsoft.AspNetCore.Authorization`: decides what a user may do.
+        pub mod authorization {
+            pub use rustnet_aspnetcore::{
+                AllowAnonymousAttribute, AssertionRequirement, AuthorizationFailure, AuthorizationFuture,
+                AuthorizationHandler, AuthorizationHandlerContext, AuthorizationOptions, AuthorizationPolicy,
+                AuthorizationPolicyBuilder, AuthorizationRequirement, AuthorizationResult, AuthorizationService,
+                AuthorizationServiceCollectionExtensions, AuthorizeAttribute, ClaimsAuthorizationRequirement,
+                DefaultAuthorizationPolicyProvider, DenyAnonymousAuthorizationRequirement, IAuthorizationHandler,
+                IAuthorizationPolicyProvider, IAuthorizationRequirement, NameAuthorizationRequirement,
+                OperationAuthorizationRequirement, RolesAuthorizationRequirement,
             };
         }
 
@@ -429,8 +491,19 @@ pub mod microsoft {
 /// with `std::fs::File` and `std::path::Path`; an explicit `use` of the std
 /// type takes precedence over the prelude's glob import.
 pub mod prelude {
+    #[cfg(feature = "aspnetcore-jwt-bearer")]
+    pub use crate::microsoft::asp_net_core::authentication::jwt_bearer::JwtBearerExtensions;
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::authentication::{
+        AuthenticationHttpContextExtensions, AuthenticationResultsExtensions, AuthenticationServiceCollectionExtensions,
+    };
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::authorization::{
+        AuthorizationService, AuthorizationServiceCollectionExtensions,
+    };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::builder::{
+        AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions, AuthorizationEndpointConventionBuilderExtensions,
         DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
         EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
         IApplicationBuilder, IEndpointRouteBuilder, StatusCodePagesExtensions, WebApplication, WebApplicationBuilder,
@@ -510,6 +583,8 @@ pub mod prelude {
     pub use crate::system::io::*;
     #[cfg(feature = "linq")]
     pub use crate::system::linq::*;
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::system::security::claims::{Claim, ClaimTypes, ClaimsIdentity, ClaimsPrincipal};
     pub use crate::system::text::*;
     #[cfg(feature = "threading")]
     pub use crate::system::threading::tasks::*;

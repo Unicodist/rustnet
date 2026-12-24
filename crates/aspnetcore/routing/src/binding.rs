@@ -2,8 +2,8 @@
 
 use rustnet_aspnetcore_http::values::from_route;
 use rustnet_aspnetcore_http::{
-    BadHttpRequestExceptionExt, ConnectionInfo, HttpContext, HttpRequest, HttpResponse, IResult, QueryCollection,
-    RequestBody, RequestDelegate, RouteValueDictionary, StatusCodes, bad_http_request_exception,
+    BadHttpRequestExceptionExt, ClaimsPrincipal, ConnectionInfo, HttpContext, HttpRequest, HttpResponse, IResult,
+    QueryCollection, RequestBody, RequestDelegate, RouteValueDictionary, StatusCodes, bad_http_request_exception,
 };
 use rustnet_extensions_dependency_injection_abstractions::{FromServiceProvider, ServiceProviderExt};
 use rustnet_extensions_logging_abstractions::{ILoggerFactory, Logger, log_debug};
@@ -77,6 +77,7 @@ impl<'a> ParameterBinder<'a> {
 /// | `Arc<T>`, `Option<Arc<T>>`, `Vec<Arc<T>>`, [`Logger<T>`] | services from the container |
 /// | [`FromServices<T>`] | anything else the container can inject, `[FromServices]` |
 /// | [`HttpContext`], [`HttpRequest`], [`HttpResponse`], [`CancellationToken`] (`RequestAborted`), [`RequestBody`] | the same |
+/// | [`ClaimsPrincipal`] | the same: `HttpContext.User` |
 /// | [`QueryCollection`], [`RouteValueDictionary`], [`ConnectionInfo`] | properties of the request |
 ///
 /// Implement it for your own types. Fail with
@@ -314,6 +315,7 @@ from_context! {
     HttpResponse => |context| context.response();
     CancellationToken => |context| context.request_aborted();
     QueryCollection => |context| context.request().query();
+    ClaimsPrincipal => |context| context.user();
     RouteValueDictionary => |context| context.request().route_values();
     ConnectionInfo => |context| context.connection().clone();
 }
