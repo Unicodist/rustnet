@@ -35,6 +35,7 @@
 //! | `app.Urls` | [`WebApplication::urls`] |
 //! | `app.Use`, `app.Map(path, branch)`, `app.Run(handler)` | [`IApplicationBuilder`] (`run_terminal` is the last one) |
 //! | `app.MapGet`, `app.MapGroup`, ... | [`IEndpointRouteBuilder`] |
+//! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
 //!
 //! ## Addresses
 //!
@@ -44,11 +45,32 @@
 //! `ASPNETCORE_URLS`, `use_urls`), then `http_ports` (`ASPNETCORE_HTTP_PORTS`).
 //! Several URLs are separated by semicolons.
 //!
+//! ## Errors
+//!
+//! In the Development environment, failed requests show the
+//! [developer exception page](DeveloperExceptionPageExtensions), and requests
+//! whose parameters don't bind say why
+//! ([`RouteHandlerOptions::throw_on_bad_request`]). In others, an error is an
+//! empty response with its status code. To send JSON
+//! [`ProblemDetails`] instead:
+//!
+//! ```no_run
+//! use rustnet_aspnetcore::*;
+//!
+//! let mut builder = WebApplication::create_builder();
+//! builder.services.add_problem_details();
+//! let app = builder.build()?;
+//! app.use_exception_handler();
+//! app.use_status_code_pages();
+//! app.run()?;
+//! # Ok::<(), rustnet_system::Exception>(())
+//! ```
+//!
 //! ## Differences from .NET
 //!
 //! - Middleware and endpoints are checked when the application starts, so a
 //!   malformed route template fails `run_async`, not `map_get`.
-//! - Not available yet: HTTPS and HTTP/2, the developer exception page, host
+//! - Not available yet: HTTPS and HTTP/2, host
 //!   filtering (`AllowedHosts`), forwarded headers and static files.
 
 #![forbid(unsafe_code)]
@@ -60,6 +82,7 @@ mod web_host_service;
 
 pub use application::{ServerAddresses, WebApplication};
 pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplicationOptions};
+pub use rustnet_aspnetcore_diagnostics::*;
 pub use rustnet_aspnetcore_http::*;
 pub use rustnet_aspnetcore_routing::*;
 pub use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
