@@ -104,14 +104,16 @@ fn long_expressions_can_be_dropped_and_shared() {
     let mut condition: Condition = Expression::constant(false);
     let mut middle = None;
     let mut text = b.url + "";
+    let mut trimmed = b.url.trim();
     for n in 0..200_000 {
         condition = condition.or(b.blog_id.eq(n));
         text = (text + "a").trim();
+        trimmed = trimmed.trim();
         if n == 100_000 {
             middle = Some(condition.clone());
         }
     }
-    drop((condition, text));
+    drop((condition, text, trimmed));
     // What is shared is still complete.
     let node = middle.unwrap().into_node();
     let mut nodes = vec![&node];

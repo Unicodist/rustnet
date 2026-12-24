@@ -29,7 +29,7 @@ pub enum ExpressionNode {
     /// A cast from one number type to another.
     Cast(NodeRef, DbType),
     /// A method or property of the first argument.
-    Call(Method, Arc<[ExpressionNode]>),
+    Call(Method, Arc<[NodeRef]>),
 }
 
 /// An operand in an [`ExpressionNode`]. Clones share it.
@@ -79,7 +79,7 @@ impl Drop for NodeRef {
                 }
                 ExpressionNode::Call(_, arguments) => {
                     if let Some(arguments) = Arc::get_mut(arguments) {
-                        nodes.extend(arguments.iter_mut().map(|a| mem::replace(a, LEAF)));
+                        arguments.iter_mut().for_each(|a| take(a, &mut nodes));
                     }
                 }
             }
@@ -243,13 +243,13 @@ impl ExpressionNode {
 
     /// The operands, in order.
     pub fn operands(&self) -> impl Iterator<Item = &ExpressionNode> {
-        let (first, second, arguments): (Option<&Self>, Option<&Self>, &[Self]) = match self {
+        let (first, second, arguments): (Option<&Self>, Option<&Self>, &[NodeRef]) = match self {
             Self::Property(_) | Self::Constant(..) => (None, None, &[]),
             Self::Unary(_, operand) | Self::In(operand, _) | Self::Cast(operand, _) => (Some(operand), None, &[]),
             Self::Binary(_, left, right) => (Some(left), Some(right), &[]),
             Self::Call(_, arguments) => (None, None, arguments),
         };
-        first.into_iter().chain(second).chain(arguments)
+        first.into_iter().chain(second).chain(arguments.iter().map(|a| &**a))
     }
 
     /// The number of nodes from this one to the furthest one below it.
@@ -286,9 +286,7 @@ impl ExpressionNode {
             Self::Unary(operator, operand) => Self::Unary(*operator, rebuild(operand)?),
             Self::In(operand, values) => Self::In(rebuild(operand)?, values.clone()),
             Self::Cast(operand, db_type) => Self::Cast(rebuild(operand)?, *db_type),
-            Self::Call(method, arguments) => {
-                Self::Call(*method, arguments.iter().map(|a| a.rebuild(limit)).collect::<Option<_>>()?)
-            }
+            Self::Call(method, arguments) => Self::Call(*method, arguments.iter().map(rebuild).collect::<Option<_>>()?),
             Self::Binary(operator, ..) if operator.is_logical() => {
                 let mut conditions = Vec::new();
                 let mut nodes = vec![self];

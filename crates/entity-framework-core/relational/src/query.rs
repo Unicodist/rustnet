@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use rustnet_entity_framework_core::metadata::EntityType;
-use rustnet_entity_framework_core::query::{BinaryOperator, ExpressionNode, Method, UnaryOperator};
+use rustnet_entity_framework_core::query::{BinaryOperator, ExpressionNode, Method, NodeRef, UnaryOperator};
 use rustnet_entity_framework_core::storage::{Aggregate, Ordering, Query, QueryOperator, QueryResultKind};
 use rustnet_entity_framework_core::{DbType, DbValue};
 use rustnet_system::{Exception, Result};
@@ -280,7 +280,7 @@ impl<'a> QueryTranslator<'a> {
             ExpressionNode::In(operand, values) => self.is_in(operand, values, !is_negated, alias)?,
             ExpressionNode::Call(method, arguments) => {
                 let sql = negate(self.call(*method, arguments, alias)?);
-                if is_negated { self.or_any_null(sql, arguments.iter(), alias)? } else { sql }
+                if is_negated { self.or_any_null(sql, arguments.iter().map(|a| &**a), alias)? } else { sql }
             }
             _ => negate(self.value(node, alias)?),
         })
@@ -324,9 +324,14 @@ impl<'a> QueryTranslator<'a> {
         let is_null = |sql: &SqlExpression| sql.clone().suffix("IS NULL");
         let is_not_null = |sql: &SqlExpression| sql.clone().suffix("IS NOT NULL");
         let compared = a.clone().binary(if is_equal { "=" } else { "<>" }, b.clone(), Precedence::Comparison);
+        // The null of a calculation without a result doesn't equal another one.
+        let can_both_be_null = left.is_nullable(self.entity_type) && right.is_nullable(self.entity_type);
         Ok(match (self.is_nullable(left), self.is_nullable(right), is_equal) {
-            (true, true, true) => compared.or(is_null(&a).and(is_null(&b))),
-            (true, true, false) => compared.or(is_null(&a)).or(is_null(&b)).and(is_not_null(&a).or(is_not_null(&b))),
+            (_, _, true) if can_both_be_null => compared.or(is_null(&a).and(is_null(&b))),
+            (_, _, false) if can_both_be_null => {
+                compared.or(is_null(&a)).or(is_null(&b)).and(is_not_null(&a).or(is_not_null(&b)))
+            }
+            (true, true, false) => compared.or(is_null(&a)).or(is_null(&b)),
             (true, false, false) => compared.or(is_null(&a)),
             (false, true, false) => compared.or(is_null(&b)),
             _ => compared,
@@ -481,7 +486,7 @@ impl<'a> QueryTranslator<'a> {
         if self.provider.is_ordered(db_type) { Ok(()) } else { Err(self.not_ordered("calculate with", db_type)) }
     }
 
-    fn call(&self, method: Method, arguments: &[ExpressionNode], alias: &str) -> Result<SqlExpression> {
+    fn call(&self, method: Method, arguments: &[NodeRef], alias: &str) -> Result<SqlExpression> {
         let arguments: Vec<_> = arguments
             .iter()
             .map(|a| Ok((a.db_type(self.entity_type), self.value(a, alias)?)))

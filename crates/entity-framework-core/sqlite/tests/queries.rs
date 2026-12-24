@@ -692,6 +692,9 @@ async fn division_by_zero_is_null() -> Result<()> {
         assert!(!items.all_async(|i| condition(&i)).await?, "{index}");
     }
     assert_eq!(items.count_where_async(|i| (i.stock / i.stock).ne(1)).await?, zeros);
+    // Nor does it equal null.
+    let count = items.count_where_async(|i| (i.price / 0.0).eq(i.weight.cast::<f64>())).await?;
+    assert_eq!(count, 0);
     assert_eq!(items.max_async(|i| (i.stock / 0).to_nullable()).await?, None);
     Ok(())
 }
@@ -838,6 +841,13 @@ async fn long_lists_are_not_logged() -> Result<()> {
     assert!(sql.len() == 1 && sql[0].ends_with(expected), "{sql:?}");
     let text = query.to_query_string()?;
     assert!(text.ends_with(expected), "{text}");
+
+    // Errors neither.
+    database.raw().execute_batch("CREATE VIEW popular_items AS SELECT name FROM items").unwrap();
+    let error = db.popular.where_(|p| p.name.is_in(&names)).load_async().await.unwrap_err();
+    assert!(error.message().contains("no such column"), "{}", &error.message()[..100]);
+    assert!(!format!("{error:?}").contains("secret"));
+    assert_eq!(error.sqlite_error_code(), Some(1));
     Ok(())
 }
 
@@ -871,6 +881,42 @@ async fn views_with_a_key() -> Result<()> {
         db.summaries.add(Summary { id: 1, ..Default::default() })?;
         let error = db.save_changes_async().await.unwrap_err();
         assert!(error.message().contains("'Summary' is not mapped to a table"), "{error}");
+        // The context can go on.
+        for entry in &db.change_tracker().entries()? {
+            entry.set_state(EntityState::Detached)?;
+        }
+        assert_eq!(db.save_changes_async().await?, 0);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_view_without_key_values() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Row {
+        #[key]
+        id: Option<i32>,
+        name: String,
+    }
+    #[derive(DbContext)]
+    struct Rows {
+        context: DbContext,
+        rows: DbSet<Row>,
+    }
+    impl Rows {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.entity::<Row>().to_view("rows");
+            Ok(())
+        }
+    }
+    let database = TempDatabase::new();
+    let raw = database.raw();
+    raw.execute_batch("CREATE VIEW rows AS SELECT NULL AS id, 'a' AS name UNION ALL SELECT NULL, 'b'").unwrap();
+    let db = Rows::new(DbContextOptionsBuilder::new().use_sqlite(database.connection_string()).options())?;
+    // Both would be the same entity.
+    let error = db.rows.load_async().await.unwrap_err();
+    assert!(error.message().contains("'id'"), "{error}");
+    let rows = db.rows.as_no_tracking().order_by(|r| r.name).to_array_async().await?;
+    assert_eq!(rows.iter().map(|r| &*r.name).collect::<Vec<_>>(), ["a", "b"]);
     Ok(())
 }

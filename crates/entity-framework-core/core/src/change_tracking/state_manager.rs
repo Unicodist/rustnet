@@ -353,6 +353,10 @@ impl StateManager {
         row: Vec<DbValue>,
         new_entity: impl FnOnce(&[DbValue]) -> Result<Arc<dyn EntityCell>>,
     ) -> Result<Arc<dyn EntityCell>> {
+        // A view can have rows without a key, which would all be one entity.
+        if let Some(property) = entity_type.key_properties().find(|p| row[p.index()].is_null()) {
+            return Err(null_key(entity_type, property));
+        }
         let key = Key::of(entity_type, &row);
         if let Some(id) = self.identity_map.get(&(entity_type.index, key.clone())) {
             return Ok(self.entries[id].entity.clone());

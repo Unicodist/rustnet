@@ -390,6 +390,8 @@ impl DbContext {
         token.throw_if_cancellation_requested()?;
         let _section = inner.enter_critical_section()?;
         let entries: Vec<UpdateEntry> = inner.lock_detected()?.entries_to_save()?;
+        // From here on, also when this future is dropped.
+        let _saving = Saving(&inner.state);
         if let Some(entry) = entries.iter().find(|e| e.entity_type().is_view()) {
             // RelationalStrings.ReadonlyEntitySaved
             return Err(Exception::invalid_operation(format!(
@@ -398,8 +400,6 @@ impl DbContext {
                 entry.entity_type().name()
             )));
         }
-        // From here on, also when this future is dropped.
-        let _saving = Saving(&inner.state);
         if entries.is_empty() {
             return Ok(0);
         }

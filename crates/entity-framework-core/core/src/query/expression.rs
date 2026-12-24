@@ -114,7 +114,7 @@ impl<E, T> Expression<E, T> {
     }
 
     fn call<const COUNT: usize>(method: Method, arguments: [ExpressionNode; COUNT]) -> Self {
-        Self::from_node(ExpressionNode::Call(method, arguments.into()))
+        Self::from_node(ExpressionNode::Call(method, arguments.into_iter().map(NodeRef::new).collect()))
     }
 }
 
