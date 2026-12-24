@@ -51,6 +51,18 @@ pub(crate) fn extended_code(error: &rusqlite::Error) -> Option<i32> {
     }
 }
 
+/// Another crate can turn on the feature of rusqlite that adds
+/// `SqlInputError`, and it has no name here without `bundled`. Its text has the
+/// SQL, which can contain values.
+pub(crate) fn without_sql(error: rusqlite::Error, sql: &str) -> rusqlite::Error {
+    if extended_code(&error).is_none() {
+        if let Some((message, _)) = error.to_string().split_once(&format!(" in {sql}")) {
+            return rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_ERROR), Some(message.to_owned()));
+        }
+    }
+    error
+}
+
 pub(crate) fn sqlite_exception(error: rusqlite::Error) -> Exception {
     let Some(extended) = extended_code(&error) else {
         return Exception::of_kind(ExceptionKind::DbException, error.to_string());

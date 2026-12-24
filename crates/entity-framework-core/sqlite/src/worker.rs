@@ -24,7 +24,7 @@ use rustnet_system::{Exception, Result};
 use tokio::sync::oneshot;
 
 use crate::connection_string::{SqliteCacheMode, SqliteConnectionStringBuilder, SqliteOpenMode};
-use crate::exception::{extended_code, sqlite_exception};
+use crate::exception::{extended_code, sqlite_exception, without_sql};
 use crate::pool::{self, Status};
 use crate::value::{read, to_parameter};
 
@@ -328,7 +328,7 @@ fn execute<'a>(connection: &'a Connection, command: &'a DbCommand, last: &mut La
         }
         let error = match step(connection, command, &parameters, last) {
             Ok(result) => return Ok(result),
-            Err(error) => error,
+            Err(error) => without_sql(error, &command.text),
         };
         let code = extended_code(&error);
         // SQLite doesn't call the busy handler for a lock in a shared cache,
