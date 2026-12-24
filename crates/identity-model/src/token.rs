@@ -216,10 +216,10 @@ impl fmt::Debug for JsonWebToken {
 }
 
 /// `new JsonWebToken(text)`
-impl TryFrom<&str> for JsonWebToken {
-    type Error = Exception;
+impl std::str::FromStr for JsonWebToken {
+    type Err = Exception;
 
-    fn try_from(encoded: &str) -> Result<Self> {
+    fn from_str(encoded: &str) -> Result<Self> {
         Self::new(encoded)
     }
 }
