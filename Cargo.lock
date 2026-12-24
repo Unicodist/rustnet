@@ -963,6 +963,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inventory"
+version = "0.3.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e1441be27a32db5bbd5cc938e6f105fb6b3b89a00b89640c85faed43d1287fe"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1575,6 +1584,7 @@ dependencies = [
  "parking_lot",
  "rustnet-aspnetcore-diagnostics",
  "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-mvc",
  "rustnet-aspnetcore-routing",
  "rustnet-aspnetcore-server-kestrel",
  "rustnet-extensions-dependency-injection",
@@ -1629,6 +1639,36 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-mvc"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "http-body-util",
+ "inventory",
+ "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-mvc-macros",
+ "rustnet-aspnetcore-routing",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-system",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-mvc-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

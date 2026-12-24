@@ -74,21 +74,67 @@ struct BindError {
     message: String,
     /// The handler asks for something the source can't provide.
     unsupported: bool,
+    problem: Problem,
+}
+
+/// What is wrong with a value, for messages like those of MVC.
+#[derive(Debug, Default)]
+enum Problem {
+    #[default]
+    Other,
+    Missing(String),
+    Invalid {
+        name: String,
+        value: String,
+    },
+}
+
+/// Why [`from_values`] or [`from_fields`] failed.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum BindFailure {
+    /// There is no value.
+    Missing {
+        /// The parameter or field.
+        name: String,
+    },
+    /// The value doesn't parse.
+    Invalid {
+        /// The parameter or field.
+        name: String,
+        /// What the client sent.
+        value: String,
+    },
+    /// The type refused the value for its own reason.
+    Refused(String),
+    /// The application's mistake.
+    Unsupported(Exception),
 }
 
 impl de::Error for BindError {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        Self { message: message.to_string(), unsupported: false }
+        Self { message: message.to_string(), unsupported: false, problem: Problem::Other }
     }
 
     fn missing_field(field: &'static str) -> Self {
-        Self { message: format!("Required parameter \"{field}\" was not provided"), unsupported: false }
+        missing(field)
     }
 }
 
 impl BindError {
     fn unsupported(message: &str) -> Self {
-        Self { message: message.to_owned(), unsupported: true }
+        Self { message: message.to_owned(), unsupported: true, problem: Problem::Other }
+    }
+
+    fn into_failure(self) -> BindFailure {
+        if self.unsupported {
+            return BindFailure::Unsupported(Exception::invalid_operation(self.message));
+        }
+        match self.problem {
+            Problem::Missing(name) => BindFailure::Missing { name },
+            Problem::Invalid { name, value } => BindFailure::Invalid { name, value },
+            Problem::Other => BindFailure::Refused(self.message),
+        }
     }
 
     fn into_exception(self, source: ValueSource) -> Exception {
@@ -123,6 +169,145 @@ pub fn from_pairs<T: DeserializeOwned>(source: ValueSource, pairs: Vec<(&str, &s
 #[doc(hidden)]
 pub fn from_route<T: DeserializeOwned>(parameters: &[(&str, Option<&str>)], next: &mut usize) -> Result<T> {
     T::deserialize(Route { parameters, next }).map_err(|e| e.into_exception(ValueSource::Route))
+}
+
+/// Like [`from_pairs`], with a failure that names the field.
+#[doc(hidden)]
+pub fn from_fields<T: DeserializeOwned>(source: ValueSource, pairs: Vec<(&str, &str)>) -> Result<T, BindFailure> {
+    T::deserialize(Pairs { source, pairs }).map_err(BindError::into_failure)
+}
+
+/// Binds the values of one parameter as MVC does: a blank value is none, a
+/// scalar takes the first value of a query and all of a header, and a list in
+/// a header is separated by commas.
+#[doc(hidden)]
+pub fn from_values<T: DeserializeOwned>(source: ValueSource, name: &str, values: &[&str]) -> Result<T, BindFailure> {
+    T::deserialize(Named { source, name, values }).map_err(BindError::into_failure)
+}
+
+struct Named<'v, 'a> {
+    source: ValueSource,
+    name: &'v str,
+    values: &'v [&'a str],
+}
+
+impl Named<'_, '_> {
+    /// Whether a scalar has nothing to bind.
+    fn is_blank(&self) -> bool {
+        match self.source {
+            ValueSource::Header => self.values.iter().all(|value| value.trim().is_empty()),
+            _ => self.values.first().is_none_or(|value| value.trim().is_empty()),
+        }
+    }
+
+    fn scalar<R>(self, bind: impl FnOnce(Values<'_, '_>) -> Result<R, BindError>) -> Result<R, BindError> {
+        let values = match self.source {
+            ValueSource::Header => self.values,
+            _ => &self.values[..self.values.len().min(1)],
+        };
+        if values.is_empty() { Err(missing(self.name)) } else { bind(Values { name: self.name, values }) }
+    }
+}
+
+macro_rules! bind_scalar {
+    ($($method:ident)*) => {
+        $(fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
+            self.scalar(|values| values.$method(visitor))
+        })*
+    };
+}
+
+macro_rules! bind_text {
+    ($($method:ident)*) => {
+        $(fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
+            if self.is_blank() {
+                return Err(missing(self.name));
+            }
+            self.scalar(|values| values.$method(visitor))
+        })*
+    };
+}
+
+impl<'de> de::Deserializer<'de> for Named<'_, '_> {
+    type Error = BindError;
+
+    bind_scalar! {
+        deserialize_any deserialize_bool deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64
+        deserialize_i128 deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128
+        deserialize_f32 deserialize_f64 deserialize_bytes deserialize_byte_buf deserialize_unit deserialize_map
+        deserialize_identifier deserialize_ignored_any
+    }
+
+    bind_text! { deserialize_char deserialize_str deserialize_string }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
+        if self.is_blank() { visitor.visit_none() } else { visitor.visit_some(self) }
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, BindError> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
+        if self.source != ValueSource::Header {
+            return visitor.visit_seq(Elements { name: self.name, values: self.values.iter() });
+        }
+        let items: Vec<&str> = self.values.iter().flat_map(|value| comma_separated(value)).collect();
+        visitor.visit_seq(Elements { name: self.name, values: items.iter() })
+    }
+
+    fn deserialize_tuple<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, BindError> {
+        self.deserialize_seq(visitor)
+    }
+
+    fn deserialize_tuple_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _len: usize,
+        visitor: V,
+    ) -> Result<V::Value, BindError> {
+        self.deserialize_seq(visitor)
+    }
+
+    fn deserialize_unit_struct<V: Visitor<'de>>(self, _name: &'static str, visitor: V) -> Result<V::Value, BindError> {
+        self.deserialize_unit(visitor)
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, BindError> {
+        self.scalar(|values| values.deserialize_struct(name, fields, visitor))
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, BindError> {
+        self.scalar(|values| values.deserialize_enum(name, variants, visitor))
+    }
+}
+
+/// `GetCommaSeparatedValues`: the items of a header, without the quotes
+/// around them. A comma between quotes doesn't separate.
+fn comma_separated(value: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    value
+        .split(move |c: char| {
+            quoted ^= c == '"';
+            c == ',' && !quoted
+        })
+        .map(str::trim)
+        .map(|item| item.strip_prefix('"').and_then(|item| item.strip_suffix('"')).unwrap_or(item))
+        .filter(|item| !item.is_empty())
 }
 
 struct Pairs<'a> {
@@ -271,11 +456,12 @@ impl<'a> Values<'_, 'a> {
     }
 
     fn failed(&self, type_name: &str) -> BindError {
-        de::Error::custom(format_args!(
-            "Failed to bind parameter \"{type_name} {}\" from \"{}\".",
-            self.name,
-            self.text()
-        ))
+        let value = self.text().into_owned();
+        BindError {
+            message: format!("Failed to bind parameter \"{type_name} {}\" from \"{value}\".", self.name),
+            unsupported: false,
+            problem: Problem::Invalid { name: self.name.to_owned(), value },
+        }
     }
 }
 
@@ -436,7 +622,11 @@ macro_rules! take_one {
 }
 
 fn missing(name: &str) -> BindError {
-    de::Error::custom(format_args!("Required parameter \"{name}\" was not provided"))
+    BindError {
+        message: format!("Required parameter \"{name}\" was not provided"),
+        unsupported: false,
+        problem: Problem::Missing(name.to_owned()),
+    }
 }
 
 impl<'de> de::Deserializer<'de> for Route<'_, '_> {
@@ -629,6 +819,35 @@ mod tests {
         assert_eq!((order.id, order.format), (7, None));
         let error = from_route::<String>(&parameters, &mut 2).unwrap_err();
         assert_eq!(error.message(), "Required parameter \"format\" was not provided from route.");
+    }
+
+    #[test]
+    fn one_parameter_binds_like_mvc() {
+        use ValueSource::{Header, Query, Route};
+        fn bind<T: DeserializeOwned>(source: ValueSource, values: &[&str]) -> Result<T, String> {
+            from_values(source, "p", values).map_err(|failure| match failure {
+                BindFailure::Missing { name } => format!("missing {name}"),
+                BindFailure::Invalid { name, value } => format!("invalid {name} '{value}'"),
+                other => format!("{other:?}"),
+            })
+        }
+        assert_eq!(bind::<i32>(Query, &["1", "x"]), Ok(1));
+        assert_eq!(bind::<i32>(Query, &[]), Err("missing p".into()));
+        assert_eq!(bind::<i32>(Query, &[""]), Err("invalid p ''".into()));
+        assert_eq!(bind::<i32>(Route, &["x"]), Err("invalid p 'x'".into()));
+        assert_eq!(bind::<Option<i32>>(Query, &[]), Ok(None));
+        assert_eq!(bind::<Option<i32>>(Query, &[" "]), Ok(None));
+        assert_eq!(bind::<Option<i32>>(Query, &["x"]), Err("invalid p 'x'".into()));
+        assert_eq!(bind::<String>(Query, &[" "]), Err("missing p".into()));
+        assert_eq!(bind::<Option<String>>(Query, &[""]), Ok(None));
+        assert_eq!(bind::<Sort>(Query, &["PRICE"]), Ok(Sort::Price));
+        assert_eq!(bind::<Id>(Query, &["5"]), Ok(Id(5)));
+        assert_eq!(bind::<Vec<i32>>(Query, &[]), Ok(vec![]));
+        assert_eq!(bind::<Vec<i32>>(Query, &["1", "2"]), Ok(vec![1, 2]));
+        assert_eq!(bind::<Vec<i32>>(Query, &["1", "z"]), Err("invalid p 'z'".into()));
+        assert_eq!(bind::<String>(Header, &["a, b", "c"]), Ok("a, b,c".into()));
+        let items: Vec<String> = bind(Header, &["a, \"b, c\"", ",d"]).unwrap();
+        assert_eq!(items, ["a", "b, c", "d"]);
     }
 
     #[test]

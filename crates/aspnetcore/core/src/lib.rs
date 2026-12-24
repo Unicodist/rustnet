@@ -35,6 +35,7 @@
 //! | `app.Urls` | [`WebApplication::urls`] |
 //! | `app.Use`, `app.Map(path, branch)`, `app.Run(handler)` | [`IApplicationBuilder`] (`run_terminal` is the last one) |
 //! | `app.MapGet`, `app.MapGroup`, ... | [`IEndpointRouteBuilder`] |
+//! | `builder.Services.AddControllers()`, `app.MapControllers()`, `[ApiController]` | [`MvcServiceCollectionExtensions`], [`ControllerEndpointRouteBuilderExtensions`], [`#[api_controller]`](api_controller) |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
 //!
 //! ## Addresses
@@ -84,6 +85,9 @@ pub use application::{ServerAddresses, WebApplication};
 pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplicationOptions};
 pub use rustnet_aspnetcore_diagnostics::*;
 pub use rustnet_aspnetcore_http::*;
+#[doc(hidden)]
+pub use rustnet_aspnetcore_mvc::__mvc;
+pub use rustnet_aspnetcore_mvc::*;
 pub use rustnet_aspnetcore_routing::*;
 pub use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
 pub use rustnet_extensions_hosting::*;

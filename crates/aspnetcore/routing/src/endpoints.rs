@@ -38,7 +38,8 @@ struct Entry {
     pattern: String,
     methods: Option<Vec<String>>,
     order: i32,
-    request_delegate: RequestDelegate,
+    /// An error is reported when the application starts.
+    request_delegate: Result<RequestDelegate>,
     body_parameters: usize,
     conventions: Arc<Conventions>,
 }
@@ -143,7 +144,7 @@ impl Entry {
                 "The handler of '{display_name}' has more than one parameter that reads the request body."
             )));
         }
-        let endpoint = Endpoint::new(Some(self.request_delegate.clone()), metadata, display_name);
+        let endpoint = Endpoint::new(Some(self.request_delegate.clone()?), metadata, display_name);
         Ok(Route {
             pattern,
             methods: self.methods.clone(),
@@ -232,12 +233,36 @@ impl EndpointRoutes {
         &self.source
     }
 
+    /// Maps a delegate, or the reason why there is none, which the
+    /// application reports when it starts. `None` stands for every method.
+    #[doc(hidden)]
+    pub fn add_delegate(
+        &self,
+        pattern: &str,
+        methods: Option<Vec<String>>,
+        order: i32,
+        request_delegate: Result<RequestDelegate>,
+    ) -> RouteHandlerBuilder {
+        self.add_entry(pattern, methods, order, request_delegate, 0)
+    }
+
     fn add(
         &self,
         pattern: &str,
         methods: Option<Vec<String>>,
         order: i32,
         request_delegate: RequestDelegate,
+        body_parameters: usize,
+    ) -> RouteHandlerBuilder {
+        self.add_entry(pattern, methods, order, Ok(request_delegate), body_parameters)
+    }
+
+    fn add_entry(
+        &self,
+        pattern: &str,
+        methods: Option<Vec<String>>,
+        order: i32,
+        request_delegate: Result<RequestDelegate>,
         body_parameters: usize,
     ) -> RouteHandlerBuilder {
         let conventions = Arc::<Conventions>::default();

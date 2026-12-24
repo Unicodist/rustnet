@@ -204,7 +204,8 @@ pub mod microsoft {
         /// `Microsoft.AspNetCore.Builder`
         pub mod builder {
             pub use rustnet_aspnetcore::{
-                ApplicationBuilder, ConfigureWebHostBuilder, DeveloperExceptionPageExtensions,
+                ApplicationBuilder, ConfigureWebHostBuilder, ControllerActionEndpointConventionBuilder,
+                ControllerEndpointRouteBuilderExtensions, DeveloperExceptionPageExtensions,
                 EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions,
                 ExceptionHandlerExtensions, ExceptionHandlerOptions, IApplicationBuilder, IEndpointConventionBuilder,
                 IEndpointRouteBuilder, RouteGroupBuilder, RouteHandlerBuilder, ServerAddresses,
@@ -246,9 +247,17 @@ pub mod microsoft {
             };
         }
 
-        /// `Microsoft.AspNetCore.Mvc`: where handler parameters come from.
+        /// `Microsoft.AspNetCore.Mvc`: controllers
+        /// ([`#[api_controller]`](mvc::api_controller)), and where the
+        /// parameters of minimal APIs come from.
         pub mod mvc {
-            pub use rustnet_aspnetcore::{FromBody, FromHeader, FromQuery, FromRoute, FromServices};
+            #[doc(hidden)]
+            pub use rustnet_aspnetcore::__mvc;
+            pub use rustnet_aspnetcore::{
+                ActionDescriptor, ActionResult, ApiBehaviorOptions, BindingSource, FromBody, FromHeader, FromQuery,
+                FromRoute, FromServices, IController, IMvcBuilder, MvcServiceCollectionExtensions, ParameterDescriptor,
+                api_controller,
+            };
         }
 
         /// `Microsoft.AspNetCore.Hosting.Server`: for writing a server.
@@ -410,9 +419,10 @@ pub mod microsoft {
 pub mod prelude {
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::builder::{
-        DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
-        EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
-        IApplicationBuilder, IEndpointRouteBuilder, StatusCodePagesExtensions, WebApplication, WebApplicationBuilder,
+        ControllerEndpointRouteBuilderExtensions, DeveloperExceptionPageExtensions,
+        EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions,
+        ExceptionHandlerOptions, IApplicationBuilder, IEndpointRouteBuilder, StatusCodePagesExtensions, WebApplication,
+        WebApplicationBuilder,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::diagnostics::{
@@ -424,7 +434,10 @@ pub mod prelude {
         RequestDelegate, Results, StatusCodes,
     };
     #[cfg(feature = "aspnetcore")]
-    pub use crate::microsoft::asp_net_core::mvc::{FromBody, FromHeader, FromQuery, FromRoute, FromServices};
+    pub use crate::microsoft::asp_net_core::mvc::{
+        ActionResult, FromBody, FromHeader, FromQuery, FromRoute, FromServices, MvcServiceCollectionExtensions,
+        api_controller,
+    };
     #[cfg(feature = "efcore-in-memory")]
     pub use crate::microsoft::entity_framework_core::InMemoryDbContextOptionsExtensions;
     #[cfg(feature = "efcore")]
