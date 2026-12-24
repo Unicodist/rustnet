@@ -41,6 +41,8 @@ mod escape;
 mod host;
 mod parser;
 mod resolve;
+#[cfg(feature = "serde")]
+mod serialization;
 mod syntax;
 
 use std::cmp::Ordering;

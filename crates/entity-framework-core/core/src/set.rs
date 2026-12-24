@@ -1,6 +1,7 @@
 //! `DbSet`
 
 use std::fmt;
+use std::ops::Deref;
 use std::sync::Arc;
 
 use rustnet_collections::List;
@@ -11,22 +12,28 @@ use crate::change_tracking::EntityEntry;
 use crate::change_tracking::state_manager::Key;
 use crate::context::{ContextInner, DbContext};
 use crate::entity::{Entity, Tracked};
+use crate::errors::check_has_key;
 use crate::metadata::EntityType;
+use crate::query::{QueryResult, Queryable, Rows};
 use crate::storage::Query;
 use crate::value::{DbType, DbValue, KeyValues, convert_key};
 
 /// `DbSet<TEntity>`: the entities of one type in a context, usually a field
 /// of the context.
+///
+/// It is also the [query](Queryable) for all of them, so it has the methods of
+/// [`Queryable`]: `db.blogs.where_(|b| b.rating.gt(3)).to_list_async()`.
 pub struct DbSet<T> {
     context: DbContext,
     entity_type: Arc<EntityType>,
-    _entity: std::marker::PhantomData<fn() -> T>,
+    query: Queryable<T>,
 }
 
 impl<T: Entity> DbSet<T> {
     pub(crate) fn new(context: Arc<ContextInner>) -> Result<Self> {
         let entity_type = context.entity_type::<T>()?.clone();
-        Ok(Self { context: DbContext { inner: context }, entity_type, _entity: std::marker::PhantomData })
+        let query = Queryable::all(context.clone(), entity_type.clone());
+        Ok(Self { context: DbContext { inner: context }, entity_type, query })
     }
 
     /// `EntityType`: the type and how it maps to its table.
@@ -112,6 +119,7 @@ impl<T: Entity> DbSet<T> {
     }
 
     pub(crate) async fn find(&self, key: Vec<DbValue>, token: &CancellationToken) -> Result<Option<Tracked<T>>> {
+        check_has_key(&self.entity_type)?;
         // A key with a null, or a number that its type can't hold, matches no row.
         let Some(key) = self.convert_key(key)? else { return Ok(None) };
         let lookup = Key::new(key.clone());
@@ -127,7 +135,8 @@ impl<T: Entity> DbSet<T> {
         }
         let query = Query::by_key(self.entity_type.clone(), key);
         let rows = self.context.inner.query(&query, token).await?;
-        Ok(self.track_rows(rows)?.into_iter().next())
+        let rows = Rows { context: &self.context.inner, entity_type: &self.entity_type, rows };
+        Ok(Tracked::from_rows(rows)?.into_iter().next())
     }
 
     fn convert_key(&self, key: Vec<DbValue>) -> Result<Option<Vec<DbValue>>> {
@@ -177,35 +186,19 @@ impl<T: Entity> DbSet<T> {
         }
         Ok(exists.then_some(converted))
     }
+}
 
-    /// `ToListAsync()`: reads all entities. Entities that the context tracks
-    /// already are returned as they are, with their changes.
-    pub async fn to_list_async(&self) -> Result<List<Tracked<T>>> {
-        self.to_list_async_with_token(&CancellationToken::default()).await
-    }
+impl<T> Deref for DbSet<T> {
+    type Target = Queryable<T>;
 
-    /// `ToListAsync(cancellationToken)`
-    pub async fn to_list_async_with_token(&self, token: &CancellationToken) -> Result<List<Tracked<T>>> {
-        let query = Query::all(self.entity_type.clone());
-        let rows = self.context.inner.query(&query, token).await?;
-        self.track_rows(rows)
-    }
-
-    fn track_rows(&self, rows: Vec<Vec<DbValue>>) -> Result<List<Tracked<T>>> {
-        let mut state = self.context.inner.state.lock();
-        rows.into_iter()
-            .map(|row| {
-                let cell =
-                    state.track_row(&self.entity_type, row, |v| Ok(Tracked::new(T::from_values(v)?).as_cell()))?;
-                Ok(Tracked::from_cell(&cell).expect("the entity type determines the type of its entities"))
-            })
-            .collect()
+    fn deref(&self) -> &Queryable<T> {
+        &self.query
     }
 }
 
 impl<T> Clone for DbSet<T> {
     fn clone(&self) -> Self {
-        Self { context: self.context.clone(), entity_type: self.entity_type.clone(), _entity: std::marker::PhantomData }
+        Self { context: self.context.clone(), entity_type: self.entity_type.clone(), query: self.query.clone() }
     }
 }
 

@@ -670,3 +670,47 @@ async fn transactions_are_an_error() -> Result<()> {
     assert_eq!(db.save_changes_async().await?, 1);
     Ok(())
 }
+
+// That queries return the same as SQLite is tested in the SQLite crate.
+#[tokio::test]
+async fn queries_report_errors_of_calculations() -> Result<()> {
+    let fixture = Fixture::with_blogs(&["a", "b"]).await?;
+    let db = fixture.context();
+    let error = db.blogs.where_(|b| (b.blog_id / 0).eq(1)).load_async().await.unwrap_err();
+    assert!(error.is(&ExceptionKind::DivideByZeroException));
+    let error = db.blogs.any_async(|b| (b.blog_id * i32::MAX).gt(1)).await.unwrap_err();
+    assert!(error.is(&ExceptionKind::OverflowException));
+    let error = db.blogs.max_async(|b| (b.blog_id.cast::<f64>() * 1e300).cast::<i64>()).await.unwrap_err();
+    assert!(error.is(&ExceptionKind::OverflowException));
+    // As in C#, the right side isn't looked at when the left one decides.
+    assert!(!db.blogs.any_async(|b| b.blog_id.gt(5).and((b.blog_id / 0).eq(1))).await?);
+    assert!(db.blogs.to_query_string().unwrap_err().message().starts_with("There is no query string"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn not_a_number_equals_nothing() -> Result<()> {
+    #[derive(Entity, Default)]
+    struct Reading {
+        id: i32,
+        value: f64,
+    }
+    #[derive(DbContext)]
+    struct Readings {
+        context: DbContext,
+        readings: DbSet<Reading>,
+    }
+    let options = DbContextOptionsBuilder::new()
+        .use_in_memory_database_with("readings", |o| o.database_root(&InMemoryDatabaseRoot::new()))
+        .options();
+    let db = Readings::new(options)?;
+    db.readings.add_range([1.0, f64::NAN, -1.0].map(|value| Reading { value, ..Default::default() }))?;
+    db.save_changes_async().await?;
+    assert_eq!(db.readings.count_where_async(|r| r.value.eq(r.value)).await?, 2);
+    assert_eq!(db.readings.count_where_async(|r| r.value.ne(r.value)).await?, 1);
+    assert_eq!(db.readings.count_where_async(|r| r.value.le(1.0)).await?, 2);
+    assert_eq!(db.readings.count_where_async(|r| !r.value.le(1.0)).await?, 1);
+    let sorted = db.readings.order_by(|r| r.value).to_array_async().await?;
+    assert_eq!(sorted.iter().map(|r| r.read().id).collect::<Vec<_>>(), [2, 3, 1]);
+    Ok(())
+}

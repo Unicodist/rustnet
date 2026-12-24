@@ -27,6 +27,12 @@ default = [
     "logging",
     "logging-configuration",
 ]
+## serde support for `Guid`, `DateTime`, `Decimal`, `TimeSpan`, `Uri` and the other value
+## types, in the formats of `System.Text.Json`; on with `configuration`
+serde = ["rustnet-system/serde", "rustnet-uri?/serde"]
+## `serde`, and `Decimal` as an exact number in `serde_json`; on with `http-json`
+## and `aspnetcore`
+json = ["serde", "rustnet-system/json"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
 ## `System.Collections.Immutable` (persistent collections)
@@ -57,6 +63,7 @@ options = ["dependency-injection", "primitives", "dep:rustnet-extensions-options
 ## `ConfigurationManager`, sections, in-memory and chained providers, serde binding.
 configuration = [
     "primitives",
+    "serde",
     "dep:rustnet-extensions-configuration",
     "dep:rustnet-extensions-configuration-binder",
 ]
@@ -110,7 +117,7 @@ hosting = [
 http = ["threading", "uri", "dep:rustnet-net-http"]
 ## `System.Net.Http.Json`: `get_from_json_async`, `post_as_json_async`, `JsonContent`, over
 ## serde types (add `serde` with its `derive` feature to your crate); implies `http`.
-http-json = ["http", "dep:rustnet-net-http-json"]
+http-json = ["http", "json", "dep:rustnet-net-http-json"]
 ## `Microsoft.Extensions.Http`: `IHttpClientFactory`, `services.add_http_client_named(...)`,
 ## typed clients, handler lifetimes and request logging; implies `http` and `logging`.
 http-client-factory = ["http", "logging", "dep:rustnet-extensions-http"]
@@ -125,7 +132,7 @@ efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
 efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-entity-framework-core-sqlite/bundled"]
 ## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing and minimal APIs
 ## (`app.map_get(...)`) on the Kestrel server; implies `hosting`
-aspnetcore = ["hosting", "dep:rustnet-aspnetcore"]
+aspnetcore = ["hosting", "json", "dep:rustnet-aspnetcore"]
 ## `Microsoft.AspNetCore.Authentication.JwtBearer` and `Microsoft.IdentityModel`: `add_jwt_bearer()`,
 ## and creating and validating JSON Web Tokens; implies `aspnetcore`
 aspnetcore-jwt-bearer = ["aspnetcore", "dep:rustnet-aspnetcore-authentication-jwt-bearer"]
@@ -248,6 +255,11 @@ harness = false
 [[bench]]
 name = "system_decimal"
 harness = false
+
+[[bench]]
+name = "system_json"
+harness = false
+required-features = ["json"]
 
 [[bench]]
 name = "system_time"

@@ -50,6 +50,8 @@
 //! }
 //! ```
 //!
+//! Every key must be valid base64, or all requests fail.
+//!
 //! Also read: `ValidIssuers`, `ValidAudience`, `ValidateIssuer`,
 //! `ValidateAudience`, `MapInboundClaims`, `SaveToken`, `IncludeErrorDetails`
 //! and `Challenge`. Keep keys out of source control: use environment

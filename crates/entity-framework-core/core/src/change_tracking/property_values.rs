@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use rustnet_system::Result;
 
-use crate::entity::{Entity, MemberExpression};
+use crate::entity::Entity;
 use crate::errors::property_not_found;
 use crate::metadata::EntityType;
+use crate::query::MemberExpression;
 use crate::value::{DbValue, PropertyValue};
 
 /// `PropertyValues`: a copy of the values of an entity: the current ones, the

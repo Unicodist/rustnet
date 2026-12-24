@@ -7,8 +7,9 @@ use std::time::Duration;
 use rustnet_net_http::headers::MediaTypeHeaderValue;
 use rustnet_net_http::*;
 use rustnet_net_http_json::*;
-use rustnet_system::{Encoding, Exception, ExceptionKind};
+use rustnet_system::{DateOnly, DateTimeOffset, Decimal, Encoding, Exception, ExceptionKind, Guid, decimal};
 use rustnet_threading::CancellationTokenSource;
+use rustnet_uri::Uri;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -207,6 +208,35 @@ async fn errors_say_where() {
     }
     // Not a JsonException.
     assert_eq!(Exception::new("x").with_data("Path", "$").path(), None);
+}
+
+#[tokio::test]
+async fn system_types() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Order {
+        id: Guid,
+        placed: DateTimeOffset,
+        due: Option<DateOnly>,
+        total: Decimal,
+        link: Uri,
+    }
+
+    let text = r#"{"id":"0f8fad5b-d9cb-469f-a165-70867728950e","placed":"2026-12-24T10:32:09.5+05:45","due":null,"total":0.1234567890123456789012345600,"link":"/orders/7"}"#;
+    let order: Order = content(text).read_from_json_async().await.unwrap();
+    assert_eq!(order.total, decimal!(0.1234567890123456789012345600));
+    assert_eq!(HttpContent::from(JsonContent::create(&order).unwrap()).read_as_string_async().await.unwrap(), text);
+
+    let bad = text.replace("0.1234567890123456789012345600", "true");
+    let ex = content(&bad).read_from_json_async::<Order>().await.unwrap_err();
+    assert_eq!((ex.path(), ex.line_number()), (Some("$.total"), Some(0)), "{ex}");
+    let bad = text.replace("2026-12-24T", "24.12.2026 ");
+    let ex = content(&bad).read_from_json_async::<Order>().await.unwrap_err();
+    assert_eq!(ex.path(), Some("$.placed"), "{ex}");
+    assert!(ex.message().starts_with("The JSON value could not be converted to System.DateTimeOffset. Path"), "{ex}");
+    let ex = content("[1.5, 1e40]").read_from_json_async::<Vec<Decimal>>().await.unwrap_err();
+    assert_eq!((ex.path(), ex.line_number()), (Some("$[1]"), Some(0)), "{ex}");
+    let ex = content("1e40").read_from_json_async::<Decimal>().await.unwrap_err();
+    assert_eq!((ex.path(), ex.line_number()), (Some("$"), Some(0)), "{ex}");
 }
 
 #[tokio::test]

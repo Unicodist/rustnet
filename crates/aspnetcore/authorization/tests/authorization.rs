@@ -127,6 +127,10 @@ async fn endpoints_and_groups_require_what_they_say() {
         app.map_get("/in-place", || "p").require_authorization_with(|policy| policy.require_user_name("Ada"));
         app.map_get("/missing", || "never").require_authorization_policy("Missing");
         app.map_get("/broken", || "never").require_authorization_with(|policy| policy);
+        let role = || AuthorizationPolicyBuilder::new().require_role(["boss"]).build();
+        app.map_get("/metadata", || "m").with_metadata(role().unwrap());
+        app.map_get("/shared", || "m").with_metadata(Arc::new(role().unwrap()));
+        app.map_get("/result", || "m").with_metadata(role());
         app.map_get("/commas", || "never").require_authorization_data(AuthorizeAttribute::with_roles(" , "));
         let group = app.map_group("/group");
         group.require_authorization_with(|policy| policy.require_role(["boss"]));
@@ -144,6 +148,9 @@ async fn endpoints_and_groups_require_what_they_say() {
         ("/in-place", 401, 403, 403, 200),
         ("/missing", 500, 500, 500, 500),
         ("/broken", 500, 500, 500, 500),
+        ("/metadata", 401, 403, 403, 200),
+        ("/shared", 401, 403, 403, 200),
+        ("/result", 401, 403, 403, 200),
         ("/commas", 500, 500, 500, 500),
         ("/group/both", 401, 403, 403, 200),
         ("/group/free", 200, 200, 200, 200),
@@ -170,7 +177,8 @@ async fn endpoints_never_run_unchecked() {
         app.map_get("/in-place", || "never").require_authorization_with(|policy| policy.require_role(["a"]));
         app.map_get("/broken", || "never").require_authorization_with(|policy| policy);
         let policy = AuthorizationPolicyBuilder::new().require_authenticated_user().build().unwrap();
-        app.map_get("/metadata", || "never").with_metadata(policy);
+        app.map_get("/metadata", || "never").with_metadata(policy.clone());
+        app.map_get("/shared", || "never").with_metadata(Arc::new(policy));
         app.map_get("/open", || "open");
     };
     let none = |_: &mut ServiceCollection| {};
@@ -180,7 +188,7 @@ async fn endpoints_never_run_unchecked() {
         (&plain, &["authentication", "authorization", "routing", "endpoints"]),
     ] {
         let app = try_start(services, map, order).unwrap();
-        for path in ["/plain", "/in-place", "/broken", "/metadata"] {
+        for path in ["/plain", "/in-place", "/broken", "/metadata", "/shared"] {
             assert_eq!(app.status(path, "Ada a").await, 500, "{path}");
         }
         assert_eq!(app.status("/open", "").await, 200);

@@ -8,7 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rustnet-system.workspace = true
+rustnet-system = { workspace = true, features = ["json"] }
 rustnet-threading.workspace = true
 rustnet-security-claims.workspace = true
 rustnet-extensions-dependency-injection-abstractions.workspace = true
@@ -25,6 +25,7 @@ tokio = { workspace = true, features = ["io-util", "rt"] }
 tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 
 [dev-dependencies]
+rustnet-uri = { workspace = true, features = ["serde"] }
 rustnet-extensions-dependency-injection.workspace = true
 http-body-util = "0.1.2"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "time", "sync"] }

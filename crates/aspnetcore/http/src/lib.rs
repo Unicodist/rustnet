@@ -29,7 +29,9 @@
 //! - A header, query or route value is a `String`; repeated ones are read
 //!   with `get_values` instead of `StringValues`.
 //! - The names in JSON come from `serde` attributes
-//!   (`#[serde(rename_all = "camelCase")]` gives .NET's web defaults).
+//!   (`#[serde(rename_all = "camelCase")]` gives .NET's web defaults). The
+//!   values of `System` types (`Guid`, `DateTime`, `DateOnly`, `Decimal`, ...)
+//!   look as `System.Text.Json` writes them.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -57,7 +59,7 @@ pub use collections::{QueryCollection, RouteValueDictionary};
 pub use context::{ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary};
 pub use endpoint::{AllowAnonymousAttribute, AuthorizeAttribute, Endpoint, EndpointMetadataCollection};
 #[doc(hidden)]
-pub use endpoint::{AuthorizationInvoked, AuthorizationRequired, set_authorization_policy_type};
+pub use endpoint::{AuthorizationInvoked, add_authorization_policy_type};
 pub use error::{BadHttpRequestExceptionExt, bad_http_request_exception};
 pub use headers::HeaderDictionary;
 /// The request method, `HttpMethods` in .NET.

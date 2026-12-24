@@ -1,6 +1,7 @@
 //! `Endpoint` and `EndpointMetadataCollection`.
 
 use crate::RequestDelegate;
+use parking_lot::Mutex;
 use std::any::{Any, TypeId};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -10,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 #[derive(Clone, Default)]
 pub struct EndpointMetadataCollection {
     items: Vec<Arc<dyn Any + Send + Sync>>,
+    requires_authorization: bool,
 }
 
 impl EndpointMetadataCollection {
@@ -20,11 +22,15 @@ impl EndpointMetadataCollection {
 
     /// Adds a value. Later values win in [`get_metadata`](Self::get_metadata).
     pub fn add<T: Send + Sync + 'static>(&mut self, metadata: T) {
+        let added = TypeId::of::<T>();
+        self.requires_authorization |=
+            added == TypeId::of::<AuthorizeAttribute>() || POLICY_TYPES.lock().contains(&added);
         self.items.push(Arc::new(metadata));
     }
 
     /// Adds the values of `other` after these.
     pub fn extend(&mut self, other: &EndpointMetadataCollection) {
+        self.requires_authorization |= other.requires_authorization;
         self.items.extend(other.items.iter().cloned());
     }
 
@@ -42,12 +48,7 @@ impl EndpointMetadataCollection {
     /// must not run before it was checked.
     #[doc(hidden)]
     pub fn requires_authorization(&self) -> bool {
-        let policy = POLICY_TYPE.get();
-        self.items.iter().any(|item| {
-            item.is::<AuthorizeAttribute>()
-                || item.is::<AuthorizationRequired>()
-                || policy.is_some_and(|policy| (**item).type_id() == *policy)
-        })
+        self.requires_authorization
     }
 
     /// `Count`
@@ -98,21 +99,18 @@ impl AuthorizeAttribute {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AllowAnonymousAttribute;
 
-/// The type of authorization policies, which another crate defines. Set
-/// before there can be a policy.
-static POLICY_TYPE: OnceLock<TypeId> = OnceLock::new();
+/// The types that hold authorization policies, which another crate defines.
+/// It adds them before there can be a value of one.
+static POLICY_TYPES: Mutex<Vec<TypeId>> = Mutex::new(Vec::new());
 
-/// Tells [`EndpointMetadataCollection::requires_authorization`] about `T`.
+/// Makes endpoints with metadata of type `T` require authorization.
 #[doc(hidden)]
-pub fn set_authorization_policy_type<T: Send + Sync + 'static>() {
-    POLICY_TYPE.get_or_init(TypeId::of::<T>);
+pub fn add_authorization_policy_type<T: Send + Sync + 'static>() {
+    let mut types = POLICY_TYPES.lock();
+    if !types.contains(&TypeId::of::<T>()) {
+        types.push(TypeId::of::<T>());
+    }
 }
-
-/// Metadata that says an endpoint has an authorization policy of its own, so
-/// that it never runs without the middleware that checks it.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct AuthorizationRequired;
 
 /// The feature that says authorization middleware has run for this endpoint.
 #[doc(hidden)]

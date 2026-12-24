@@ -5,7 +5,7 @@ use crate::{
     DenyAnonymousAuthorizationRequirement, IAuthorizationPolicyProvider, IAuthorizationRequirement,
     NameAuthorizationRequirement, RolesAuthorizationRequirement,
 };
-use rustnet_aspnetcore_http::{AuthorizeAttribute, set_authorization_policy_type};
+use rustnet_aspnetcore_http::{AuthorizeAttribute, add_authorization_policy_type};
 use rustnet_system::{Exception, Result};
 use std::sync::Arc;
 
@@ -191,6 +191,11 @@ impl AuthorizationPolicyBuilder {
     /// `Build()`: fails without requirements, since such a policy would
     /// refuse nobody.
     pub fn build(self) -> Result<AuthorizationPolicy> {
+        // Endpoints with the result as metadata, unwrapped or not, never run
+        // without authorization.
+        add_authorization_policy_type::<AuthorizationPolicy>();
+        add_authorization_policy_type::<Arc<AuthorizationPolicy>>();
+        add_authorization_policy_type::<Result<AuthorizationPolicy>>();
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -201,9 +206,6 @@ impl AuthorizationPolicyBuilder {
                  require_authenticated_user() to require authentication.",
             ));
         }
-        // Policies can be endpoint metadata: such an endpoint never runs
-        // without authorization.
-        set_authorization_policy_type::<AuthorizationPolicy>();
         Ok(AuthorizationPolicy { inner: Arc::new(Inner { requirements, authentication_schemes }) })
     }
 }

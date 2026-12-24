@@ -12,10 +12,6 @@ use rustnet_security_claims::{ClaimsIdentity, ClaimsPrincipal};
 use rustnet_system::{Exception, Result};
 use std::sync::Arc;
 
-/// Metadata for a policy that could not be built: the endpoint must not run.
-#[derive(Debug)]
-pub(crate) struct InvalidPolicy(pub Exception);
-
 pub(crate) struct AuthorizationMiddleware {
     next: RequestDelegate,
     policies: Arc<dyn IAuthorizationPolicyProvider>,
@@ -73,11 +69,14 @@ impl AuthorizationMiddleware {
             return Ok(cached.policy.clone());
         }
         let metadata = endpoint.metadata();
-        if let Some(InvalidPolicy(error)) = metadata.get_metadata() {
-            return Err(error.clone());
-        }
         let data: Vec<AuthorizeAttribute> = metadata.get_ordered_metadata().cloned().collect();
-        let policies: Vec<AuthorizationPolicy> = metadata.get_ordered_metadata().cloned().collect();
+        // The types `AuthorizationPolicyBuilder::build` announces.
+        let mut policies: Vec<AuthorizationPolicy> = metadata.get_ordered_metadata().cloned().collect();
+        policies.extend(metadata.get_ordered_metadata::<Arc<AuthorizationPolicy>>().map(|policy| (**policy).clone()));
+        for policy in metadata.get_ordered_metadata::<Result<AuthorizationPolicy>>() {
+            // One with a mistake: the endpoint must not run.
+            policies.push(policy.clone()?);
+        }
         let policy = AuthorizationPolicy::combine_async(&*self.policies, &data, &policies).await?;
         if self.policies.allows_caching_policies() {
             let _ = cache.set(Arc::new(CachedPolicy { provider: self.policies.clone(), policy: policy.clone() }));

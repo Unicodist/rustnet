@@ -1,11 +1,11 @@
 //! Registration, middleware and endpoint conventions.
 
-use crate::middleware::{AuthorizationMiddleware, InvalidPolicy};
+use crate::middleware::AuthorizationMiddleware;
 use crate::{
     AllowAnonymousAttribute, AuthorizationOptions, AuthorizationPolicyBuilder, AuthorizationService,
     AuthorizeAttribute, DefaultAuthorizationPolicyProvider, IAuthorizationPolicyProvider,
 };
-use rustnet_aspnetcore_http::{AuthorizationRequired, IApplicationBuilder, RequestDelegate};
+use rustnet_aspnetcore_http::{IApplicationBuilder, RequestDelegate};
 use rustnet_aspnetcore_routing::{EndpointConventionBuilderExtensions, IEndpointConventionBuilder};
 use rustnet_extensions_dependency_injection_abstractions::{ServiceCollection, ServiceProviderExt};
 use rustnet_extensions_options::OptionsServiceCollectionExtensions;
@@ -85,16 +85,13 @@ pub trait AuthorizationEndpointConventionBuilderExtensions: IEndpointConventionB
     }
 
     /// `RequireAuthorization(policy => ...)`: requires a policy made in
-    /// place.
+    /// place. To use one [`AuthorizationPolicy`](crate::AuthorizationPolicy)
+    /// for several endpoints, add it with `with_metadata(policy)`.
     fn require_authorization_with(
         &self,
         configure: impl FnOnce(AuthorizationPolicyBuilder) -> AuthorizationPolicyBuilder,
     ) -> &Self {
-        self.with_metadata(AuthorizationRequired);
-        match configure(AuthorizationPolicyBuilder::new()).build() {
-            Ok(policy) => self.with_metadata(policy),
-            Err(error) => self.with_metadata(InvalidPolicy(error)),
-        }
+        self.with_metadata(configure(AuthorizationPolicyBuilder::new()).build())
     }
 
     /// `RequireAuthorization(authorizeData)`: as with `[Authorize(...)]`.

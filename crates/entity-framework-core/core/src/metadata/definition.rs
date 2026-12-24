@@ -12,13 +12,14 @@ pub struct EntityDefinition {
     pub(crate) name: &'static str,
     pub(crate) table: Option<&'static str>,
     pub(crate) schema: Option<&'static str>,
+    pub(crate) is_keyless: bool,
     pub(crate) properties: Vec<PropertyDefinition>,
 }
 
 impl EntityDefinition {
     /// A type with its name and its properties, in the order of their indexes.
     pub fn new(name: &'static str, properties: Vec<PropertyDefinition>) -> Self {
-        Self { name, table: None, schema: None, properties }
+        Self { name, table: None, schema: None, is_keyless: false, properties }
     }
 
     /// `[Table(name)]`
@@ -30,6 +31,12 @@ impl EntityDefinition {
     /// `[Table(Schema = name)]`
     pub fn schema(mut self, name: &'static str) -> Self {
         self.schema = Some(name);
+        self
+    }
+
+    /// `[Keyless]`
+    pub fn keyless(mut self) -> Self {
+        self.is_keyless = true;
         self
     }
 }

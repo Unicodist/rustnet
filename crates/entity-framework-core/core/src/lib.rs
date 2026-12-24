@@ -41,6 +41,9 @@
 //! | `class BloggingContext : DbContext` | a struct with a [`DbContext`](struct@DbContext) field and [`#[derive(DbContext)]`](IDbContext) |
 //! | `protected override void OnModelCreating(ModelBuilder b)` | `fn on_model_creating(b: &mut ModelBuilder) -> Result<()>` in an `impl` of the context |
 //! | `DbSet<Blog>`: `Add`, `Attach`, `Update`, `Remove`, `FindAsync`, `ToListAsync` | [`DbSet<Blog>`](DbSet), same names |
+//! | `db.Blogs.Where(b => b.Rating > 3).OrderBy(b => b.Url).ToListAsync()` | `db.blogs.where_(\|b\| b.rating.gt(3)).order_by(\|b\| b.url).to_list_async()`; see [`Queryable`] and [`Expression`] |
+//! | `db.Blogs.AsNoTracking()` | [`db.blogs.as_no_tracking()`](Queryable::as_no_tracking), which returns plain `Blog`s |
+//! | `db.Blogs.CountAsync(b => ...)`, `AnyAsync(b => ...)`, `FirstAsync(b => ...)` | [`count_where_async`](Queryable::count_where_async), [`any_async`](Queryable::any_async), [`first_where_async`](Queryable::first_where_async) |
 //! | `context.SaveChangesAsync()` | [`save_changes_async`](DbContext::save_changes_async) |
 //! | `blog.Url = "..."` | `blog.write().url = ...`; see [`Tracked`] |
 //! | `context.Entry(blog).Property(b => b.Url).IsModified = true` | `context.entry(&blog)?.property(\|b\| b.url).set_is_modified(true)?` |
@@ -89,8 +92,22 @@
 //! # Ok(()) }
 //! ```
 //!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! # #[derive(Entity)]
+//! # struct Person { id: i32, name: String }
+//! # fn example(people: &DbSet<Person>) {
+//! people.where_(|p| p.name.gt(3)); // error: `{integer}` can't be compared with a `String` in this query
+//! # }
+//! ```
+//!
 //! ## Differences from .NET
 //!
+//! - Values in a query are sent as parameters, also literals. Only when `is_in`
+//!   gets more values than the database allows parameters, they are quoted in
+//!   the SQL; logs don't show them unless sensitive data logging is on.
+//! - A condition that compares with null is `false` everywhere, as in C#. .NET
+//!   lets the null of SQL through in some places, such as `!(b.Rating > 3)`.
 //! - Tables and columns are named after the fields as they are: `blogs` and
 //!   `blog_id`, not `Blogs` and `BlogId`. For a database made by .NET, use
 //!   `#[table("Blogs")]` and `#[column("BlogId")]`.
@@ -102,8 +119,7 @@
 //! - Methods that access the database are asynchronous only.
 //! - The model is built when the first context is created, not when it is
 //!   first used, so mistakes in it are errors of `new`.
-//! - Not implemented yet: queries other than `find_async` and `to_list_async`,
-//!   relationships, value converters, shadow properties, inheritance, owned
+//! - Not implemented yet: `select`, joins and grouping, relationships, value converters, shadow properties, inheritance, owned
 //!   types, interceptors and migrations. See `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
@@ -119,6 +135,7 @@ mod errors;
 pub mod metadata;
 mod options;
 mod property_set;
+pub mod query;
 mod service_collection;
 mod set;
 pub mod storage;
@@ -126,10 +143,11 @@ mod value;
 
 pub use change_tracking::EntityState;
 pub use context::{DatabaseFacade, DbContext, DbContextTransaction, IDbContext};
-pub use entity::{Entity, MemberExpression, MemberSelection, Tracked};
+pub use entity::{Entity, MemberSelection, Tracked};
 pub use metadata::ModelBuilder;
 pub use options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
 pub use property_set::PropertySet;
+pub use query::{Expression, MemberExpression, Queryable};
 pub use service_collection::{EntityFrameworkServiceCollectionExtensions, IDbContextFactory};
 pub use set::DbSet;
 pub use value::{DbType, DbValue, KeyValues, PropertyValue};
