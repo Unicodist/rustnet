@@ -3,6 +3,7 @@
 //! They are traits of their own because a [`StreamReader`](crate::StreamReader)
 //! also works over plain `std::io::Read` values, which only block.
 
+use crate::io_future::Cooperate;
 use crate::{IoFuture, TextReader, TextWriter};
 use rustnet_system::Result;
 use rustnet_threading::CancellationToken;
@@ -71,7 +72,9 @@ pub trait AsyncTextReader: TextReader {
     {
         IoFuture::new(async move {
             let mut total = 0;
+            let mut cooperate = Cooperate::default();
             while total < count {
+                cooperate.step().await;
                 match self.read_async(buffer, count - total).await? {
                     0 => break,
                     n => total += n,

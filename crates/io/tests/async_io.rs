@@ -660,3 +660,144 @@ fn runtime_shutdown_keeps_buffered_writes() -> Result<()> {
     assert_eq!(File::read_all_text(&p)?, "buffered");
     Ok(())
 }
+
+#[tokio::test]
+async fn abandoned_flush_is_not_written_twice() -> Result<()> {
+    let sb = Sandbox::new();
+    let p = sb.path("f");
+    for end in 0..4 {
+        let file = FileStream::new(&p, FileMode::Create)?;
+        let mut stream = BufferedStream::with_buffer_size(file, 64 * 1024)?;
+        stream.write_async(&[1; 10_000]).await?;
+        abandon(stream.flush_async());
+        assert_eq!(stream.position()?, 10_000);
+        assert_eq!(stream.length()?, 10_000);
+        match end {
+            0 => drop(stream),
+            1 => stream.dispose_async().await,
+            2 => drop(stream.into_inner()?),
+            _ => {
+                stream.write_async(b"!").await?;
+                stream.dispose();
+                assert_eq!(File::read_all_bytes(&p)?.pop(), Some(b'!'));
+                continue;
+            }
+        }
+        assert_eq!(File::read_all_bytes(&p)?.len(), 10_000);
+    }
+    // A stream that had not started writing still gets everything.
+    let mut slow = Slow::new(b"", 100);
+    let mut stream = BufferedStream::new(&mut slow)?;
+    stream.write_async(b"kept").await?;
+    abandon(stream.flush_async());
+    drop(stream);
+    assert_eq!(slow.inner.to_array(), b"kept");
+    Ok(())
+}
+
+#[tokio::test]
+async fn positions_and_lengths_after_an_abandoned_flush() -> Result<()> {
+    let mut stream = BufferedStream::new(Slow::new(&[5; 9000], 9000))?;
+    stream.read_exactly_async(&mut [0; 4]).await?;
+    abandon(stream.flush_async());
+    assert_eq!(stream.position()?, 4);
+    stream.read_exactly_async(&mut [0; 4]).await?;
+    assert_eq!(stream.position()?, 8);
+
+    let sb = Sandbox::new();
+    let mut file = FileStream::new(&sb.path("f"), FileMode::Create)?;
+    file.write_async(&[1; 100]).await?;
+    abandon(file.flush_async());
+    assert_eq!((file.position()?, file.length()?), (100, 100));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn disposing_a_buffered_pipe_does_not_wait() -> Result<()> {
+    let sb = Sandbox::new();
+    let p = sb.path("fifo");
+    assert!(std::process::Command::new("mkfifo").arg(&p).status()?.success());
+    let open = || FileStream::with_access(&p, FileMode::Open, FileAccess::ReadWrite);
+    let mut keep = std::fs::OpenOptions::new().read(true).write(true).open(&p)?;
+    let mut stream = BufferedStream::new(open()?)?;
+    abandon(stream.read_async(&mut [0; 4]));
+    drop(stream);
+    let mut stream = BufferedStream::new(open()?)?;
+    abandon(stream.read_async(&mut [0; 4]));
+    stream.dispose_async().await;
+    // Unblock the pool threads, each of which takes up to 4096 bytes.
+    keep.write_all(&[0; 8192])?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn chained_tokens_all_cancel() -> Result<()> {
+    for which in 0..3 {
+        let sources = [(); 3].map(|()| CancellationTokenSource::new());
+        let never = IoFuture::<()>::new(std::future::pending());
+        let operation = sources.iter().fold(never, |f, s| f.with_token(&s.token()));
+        sources[which].cancel_after(Duration::from_millis(5))?;
+        assert_eq!(operation.await.unwrap_err().kind(), &ExceptionKind::TaskCanceledException);
+    }
+    Ok(())
+}
+
+/// Never ends and never waits.
+struct Endless;
+
+impl Read for Endless {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        buf.fill(b'x');
+        Ok(buf.len().min(64))
+    }
+}
+impl Write for Endless {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Seek for Endless {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+impl IDisposable for Endless {
+    fn dispose(&mut self) {}
+}
+impl Stream for Endless {
+    fn can_read(&self) -> bool {
+        true
+    }
+    fn can_write(&self) -> bool {
+        true
+    }
+    fn can_seek(&self) -> bool {
+        false
+    }
+    fn length(&self) -> Result<u64> {
+        Err(rustnet_system::Exception::not_supported("Endless"))
+    }
+    fn position(&self) -> Result<u64> {
+        self.length()
+    }
+    fn set_length(&mut self, _: u64) -> Result<()> {
+        self.length().map(drop)
+    }
+}
+
+/// On one thread, so the timer needs the loops to yield.
+#[tokio::test]
+async fn loops_that_never_wait_can_be_canceled() -> Result<()> {
+    let soon = || CancellationTokenSource::with_delay(Duration::from_millis(10));
+    let cts = soon()?;
+    assert!(Endless.copy_to_async_with_token(&mut NullStream, &cts.token()).await.is_err());
+    let cts = soon()?;
+    assert!(StreamReader::new(Endless).read_line_async_with_token(&cts.token()).await.is_err());
+    let cts = soon()?;
+    assert!(StreamReader::new(Endless).read_to_end_async_with_token(&cts.token()).await.is_err());
+    Ok(())
+}

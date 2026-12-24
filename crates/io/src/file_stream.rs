@@ -629,7 +629,7 @@ impl Stream for FileStream {
         let (file, pending_write) = match &self.state {
             State::Open(core) => (&core.file.inner, core.file.pending_write() > 0),
             #[cfg(feature = "threading")]
-            State::InFlight(op) => (&op.file, false),
+            State::InFlight(op) => (&op.file, op.pending_write),
             State::Closed => return Err(error::file_closed()),
         };
         let len = file.metadata().map_err(|e| self.map(e))?.len();
@@ -710,6 +710,8 @@ mod asynchronous {
         /// The position before the operation; `None` if the file cannot seek.
         pub(super) position: Option<u64>,
         pub(super) buffer_size: usize,
+        /// Whether the buffer held unwritten data before the operation.
+        pub(super) pending_write: bool,
     }
 
     struct Finished {
@@ -776,11 +778,18 @@ mod asynchronous {
             let file = core.file.inner.clone();
             let position = core.file.seekable.then(|| core.file.position());
             let buffer_size = core.file.buffer_size();
+            let pending_write = core.file.pending_write() > 0;
             let task = Task::run_blocking(move || {
                 let result = operation(&mut core);
                 Ok(Finished { core, result })
             });
-            self.state = State::InFlight(Box::new(InFlight { task: Mutex::new(task), file, position, buffer_size }));
+            self.state = State::InFlight(Box::new(InFlight {
+                task: Mutex::new(task),
+                file,
+                position,
+                buffer_size,
+                pending_write,
+            }));
             self.join().await
         }
     }

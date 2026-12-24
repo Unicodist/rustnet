@@ -111,6 +111,11 @@ impl<T: Read + Write + Seek> Buffered<T> {
         self.pos - (self.read_len - self.read_pos) as u64 + self.write_pos as u64
     }
 
+    /// Bytes read ahead but not consumed yet.
+    pub(crate) fn unread(&self) -> usize {
+        self.read_len - self.read_pos
+    }
+
     /// Bytes written but not yet passed to `inner`.
     pub(crate) fn pending_write(&self) -> usize {
         self.write_pos

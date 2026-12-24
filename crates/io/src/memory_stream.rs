@@ -379,6 +379,7 @@ impl<S: Stream> BufferedStream<S> {
     /// Flushes and returns the underlying stream, positioned at this
     /// stream's position.
     pub fn into_inner(mut self) -> Result<S> {
+        self.core_mut()?;
         let mut core = self.core.take().ok_or_else(error::stream_closed)?;
         core.release()?;
         Ok(core.inner)
@@ -432,7 +433,13 @@ impl<S: Stream> IDisposable for BufferedStream<S> {
     /// Flushes (ignoring errors) and disposes the underlying stream.
     fn dispose(&mut self) {
         if let Some(mut core) = self.core.take() {
-            let _ = core.flush();
+            // After an abandoned operation, find out what is left to write. A
+            // stream that cannot seek has nothing left, and may never finish
+            // the operation (reading a pipe), so do not wait for it.
+            let abandoned = self.interrupted && !core.seekable;
+            if !abandoned && (!self.interrupted || core.resync().is_ok()) {
+                let _ = core.flush();
+            }
             core.inner.dispose();
         }
     }
@@ -469,7 +476,7 @@ impl<S: Stream> Stream for BufferedStream<S> {
             return Err(error::unseekable());
         }
         if self.interrupted && core.pending_write() == 0 {
-            return core.inner.position();
+            return Ok(core.inner.position()?.saturating_sub(core.unread() as u64));
         }
         Ok(core.position())
     }
@@ -571,10 +578,12 @@ impl<S: Stream> rustnet_system::IAsyncDisposable for BufferedStream<S> {
     /// caller, then disposes the underlying stream.
     fn dispose_async(&mut self) -> rustnet_system::DisposeAsyncFuture<'_> {
         Box::pin(async move {
-            if self.core.is_some() {
+            let Some(core) = &self.core else { return };
+            // See `dispose` about a stream that cannot seek.
+            if core.seekable || !self.interrupted {
                 let _ = self.flush_async().await;
-                self.dispose();
             }
+            self.dispose();
         })
     }
 }

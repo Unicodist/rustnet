@@ -3,6 +3,8 @@
 use crate::error;
 use crate::file_stream::{FileAccess, FileMode, FileOptions, FileShare, FileStream, FileStreamOptions};
 #[cfg(feature = "threading")]
+use crate::io_future::Cooperate;
+#[cfg(feature = "threading")]
 use crate::stream::Stream;
 use crate::stream::read_retry;
 #[cfg(feature = "threading")]
@@ -426,7 +428,9 @@ impl<R: Stream> StreamReader<R> {
     }
 
     async fn finish_line(&mut self, mut scanned: usize, line: &mut String) -> Result<bool> {
+        let mut cooperate = Cooperate::default();
         loop {
+            cooperate.step().await;
             self.fill_async().await?;
             match self.try_line(&mut scanned, line) {
                 TryLine::Line => return Ok(true),
@@ -453,12 +457,14 @@ impl<R: Stream> StreamReader<R> {
             _ => 0,
         };
         let mut chunk = usize::try_from(left).unwrap_or(usize::MAX).clamp(MIN_READ_TO_END, MAX_READ_TO_END);
+        let mut cooperate = Cooperate::default();
         let plain_utf8 = self.encoding.code_page() == Encoding::UTF8.code_page() && !self.decoder.has_state();
         if plain_utf8 {
             // Validate once, at the end, and keep the bytes where they are.
             let mut bytes = std::mem::take(&mut out).into_bytes();
             let mut len = bytes.len();
             loop {
+                cooperate.step().await;
                 bytes.resize(len + chunk, 0);
                 match self.inner.read_async(&mut bytes[len..]).await? {
                     0 => break,
@@ -475,6 +481,7 @@ impl<R: Stream> StreamReader<R> {
         }
         let mut bytes = vec![0; chunk];
         loop {
+            cooperate.step().await;
             let n = self.inner.read_async(&mut bytes).await?;
             self.decoder.get_chars(&bytes[..n], &mut out, n == 0);
             if n == 0 {

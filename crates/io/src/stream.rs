@@ -1,8 +1,8 @@
 //! `System.IO.Stream`: the byte stream abstraction.
 
-#[cfg(feature = "threading")]
-use crate::IoFuture;
 use crate::error;
+#[cfg(feature = "threading")]
+use crate::io_future::{Cooperate, IoFuture};
 use rustnet_system::{Exception, IDisposable, Result};
 #[cfg(feature = "threading")]
 use rustnet_threading::CancellationToken;
@@ -267,7 +267,9 @@ pub trait Stream: Read + Write + Seek + IDisposable + Send {
         }
         IoFuture::new(async move {
             let mut total = 0;
+            let mut cooperate = Cooperate::default();
             while total < minimum_bytes {
+                cooperate.step().await;
                 match self.read_async(&mut buffer[total..]).await? {
                     0 if throw_on_end_of_stream => return Err(Exception::end_of_stream()),
                     0 => break,
@@ -330,7 +332,9 @@ pub trait Stream: Read + Write + Seek + IDisposable + Send {
         IoFuture::new(async move {
             let mut buffer = vec![0u8; buffer_size];
             let mut total = 0u64;
+            let mut cooperate = Cooperate::default();
             loop {
+                cooperate.step().await;
                 let n = self.read_async(&mut buffer).await?;
                 if n == 0 {
                     return Ok(total);
