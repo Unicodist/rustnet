@@ -523,7 +523,34 @@ async fn slow_clients_get_the_whole_response_and_stuck_ones_are_dropped() {
     sleep(Duration::from_millis(1500)).await;
     let mut rest = Vec::new();
     let _ = timeout(Duration::from_secs(10), stuck.read_to_end(&mut rest)).await.expect("closed");
-    assert!(rest.len() < SIZE);
+    // Windows takes a single write of any size, so all of it was sent there.
+    assert!(rest.len() < SIZE || cfg!(windows), "{}", rest.len());
+}
+
+#[tokio::test]
+async fn a_client_that_stops_reading_a_stream_is_dropped() {
+    let mut builder = builder();
+    builder.web_host().configure_kestrel(|options| {
+        options.limits.keep_alive_timeout = Duration::from_millis(300);
+    });
+    let app = builder.build().unwrap();
+    let ended = Arc::new(Notify::new());
+    let end = ended.clone();
+    app.map_get("/", move |context: HttpContext| {
+        let end = end.clone();
+        async move {
+            let aborted = context.request_aborted();
+            while !aborted.is_cancellation_requested() {
+                context.response().write_bytes_async(vec![b'x'; 1024 * 1024]).await?;
+            }
+            end.notify_one();
+            Ok::<_, Exception>(())
+        }
+    });
+    let url = start(&app).await;
+    let mut stuck = connect(&url).await;
+    stuck.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").await.unwrap();
+    timeout(Duration::from_secs(10), ended.notified()).await.expect("the client is given up on");
 }
 
 #[tokio::test]
