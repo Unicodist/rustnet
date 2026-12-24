@@ -44,6 +44,10 @@
 //! | `JsonContent.Create(value)` | [`JsonContent::create`] |
 //! | `JsonException.Path`, `.LineNumber`, `.BytePositionInLine` | [`JsonExceptionExt`] |
 //!
+//! `Guid`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`,
+//! `Decimal`, `Version`, `Uri` and `DayOfWeek` are written and read as
+//! `System.Text.Json` does it.
+//!
 //! ## Differences from .NET
 //!
 //! - Property names come from serde attributes. .NET's web defaults write

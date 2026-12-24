@@ -36,6 +36,9 @@ jobs:
       - name: Each umbrella feature builds on its own
         run: |
           cargo clippy -p rustnet --no-default-features -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features serde -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features json -- -D warnings
+          cargo test -p rustnet-system --lib --features serde serialization
           cargo clippy -p rustnet --no-default-features --features collections -- -D warnings
           cargo clippy -p rustnet --no-default-features --features io -- -D warnings
           cargo clippy -p rustnet --no-default-features --features uri -- -D warnings

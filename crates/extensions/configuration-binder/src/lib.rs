@@ -69,6 +69,9 @@
 //!   `InvalidOperationException` ("Failed to convert configuration value at
 //!   'Smtp:Port' to type 'u16'.") whose inner `FormatException` has the
 //!   parse error (the value itself is left out, in case it is a secret).
+//! - **.NET's value types** (`TimeSpan`, `DateTime`, `Decimal`, `Guid`, `Uri`,
+//!   ...) read what their `Parse` accepts: `"Timeout": "00:00:30"`. A `DateTime`
+//!   that ends in `Z` stays UTC, where .NET converts it to local time.
 //! - **Empty values** make an `Option` `None` when its content cannot be
 //!   empty, like `Nullable<T>` in .NET: `"Timeout": ""` (or an environment
 //!   variable `Timeout=`) sets an `Option<u64>` to `None`, also when the

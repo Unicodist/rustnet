@@ -171,10 +171,7 @@ impl<'t> GroupCollection<'t> {
 
     /// The group with this number, if the pattern has it.
     pub fn get(&self, number: usize) -> Option<&Group<'t>> {
-        let slot = match &self.regex {
-            Some(regex) => regex.groups().slot_of_number(i32::try_from(number).ok()?)?,
-            None => return None,
-        };
+        let slot = self.regex.as_ref()?.groups().slot_of_number(i32::try_from(number).ok()?)?;
         self.groups.get(slot)
     }
 

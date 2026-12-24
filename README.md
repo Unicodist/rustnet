@@ -75,7 +75,7 @@ container.
 | Crate | .NET namespace | Contents |
 |-------|----------------|----------|
 | [`rustnet`](crates/rustnet) | all | Umbrella crate laid out by namespace, plus `prelude` |
-| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `Random`, `Lazy<T>`, `Version`, `Environment`, `OperatingSystem`, `String.Format`/`CompositeFormat`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeZoneInfo`, `TimeSpan` (`c`/`g`/`G`/custom formats), `Parse`/`ParseExact` with `DateTimeStyles`/`TimeSpanStyles`, `StringBuilder`, `Encoding`, `IDisposable`, `Decimal` and `decimal!`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo` |
+| [`rustnet-system`](crates/system) | `System`, `System.Text`, `System.Globalization` | `Exception`, `Guid`, `Random`, `Lazy<T>`, `Version`, `Environment`, `OperatingSystem`, `String.Format`/`CompositeFormat`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeZoneInfo`, `TimeSpan` (`c`/`g`/`G`/custom formats), `Parse`/`ParseExact` with `DateTimeStyles`/`TimeSpanStyles`, `StringBuilder`, `Encoding`, `IDisposable`, `Decimal` and `decimal!`, `Math`, `Convert`, numeric `ToString(format)`/`Parse`, `NumberStyles`, `NumberFormatInfo`; JSON and configuration support for the value types (features `serde`, on by default, and `json` for `Decimal` in `serde_json`) |
 | [`rustnet-collections`](crates/collections) | `System.Collections.Generic`, `System.Collections.ObjectModel` | `List`, `Dictionary`, `SortedDictionary`, `SortedList`, `HashSet`, `SortedSet`, `Queue`, `Stack`, `LinkedList`, `PriorityQueue`, `ReadOnlyCollection`, `ObservableCollection` |
 | [`rustnet-collections-immutable`](crates/collections-immutable) | `System.Collections.Immutable` | `ImmutableList`, `ImmutableArray`, `ImmutableDictionary`, `ImmutableSortedDictionary`, `ImmutableHashSet`, `ImmutableSortedSet`, `ImmutableStack`, `ImmutableQueue` (feature `immutable`) |
 | [`rustnet-collections-concurrent`](crates/collections-concurrent) | `System.Collections.Concurrent` | `ConcurrentDictionary`, `ConcurrentQueue`, `ConcurrentStack`, `ConcurrentBag`, `BlockingCollection` (feature `concurrent`) |
@@ -134,6 +134,7 @@ container.
 | `using var conn = Open();` | `let conn = Using::new(open());` |
 | `decimal total = 19.99m * 3;` | `let total: Decimal = decimal!(19.99) * 3;` |
 | `decimal.Round(total, 2)` | `total.round_digits(2)?` |
+| `record Order(Guid Id, DateOnly Due, decimal Total)` in JSON | `#[derive(Serialize, Deserialize)] struct Order { id: Guid, due: DateOnly, total: Decimal }`, same text as `System.Text.Json` |
 | `price.ToString("N2")` | `price.to_string_format("N2")?` |
 | `logger.LogInformation("Order {OrderId} placed", id)` | `log_information!(logger, "Order {OrderId} placed", id)` |
 | `services.AddLogging(b => b.AddConsole())` | `services.add_logging(\|b\| b.add_console())` |

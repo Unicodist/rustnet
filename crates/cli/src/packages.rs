@@ -93,13 +93,14 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("linq", &["collections"]),
     ("linq-async", &["linq"]),
     ("options", &["dependency-injection", "primitives"]),
-    ("configuration", &["primitives"]),
+    ("configuration", &["primitives", "serde"]),
     ("configuration-json", &["configuration"]),
     ("configuration-environment-variables", &["configuration"]),
     ("configuration-command-line", &["configuration"]),
     ("options-configuration", &["options", "configuration"]),
     ("http", &["threading", "uri"]),
-    ("http-json", &["http"]),
+    ("json", &["serde"]),
+    ("http-json", &["http", "json"]),
     ("http-client-factory", &["http", "logging"]),
     ("efcore", &["threading", "collections", "dependency-injection"]),
     ("efcore-in-memory", &["efcore"]),
@@ -122,7 +123,7 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
             "logging-debug",
         ],
     ),
-    ("aspnetcore", &["hosting"]),
+    ("aspnetcore", &["hosting", "json"]),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).
