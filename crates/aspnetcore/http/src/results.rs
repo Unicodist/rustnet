@@ -1,6 +1,8 @@
 //! `IResult` and `Results`.
 
-use crate::{HttpContext, HttpResponse, StatusCodes, json};
+use crate::{
+    HttpContext, HttpResponse, HttpValidationProblemDetails, ProblemDetails, StatusCodes, json, problem_details,
+};
 use bytes::Bytes;
 use futures_core::Stream;
 use http::header::LOCATION;
@@ -85,6 +87,7 @@ enum Content {
     Json(Bytes),
     Bytes(Bytes),
     Stream(ByteStream),
+    Problem(Box<ProblemDetails>),
 }
 
 /// The type every [`Results`] method returns, so that the branches of a
@@ -175,6 +178,7 @@ impl IResult for HttpResult {
                 }
                 Self::write_stream(&response, stream).await
             }
+            Content::Problem(problem) => problem_details::write_result(context, *problem).await,
         }
     }
 }
@@ -256,6 +260,55 @@ impl Results {
     /// `Results.Accepted(uri, value)`: 202 with a `Location` header.
     pub fn accepted<T: Serialize>(uri: impl Into<String>, value: T) -> HttpResult {
         HttpResult::status(StatusCodes::STATUS_202_ACCEPTED).with_location(uri).with_json(&value)
+    }
+
+    /// `Results.Problem()`: a 500 response that says so as
+    /// [`ProblemDetails`].
+    pub fn problem() -> HttpResult {
+        Self::problem_with(ProblemDetails::new())
+    }
+
+    /// `Results.Problem(problemDetails)`: a problem as
+    /// `application/problem+json`, with status 500 unless it has one. The
+    /// title and type default to those of the status.
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_http::{HttpResult, ProblemDetails, Results};
+    ///
+    /// fn out_of_stock(product: &str) -> HttpResult {
+    ///     Results::problem_with(
+    ///         ProblemDetails::new().with_status(409).with_detail(format!("{product} is out of stock.")),
+    ///     )
+    /// }
+    /// ```
+    pub fn problem_with(problem: impl Into<ProblemDetails>) -> HttpResult {
+        let mut problem = problem.into();
+        let status_code = problem_details::complete(&mut problem);
+        HttpResult { content: Content::Problem(Box::new(problem)), ..HttpResult::status(status_code) }
+    }
+
+    /// `Results.ValidationProblem(errors)`: a 400 response that lists what
+    /// is wrong with each field.
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_http::Results;
+    ///
+    /// let result = Results::validation_problem([("title", ["The title is required."])]);
+    /// assert_eq!(result.status_code(), Some(400));
+    /// ```
+    pub fn validation_problem<K, V>(errors: impl IntoIterator<Item = (K, V)>) -> HttpResult
+    where
+        K: Into<String>,
+        V: IntoIterator<Item: Into<String>>,
+    {
+        Self::validation_problem_with(HttpValidationProblemDetails::new(errors))
+    }
+
+    /// `Results.ValidationProblem(errors, detail, instance, statusCode, ...)`:
+    /// with status 400 unless the problem has one.
+    pub fn validation_problem_with(mut problem: HttpValidationProblemDetails) -> HttpResult {
+        problem.status.get_or_insert(StatusCodes::STATUS_400_BAD_REQUEST);
+        Self::problem_with(problem)
     }
 
     /// `Results.NoContent()`: 204.

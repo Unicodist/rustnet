@@ -12,6 +12,7 @@ rustnet-system.workspace = true
 rustnet-threading.workspace = true
 rustnet-extensions-dependency-injection-abstractions.workspace = true
 rustnet-extensions-logging-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
 bytes = "1.7"
 http = "1.1"
 http-body = "1"
