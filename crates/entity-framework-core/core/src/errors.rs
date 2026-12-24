@@ -1,6 +1,6 @@
 //! Messages from `CoreStrings.resx`.
 
-use rustnet_system::{Exception, ExceptionKind};
+use rustnet_system::{Exception, ExceptionKind, Result};
 
 use crate::metadata::{EntityType, Property};
 use crate::value::{DbValue, update_exception};
@@ -41,6 +41,19 @@ pub(crate) fn identity_conflict(entity_type: &EntityType, key: Option<&[DbValue]
             format_properties(properties)
         ),
     })
+}
+
+/// Fails for operations that need a primary key.
+pub(crate) fn check_has_key(entity_type: &EntityType) -> Result<()> {
+    if !entity_type.is_keyless() {
+        return Ok(());
+    }
+    // CoreStrings.InvalidSetKeylessOperation
+    Err(Exception::invalid_operation(format!(
+        "The invoked method cannot be used for the entity type '{}' because it does not have a primary key. For more \
+         information on keyless entity types, see https://go.microsoft.com/fwlink/?linkid=2141943.",
+        entity_type.name()
+    )))
 }
 
 pub(crate) fn key_read_only(entity_type: &EntityType, property: &Property) -> Exception {
