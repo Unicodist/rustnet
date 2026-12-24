@@ -2,7 +2,7 @@
 
 use crate::big_integer::{BigInteger, Magnitude};
 use crate::limbs;
-use rustnet_system::{Exception, Result};
+use rustnet_system::{Decimal, Exception, Result};
 
 macro_rules! integer_conversions {
     ($($t:ident $width:ident $overflow:expr;)*) => {$(
@@ -134,6 +134,31 @@ impl TryFrom<f32> for BigInteger {
     type Error = Exception;
     fn try_from(value: f32) -> Result<Self> {
         Self::try_from(f64::from(value))
+    }
+}
+
+/// `(BigInteger)value`, truncated toward zero.
+impl From<Decimal> for BigInteger {
+    fn from(value: Decimal) -> Self {
+        // 96 bits always fit.
+        Self::from(i128::from(value))
+    }
+}
+
+/// `(decimal)value`: fails with `OverflowException` when it doesn't fit.
+impl TryFrom<&BigInteger> for Decimal {
+    type Error = Exception;
+    fn try_from(value: &BigInteger) -> Result<Self> {
+        let magnitude = Decimal::try_from(value.as_u128().unwrap_or(u128::MAX))?;
+        Ok(if value.negative { magnitude.negate() } else { magnitude })
+    }
+}
+
+/// `(decimal)value`: fails with `OverflowException` when it doesn't fit.
+impl TryFrom<BigInteger> for Decimal {
+    type Error = Exception;
+    fn try_from(value: BigInteger) -> Result<Self> {
+        Self::try_from(&value)
     }
 }
 

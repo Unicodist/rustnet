@@ -40,14 +40,17 @@
 //! | `All(pred)` | `all(pred)` |
 //! | `Skip`, `Take`, `SkipWhile`, `TakeWhile`, `Zip` | the `Iterator` methods of the same name |
 //! | `Sum`, `Min`, `Max`, `MinBy`, `MaxBy` | `sum`, `min`, `max`, `min_by_key`, `max_by_key` |
+//! | `Average` | `average` / `average_by(selector)`: a `Decimal` for `Decimal`, `f64` for other numbers |
 //! | `Last()` | `last()` returns `Option`; `last_or_default`, `last_where` |
 //!
 //! Operators that throw in .NET (`First`, `Single`, `ElementAt`, `Average`,
 //! `Aggregate`, `ToDictionary`) return `rustnet_system::Result`.
 
+mod average;
 mod enumerable;
 mod ordered;
 
+pub use average::Averageable;
 pub use enumerable::{DefaultIfEmpty, Enumerable, Grouping, IEnumerable, Lookup, RangeIterator};
 pub use ordered::OrderedEnumerable;
 

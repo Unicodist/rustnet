@@ -7,6 +7,7 @@
 //! |------------------------------|-------------------------------------------|
 //! | `System.Exception` & friends | [`Exception`], [`ExceptionKind`], [`throw!`] |
 //! | `System.Guid`                | [`Guid`]                                  |
+//! | `System.Decimal`, C#'s `1.5m` | [`Decimal`], [`decimal!`]                |
 //! | `System.TimeSpan`            | [`TimeSpan`]                              |
 //! | `System.DateTime`            | [`DateTime`], [`DateTimeKind`], [`DayOfWeek`] |
 //! | `System.DateTimeOffset`, `TimeZoneInfo` | [`DateTimeOffset`], [`TimeZoneInfo`] |
@@ -17,7 +18,7 @@
 //! | `System.String` statics      | [`string`] module                         |
 //! | `System.String` methods      | [`StringExtensions`]                      |
 //! | `System.IDisposable`, `using`| [`IDisposable`], [`Using`], [`using()`]   |
-//! | `IFormattable`, `IParsable`, `INumberBase` | [`IFormattable`], [`IParsable`], [`INumberBase`] on every primitive number |
+//! | `IFormattable`, `IParsable`, `INumberBase` | [`IFormattable`], [`IParsable`], [`INumberBase`] on every primitive number and [`Decimal`] |
 //! | `System.Math`, `System.MathF`, `MidpointRounding` | [`Math`], [`MathF`], [`MidpointRounding`] |
 //! | `System.Globalization`       | [`globalization`] (`NumberFormatInfo`, `NumberStyles`, `DateTimeStyles`, `IFormatProvider`) |
 //! | `System.Random`              | [`Random`], [`Random::shared`]            |
@@ -38,6 +39,7 @@ mod date_only;
 mod date_parse;
 mod date_time;
 mod date_time_offset;
+mod decimal;
 mod disposable;
 mod encoding;
 mod environment;
@@ -63,13 +65,16 @@ pub use convert::{Base64FormattingOptions, Convert, ConvertToBase, IConvertible,
 pub use date_only::DateOnly;
 pub use date_time::{DateTime, DateTimeKind, DayOfWeek};
 pub use date_time_offset::DateTimeOffset;
+pub use decimal::{Decimal, DecimalOperand};
 pub use disposable::{DisposeAsyncFuture, DisposedFlag, IAsyncDisposable, IDisposable, Using, using, using_async};
 pub use encoding::{Decoder, Encoding};
 pub use environment::{Environment, EnvironmentVariableTarget, ProcessCpuUsage, SpecialFolder, SpecialFolderOption};
 pub use exception::{Exception, ExceptionKind};
 pub use guid::Guid;
 pub use lazy::Lazy;
-pub use math::{Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathSign, MidpointRounding};
+pub use math::{
+    Math, MathAbs, MathBigMul, MathDivRem, MathF, MathFloat, MathMinMax, MathRound, MathSign, MidpointRounding,
+};
 #[doc(hidden)]
 pub use number::__private as __private_number;
 pub use number::{IFormattable, INumberBase, IParsable};

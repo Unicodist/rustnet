@@ -149,6 +149,19 @@ impl NumberStyles {
         }
         Ok(())
     }
+
+    /// Validates the styles accepted by `Decimal` parsing: neither
+    /// hexadecimal nor binary ones.
+    pub(crate) fn validate_decimal(self) -> Result<()> {
+        let message = if self.0 & !Self::ALL_FLAGS != 0 {
+            "An undefined NumberStyles value is being used."
+        } else if self.any(Self::ALLOW_HEX_SPECIFIER | Self::ALLOW_BINARY_SPECIFIER) {
+            "The number styles AllowHexSpecifier and AllowBinarySpecifier are not supported on floating point data types."
+        } else {
+            return Ok(());
+        };
+        Err(Exception::argument("style", message))
+    }
 }
 
 impl BitOr for NumberStyles {

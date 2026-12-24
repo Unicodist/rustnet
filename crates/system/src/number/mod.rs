@@ -2,7 +2,7 @@
 //! types: .NET's standard and custom numeric format strings and
 //! `NumberStyles`-driven parsing.
 
-mod buffer;
+pub(crate) mod buffer;
 pub(crate) mod formatting;
 pub(crate) mod parsing;
 
@@ -146,7 +146,7 @@ pub(crate) fn format_exception(s: &str) -> Exception {
     Exception::format(format!("The input string '{s}' was not in a correct format."))
 }
 
-fn status_exception(status: ParsingStatus, s: &str, overflow_message: &str) -> Exception {
+pub(crate) fn status_exception(status: ParsingStatus, s: &str, overflow_message: &str) -> Exception {
     match status {
         ParsingStatus::Failed => format_exception(s),
         ParsingStatus::Overflow => Exception::overflow_with_message(overflow_message),

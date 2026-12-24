@@ -1,6 +1,6 @@
 //! Structured log values: what a message template hole holds.
 
-use rustnet_system::{DateTime, Exception, Guid, IFormattable, TimeSpan};
+use rustnet_system::{DateTime, Decimal, Exception, Guid, IFormattable, TimeSpan};
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
@@ -49,6 +49,8 @@ pub enum LogValue<'a> {
     F32(f32),
     /// `double`
     F64(f64),
+    /// `decimal`
+    Decimal(Decimal),
     /// `string`
     Str(&'a str),
     /// `System.DateTime` (honours format specifiers such as `{When:yyyy-MM-dd}`).
@@ -114,6 +116,7 @@ impl<'a> LogValue<'a> {
             LogValue::U128(v) => v,
             LogValue::F32(v) => v,
             LogValue::F64(v) => v,
+            LogValue::Decimal(v) => v,
             LogValue::DateTime(v) => v,
             LogValue::Guid(v) => v,
             _ => return None,
@@ -162,6 +165,7 @@ impl fmt::Display for LogValue<'_> {
             LogValue::U128(v) => fmt::Display::fmt(&v, f),
             LogValue::F32(v) => write_float(f, &v),
             LogValue::F64(v) => write_float(f, &v),
+            LogValue::Decimal(v) => fmt::Display::fmt(&v, f),
             LogValue::Str(v) => f.write_str(v),
             LogValue::DateTime(v) => fmt::Display::fmt(&v, f),
             LogValue::TimeSpan(v) => fmt::Display::fmt(&v, f),
@@ -267,6 +271,7 @@ int_values!(U64: u64, usize);
 int_values!(U128: u128);
 int_values!(F32: f32);
 int_values!(F64: f64);
+int_values!(Decimal: Decimal);
 int_values!(Bool: bool);
 int_values!(Char: char);
 int_values!(DateTime: DateTime);
@@ -395,6 +400,8 @@ pub enum OwnedLogValue {
     F32(f32),
     /// `double`
     F64(f64),
+    /// `decimal`
+    Decimal(Decimal),
     /// A string, or any value formatted to one.
     String(Box<str>),
     /// `DateTime`
@@ -426,6 +433,7 @@ impl OwnedLogValue {
             OwnedLogValue::U128(v) => LogValue::U128(*v),
             OwnedLogValue::F32(v) => LogValue::F32(*v),
             OwnedLogValue::F64(v) => LogValue::F64(*v),
+            OwnedLogValue::Decimal(v) => LogValue::Decimal(*v),
             OwnedLogValue::String(v) => LogValue::Str(v),
             OwnedLogValue::DateTime(v) => LogValue::DateTime(*v),
             OwnedLogValue::TimeSpan(v) => LogValue::TimeSpan(*v),
@@ -453,6 +461,7 @@ impl From<LogValue<'_>> for OwnedLogValue {
             LogValue::U128(v) => OwnedLogValue::U128(v),
             LogValue::F32(v) => OwnedLogValue::F32(v),
             LogValue::F64(v) => OwnedLogValue::F64(v),
+            LogValue::Decimal(v) => OwnedLogValue::Decimal(v),
             LogValue::Str(v) => OwnedLogValue::String(v.into()),
             LogValue::DateTime(v) => OwnedLogValue::DateTime(v),
             LogValue::TimeSpan(v) => OwnedLogValue::TimeSpan(v),
@@ -535,6 +544,10 @@ mod tests {
         assert_eq!(LogValue::Null.to_string(), "(null)");
         assert_eq!(fmt(LogValue::F64(1234.5678), "N2"), "1,234.57");
         assert_eq!(fmt(LogValue::F64(0.5), "0.00"), "0.50");
+        let price = rustnet_system::decimal!(1234.50);
+        assert_eq!(price.to_log_value().to_string(), "1234.50");
+        assert_eq!(fmt(price.to_log_value(), "N1"), "1,234.5");
+        assert_eq!(OwnedLogValue::from(price.to_log_value()), OwnedLogValue::Decimal(price));
         assert_eq!(fmt(LogValue::I32(-1), "X"), "FFFFFFFF");
         assert_eq!(fmt(LogValue::I8(-1), "X"), "FF");
         assert_eq!(fmt(LogValue::I32(42), "D5"), "00042");

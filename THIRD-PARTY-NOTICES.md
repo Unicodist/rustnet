@@ -7,7 +7,7 @@ exactly. The ported code is used under the MIT license below.
 
 Ported in `crates/system`: number formatting and parsing
 (`Number.Formatting.cs`, `Number.Parsing.cs`, `NumberBuffer`), `NumberStyles`,
-`NumberFormatInfo` validation, `Math`/`MathF`, `Convert`, `ParseNumbers`,
+`NumberFormatInfo` validation, `Decimal` (`Decimal.DecCalc.cs`), `Math`/`MathF`, `Convert`, `ParseNumbers`,
 `Environment` (`Environment*.cs`, `PasteArguments*.cs`), `OperatingSystem` and
 composite formatting (`ValueStringBuilder.AppendFormat.cs`, `CompositeFormat.cs`) and
 `TimeSpan` text (`TimeSpanFormat.cs`, `TimeSpanParse.cs`, `TimeSpanStyles.cs`).
