@@ -1603,6 +1603,7 @@ dependencies = [
  "rustnet-extensions-logging-abstractions",
  "rustnet-system",
  "rustnet-threading",
+ "rustnet-uri",
  "serde",
  "serde_json",
  "tokio",

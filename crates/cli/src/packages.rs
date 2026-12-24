@@ -121,7 +121,7 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
             "logging-debug",
         ],
     ),
-    ("aspnetcore", &["hosting"]),
+    ("aspnetcore", &["hosting", "json"]),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).

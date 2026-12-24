@@ -2,7 +2,8 @@
 //! the way .NET's `TryParse`-based parameter binding does.
 
 use crate::{StatusCodes, bad_http_request_exception};
-use rustnet_system::{Exception, Result};
+use rustnet_system::globalization::DateTimeStyles;
+use rustnet_system::{DateTime, DateTimeOffset, Decimal, Exception, IParsable, Result};
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::forward_to_deserialize_any;
 use std::borrow::Cow;
@@ -276,6 +277,34 @@ impl<'a> Values<'_, 'a> {
     }
 }
 
+/// The name of `T` if it is one of rustnet's own types (`DateTime`), which
+/// the binder treats specially. By name, because the visitors' value types
+/// aren't `'static`.
+fn system_type<T>() -> Option<&'static str> {
+    let name = std::any::type_name::<T>();
+    let name = name.strip_prefix("rustnet_system::").or_else(|| name.strip_prefix("rustnet_uri::"))?;
+    name.rsplit("::").next()
+}
+
+/// Reads `text` with the styles .NET binds parameters with, and gives the
+/// value back in a form that only reads one way. `None` if it isn't valid.
+///
+/// A `DateTime` with an offset becomes UTC, a `DateTimeOffset` without one
+/// is UTC whatever the server's time zone, and a `Decimal` may have
+/// thousands separators but no exponent.
+fn with_parameter_styles<'t>(type_name: &str, text: Cow<'t, str>) -> Option<Cow<'t, str>> {
+    let white_space = DateTimeStyles::ALLOW_WHITE_SPACES;
+    let formatted = match type_name {
+        "DateTime" => DateTime::parse_styles(&text, white_space | DateTimeStyles::ADJUST_TO_UNIVERSAL)
+            .and_then(|value| value.to_string_format("o")),
+        "DateTimeOffset" => DateTimeOffset::parse_styles(&text, white_space | DateTimeStyles::ASSUME_UNIVERSAL)
+            .and_then(|value| value.to_string_format("o")),
+        "Decimal" => Decimal::parse(&text).map(|value| value.to_string()),
+        _ => return Some(text),
+    };
+    formatted.ok().map(Cow::Owned)
+}
+
 macro_rules! parse_values {
     ($($method:ident $visit:ident $t:ty,)*) => {
         $(fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
@@ -291,7 +320,12 @@ impl<'de> de::Deserializer<'de> for Values<'_, '_> {
     type Error = BindError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, BindError> {
-        visitor.visit_str(&self.text())
+        let Some(name) = system_type::<V::Value>() else {
+            return visitor.visit_str(&self.text());
+        };
+        with_parameter_styles(name, self.text())
+            .ok_or_else(|| self.failed(name))
+            .and_then(|text| visitor.visit_str(&text).map_err(|_: BindError| self.failed(name)))
     }
 
     parse_values! {
@@ -628,5 +662,61 @@ mod tests {
         let map: std::collections::HashMap<String, Vec<String>> =
             from_pairs(ValueSource::Query, vec![("Tag", "a"), ("tAG", "b"), ("é", "c"), ("É", "d")]).unwrap();
         assert_eq!((map["Tag"].len(), map["é"].len()), (2, 2));
+    }
+
+    /// The expected values are what .NET 10 binds.
+    #[test]
+    fn system_types() {
+        use rustnet_system::{DateOnly, DateTimeKind, DayOfWeek, Guid, TimeOnly, TimeSpan, Version, decimal};
+        use rustnet_uri::Uri;
+
+        fn bind<T: DeserializeOwned>(text: &str) -> Result<T> {
+            from_route(&[("value", Some(text))], &mut 0)
+        }
+        let utc =
+            |hour, minute| DateTime::new_hms(2026, 12, 24, hour, minute, 0).unwrap().specify_kind(DateTimeKind::Utc);
+
+        for (text, expected) in [("2026-12-24T10:32Z", utc(10, 32)), ("2026-12-24T10:32+05:45", utc(4, 47))] {
+            let value: DateTime = bind(text).unwrap();
+            assert_eq!((value, value.kind()), (expected, DateTimeKind::Utc), "{text}");
+        }
+        for text in ["2026-12-24T10:32", " 12/24/2026 10:32 "] {
+            let value: DateTime = bind(text).unwrap();
+            assert_eq!((value.ticks(), value.kind()), (utc(10, 32).ticks(), DateTimeKind::Unspecified), "{text}");
+        }
+        let value: DateTimeOffset = bind("2026-12-24T10:32").unwrap();
+        assert_eq!((value.utc_date_time(), value.total_offset_minutes()), (utc(10, 32), 0));
+        let value: DateTimeOffset = bind("2026-12-24T10:32+05:45").unwrap();
+        assert_eq!((value.utc_date_time(), value.total_offset_minutes()), (utc(4, 47), 345));
+
+        assert_eq!(bind::<Decimal>("1,234.50").unwrap().to_string(), "1234.50");
+        assert_eq!(
+            bind::<Decimal>("-0.1234567890123456789012345678").unwrap(),
+            decimal!(-0.1234567890123456789012345678)
+        );
+        assert!(bind::<Decimal>("1e3").is_err());
+        assert_eq!(bind::<Option<DateOnly>>("2026-12-24").unwrap(), Some(DateOnly::new(2026, 12, 24).unwrap()));
+        assert_eq!(bind::<TimeOnly>("2:30 PM").unwrap(), TimeOnly::new_hm(14, 30).unwrap());
+        assert_eq!(bind::<TimeSpan>("1.02:03:04").unwrap(), TimeSpan::from_dhms(1, 2, 3, 4));
+        assert_eq!(bind::<Guid>("{00000000-0000-0000-0000-000000000000}").unwrap(), Guid::EMPTY);
+        assert_eq!(bind::<Version>("1.2").unwrap(), Version::new(1, 2).unwrap());
+        assert_eq!(bind::<DayOfWeek>("friday").unwrap(), DayOfWeek::Friday);
+        assert_eq!(bind::<Uri>("https://example.com").unwrap(), "https://example.com");
+
+        #[derive(Deserialize)]
+        struct Query {
+            day: Vec<DateOnly>,
+        }
+        let query: Query = from_pairs(ValueSource::Query, vec![("day", "2026-12-24"), ("day", "2026-12-25")]).unwrap();
+        assert_eq!(query.day.len(), 2);
+
+        for (error, name) in [
+            (bind::<Guid>("x").unwrap_err(), "Guid"),
+            (bind::<DateTime>("x").unwrap_err(), "DateTime"),
+            (bind::<Decimal>("x").unwrap_err(), "Decimal"),
+            (bind::<DayOfWeek>("x").unwrap_err(), "DayOfWeek"),
+        ] {
+            assert_eq!(error.message(), format!("Failed to bind parameter \"{name} value\" from \"x\"."));
+        }
     }
 }

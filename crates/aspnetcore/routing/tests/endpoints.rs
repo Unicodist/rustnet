@@ -6,7 +6,7 @@ use rustnet_aspnetcore_routing::*;
 use rustnet_extensions_dependency_injection::*;
 use rustnet_extensions_logging_abstractions::NullLoggerFactory;
 use rustnet_extensions_options::OptionsServiceCollectionExtensions;
-use rustnet_system::{Exception, ExceptionKind, Result};
+use rustnet_system::{DateOnly, Decimal, Exception, ExceptionKind, Guid, Result};
 use rustnet_threading::CancellationToken;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -119,6 +119,28 @@ async fn every_kind_of_handler() {
     assert_eq!(app.get("/nope").await, "404");
     let (status, headers, _) = app.send(http::Request::put("/text").body(RequestBody::empty()).unwrap()).await;
     assert_eq!((status, headers["allow"].to_str().unwrap()), (405, "GET"));
+}
+
+/// `Guid`, dates and `Decimal` in the route, the request and the response.
+#[tokio::test]
+async fn system_types() {
+    #[derive(Serialize, Deserialize)]
+    struct Payment {
+        due: DateOnly,
+        amount: Decimal,
+    }
+    let app = TestApp::new();
+    app.map_post("/orders/{id:guid}", |FromRoute(id): FromRoute<Guid>, FromBody(payment): FromBody<Payment>| {
+        Json((id, payment.due, payment.amount * 2))
+    });
+    let app = app.start().unwrap();
+    let uri = "/orders/0f8fad5b-d9cb-469f-a165-70867728950e";
+    let json = "application/json";
+    assert_eq!(
+        app.post(uri, json, r#"{"due":"2026-12-24","amount":19.90}"#).await,
+        r#"200 ["0f8fad5b-d9cb-469f-a165-70867728950e","2026-12-24",39.80]"#
+    );
+    assert_eq!(app.post(uri, json, r#"{"due":"12/24/2026","amount":19.90}"#).await, "400");
 }
 
 #[tokio::test]

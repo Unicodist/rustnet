@@ -31,6 +31,7 @@ default = [
 ## types, in the formats of `System.Text.Json`; on with `configuration`
 serde = ["rustnet-system/serde", "rustnet-uri?/serde"]
 ## `serde`, and `Decimal` as an exact number in `serde_json`; on with `http-json`
+## and `aspnetcore`
 json = ["serde", "rustnet-system/json"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
@@ -131,7 +132,7 @@ efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
 efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-entity-framework-core-sqlite/bundled"]
 ## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing and minimal APIs
 ## (`app.map_get(...)`) on the Kestrel server; implies `hosting`
-aspnetcore = ["hosting", "dep:rustnet-aspnetcore"]
+aspnetcore = ["hosting", "json", "dep:rustnet-aspnetcore"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
