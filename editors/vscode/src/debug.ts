@@ -9,6 +9,7 @@ import * as vscode from "vscode";
 import { buildForDebug } from "./build";
 import { debuggableTargets, describeTarget } from "./core/cargo";
 import { CODELLDB_TYPE, mergeUserAttributes } from "./core/lldb";
+import { describeConfiguration } from "./core/redact";
 import { chooseTarget, resolveProject } from "./projects";
 import type { Services } from "./services";
 import { reportError } from "./services";
@@ -197,10 +198,17 @@ export async function startSession(
     ...mergeUserAttributes(launch.config, isRecord(config.lldb) ? config.lldb : undefined),
     [SESSION_KEY]: id,
   };
-  services.output.info(`Starting CodeLLDB: ${JSON.stringify(lldb)}`);
+  services.output.info(`Starting CodeLLDB: ${describeConfiguration(lldb)}`);
   let started = false;
   try {
     started = await vscode.debug.startDebugging(scope, lldb, { noDebug });
+    if (!started) {
+      // CodeLLDB reports why in its own notification and output, if it was not the user who cancelled.
+      services.output.warn(
+        "CodeLLDB did not start the session. Before its first session it downloads its debugger from GitHub; " +
+          "if that failed, check the connection and start debugging again. The LLDB output has the details.",
+      );
+    }
   } finally {
     if (!started) {
       await sessions.remove(id);

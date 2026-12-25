@@ -31,7 +31,10 @@ mod entity;
         not_mapped,
         database_generated,
         concurrency_check,
-        timestamp
+        timestamp,
+        foreign_key,
+        inverse_property,
+        delete_behavior
     )
 )]
 pub fn derive_entity(input: TokenStream) -> TokenStream {

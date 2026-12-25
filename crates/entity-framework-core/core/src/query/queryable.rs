@@ -9,6 +9,7 @@ use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
 use super::expression::Expression;
+use super::include::{self, Include, RowSet};
 use super::node::{BinaryOperator, ExpressionNode, UnaryOperator};
 use super::values::{OrderedValue, SummableValue};
 use crate::context::ContextInner;
@@ -73,6 +74,7 @@ use crate::value::{DbType, DbValue, PropertyValue};
 pub struct Queryable<T, R = Tracked<T>> {
     pub(crate) context: Arc<ContextInner>,
     query: Query,
+    pub(super) includes: Vec<Include>,
     token: CancellationToken,
     _types: PhantomData<fn() -> (T, R)>,
 }
@@ -87,29 +89,21 @@ pub trait QueryResult<T: Entity>: Sized + Send + 'static {
 #[doc(hidden)]
 pub struct Rows<'a> {
     pub(crate) context: &'a ContextInner,
-    pub(crate) entity_type: &'a Arc<EntityType>,
-    pub(crate) rows: Vec<Vec<DbValue>>,
+    pub(crate) sets: Vec<RowSet>,
 }
 
 impl<T: Entity> QueryResult<T> for Tracked<T> {
     fn from_rows(rows: Rows<'_>) -> Result<List<Self>> {
-        let Rows { context, entity_type, rows } = rows;
-        if entity_type.is_keyless() {
-            return rows.into_iter().map(|row| T::from_values(&row).map(Tracked::new)).collect();
+        if rows.sets[0].entity_type.is_keyless() {
+            return Ok(include::create(rows.sets)?.into_iter().map(Tracked::new).collect());
         }
-        let mut state = context.state.lock();
-        rows.into_iter()
-            .map(|row| {
-                let cell = state.track_row(entity_type, row, |v| Ok(Tracked::new(T::from_values(v)?).as_cell()))?;
-                Ok(Tracked::from_cell(&cell).expect("the entity type determines the type of its entities"))
-            })
-            .collect()
+        Ok(include::track(rows.context, rows.sets)?.into_iter().collect())
     }
 }
 
 impl<T: Entity> QueryResult<T> for T {
     fn from_rows(rows: Rows<'_>) -> Result<List<Self>> {
-        rows.rows.iter().map(|row| T::from_values(row)).collect()
+        Ok(include::create(rows.sets)?.into_iter().collect())
     }
 }
 
@@ -119,7 +113,13 @@ fn no_elements() -> Exception {
 
 impl<T: Entity, R> Queryable<T, R> {
     pub(crate) fn all(context: Arc<ContextInner>, entity_type: Arc<EntityType>) -> Self {
-        Self { context, query: Query::all(entity_type), token: CancellationToken::default(), _types: PhantomData }
+        Self {
+            context,
+            query: Query::all(entity_type),
+            includes: Vec::new(),
+            token: CancellationToken::default(),
+            _types: PhantomData,
+        }
     }
 
     /// `AsQueryable()`: the query itself. Turns a `DbSet` into a variable that
@@ -129,13 +129,18 @@ impl<T: Entity, R> Queryable<T, R> {
     }
 
     fn with(&self, query: Query) -> Self {
-        Self { context: self.context.clone(), query, token: self.token.clone(), _types: PhantomData }
+        Self { query, ..self.clone() }
+    }
+
+    pub(crate) fn entity_type(&self) -> &Arc<EntityType> {
+        &self.query.entity_type
     }
 
     fn with_result<S>(&self) -> Queryable<T, S> {
         Queryable {
             context: self.context.clone(),
             query: self.query.clone(),
+            includes: self.includes.clone(),
             token: self.token.clone(),
             _types: PhantomData,
         }
@@ -166,7 +171,7 @@ impl<T: Entity, R> Queryable<T, R> {
         self.filter(predicate(T::properties()).into_node())
     }
 
-    fn filter(&self, predicate: ExpressionNode) -> Self {
+    pub(crate) fn filter(&self, predicate: ExpressionNode) -> Self {
         let mut query = self.query.clone();
         // One condition, however many calls it comes from.
         if let Some(QueryOperator::Where(earlier)) = query.operators.last_mut() {
@@ -342,8 +347,8 @@ impl<T: Entity, R> Queryable<T, R> {
 
 impl<T: Entity, R: QueryResult<T>> Queryable<T, R> {
     async fn read(&self, token: &CancellationToken) -> Result<List<R>> {
-        let rows = self.context.query(&self.query, token).await?;
-        R::from_rows(Rows { context: &self.context, entity_type: &self.query.entity_type, rows })
+        let sets = self.context.query_entities(&self.query, &self.includes, token).await?;
+        R::from_rows(Rows { context: &self.context, sets })
     }
 
     /// `ToListAsync()`: reads the entities. The ones that the context tracks
@@ -491,6 +496,7 @@ impl<T, R> Clone for Queryable<T, R> {
         Self {
             context: self.context.clone(),
             query: self.query.clone(),
+            includes: self.includes.clone(),
             token: self.token.clone(),
             _types: PhantomData,
         }

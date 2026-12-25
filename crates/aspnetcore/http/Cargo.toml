@@ -22,7 +22,7 @@ futures-core.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 # float_roundtrip: read every double exactly, as .NET does.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 tokio = { workspace = true, features = ["io-util", "rt"] }
 tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 

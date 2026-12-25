@@ -134,9 +134,8 @@ impl<T: Entity> DbSet<T> {
             return Ok(tracked);
         }
         let query = Query::by_key(self.entity_type.clone(), key);
-        let rows = self.context.inner.query(&query, token).await?;
-        let rows = Rows { context: &self.context.inner, entity_type: &self.entity_type, rows };
-        Ok(Tracked::from_rows(rows)?.into_iter().next())
+        let sets = self.context.inner.query_entities(&query, &[], token).await?;
+        Ok(Tracked::from_rows(Rows { context: &self.context.inner, sets })?.into_iter().next())
     }
 
     fn convert_key(&self, key: Vec<DbValue>) -> Result<Option<Vec<DbValue>>> {

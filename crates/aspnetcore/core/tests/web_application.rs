@@ -587,6 +587,66 @@ async fn a_failed_start_cannot_be_retried_without_its_middleware() {
 }
 
 #[tokio::test]
+async fn web_root_and_health_checks() {
+    let content_root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(content_root.path().join("wwwroot")).unwrap();
+    // More than the socket buffers hold, so sending has to wait.
+    let video: Vec<u8> = (0..5_000_000u32).map(|i| (i % 249) as u8).collect();
+    std::fs::write(content_root.path().join("wwwroot/index.html"), "<p>home").unwrap();
+    std::fs::write(content_root.path().join("wwwroot/video.mp4"), &video).unwrap();
+    std::fs::write(content_root.path().join("secret.txt"), "secret").unwrap();
+    let build = |options: WebApplicationOptions, web_root: Option<&str>| {
+        let mut builder = WebApplication::create_builder_with_options(WebApplicationOptions {
+            content_root_path: Some(content_root.path().into()),
+            ..options
+        });
+        builder.logging().clear_providers();
+        let web_host = builder.web_host().configure_kestrel(|options| {
+            options.listen(Ipv4Addr::LOCALHOST, 0);
+        });
+        if let Some(path) = web_root {
+            web_host.use_web_root(path);
+        }
+        builder.services.add_health_checks().add_check("self", HealthCheckResult::healthy);
+        builder.build().unwrap()
+    };
+    let app = build(WebApplicationOptions::default(), None);
+    assert_eq!(app.environment().web_root_path(), Some(&*content_root.path().join("wwwroot")));
+    assert_eq!(app.environment().content_root_path(), content_root.path());
+    app.use_file_server();
+    app.map_health_checks("/healthz");
+    let url = start(&app).await;
+    let client = client();
+    assert_eq!(client.get_string_async(format!("{url}/")).await.unwrap(), "<p>home");
+    assert_eq!(client.get_string_async(format!("{url}/healthz")).await.unwrap(), "Healthy");
+    assert!(client.get_byte_array_async(format!("{url}/video.mp4")).await.unwrap() == video);
+    for path in ["/../secret.txt", "/%2e%2e/secret.txt", "/..%2fsecret.txt", "/..\\secret.txt", "//secret.txt"] {
+        let text = raw(&url, &format!("GET {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")).await;
+        assert!(text.starts_with("HTTP/1.1 40") && !text.contains("secret"), "{path}: {text}");
+    }
+    app.stop_async().await.unwrap();
+
+    // A web root that is asked for is created.
+    let args = vec!["--webroot".to_owned(), "public".to_owned()];
+    let app = build(WebApplicationOptions { args, ..Default::default() }, None);
+    assert_eq!(app.environment().web_root_path(), Some(&*content_root.path().join("public")));
+    assert!(content_root.path().join("public").is_dir());
+    let app = build(WebApplicationOptions { web_root_path: Some("a/b".into()), ..Default::default() }, None);
+    assert_eq!(app.environment().web_root_path(), Some(&*content_root.path().join("a/b")));
+    let app = build(WebApplicationOptions::default(), Some("c"));
+    assert_eq!(app.environment().web_root_path(), Some(&*content_root.path().join("c")));
+    // Without one, static files serve nothing.
+    let empty = tempfile::tempdir().unwrap();
+    let mut builder = WebApplication::create_builder_with_options(WebApplicationOptions {
+        content_root_path: Some(empty.path().into()),
+        ..Default::default()
+    });
+    builder.logging().clear_providers();
+    let app = builder.build().unwrap();
+    assert_eq!(app.environment().web_root_path(), None);
+}
+
+#[tokio::test]
 async fn development_explains_errors() {
     for (environment, detailed) in [("Development", true), ("Production", false)] {
         let mut builder = WebApplication::create_builder_with_options(WebApplicationOptions {

@@ -241,6 +241,9 @@ pub struct ConnectionInfo {
     pub remote_endpoint: Option<SocketAddr>,
     /// `LocalIpAddress` and `LocalPort`
     pub local_endpoint: Option<SocketAddr>,
+    /// Whether the connection uses TLS. Requests that don't name a scheme
+    /// then have the scheme `https`.
+    pub is_https: bool,
 }
 
 impl HttpContext {
@@ -263,6 +266,7 @@ impl HttpContext {
         }
         let path = crate::path::decode_path(parts.uri.path()).unwrap_or_default();
         let scheme = match parts.uri.scheme_str() {
+            None if connection.is_https => Cow::Borrowed("https"),
             None | Some("http") => Cow::Borrowed("http"),
             Some("https") => Cow::Borrowed("https"),
             Some(other) => Cow::Owned(other.to_owned()),

@@ -129,6 +129,10 @@ impl IRelationalProvider for NpgsqlProvider {
         is_xmin(property)
     }
 
+    fn max_identifier_length(&self) -> Option<usize> {
+        Some(63)
+    }
+
     fn type_name(&self, db_type: DbType) -> &'static str {
         match db_type {
             DbType::Boolean => "boolean",

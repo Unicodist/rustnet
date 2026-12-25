@@ -45,13 +45,8 @@ impl<T: Entity> EntityEntry<T> {
     /// `State = state`. Setting `Modified` marks every property as changed.
     /// Setting a modified entity to `Unchanged` puts the original values back.
     pub fn set_state(&self, state: EntityState) -> Result<()> {
-        self.context.state.lock().set_state(
-            self.entity.as_cell(),
-            &self.entity_type,
-            state,
-            CurrentValues::Reject,
-            &*self.context.database,
-        )
+        let mut manager = self.context.state.lock();
+        manager.set_state(self.entity.as_cell(), &self.entity_type, state, CurrentValues::Reject)
     }
 
     /// `DetectChanges()`: compares this entity with its original values.
@@ -138,23 +133,20 @@ impl<T: Entity> EntityEntry<T> {
         let address = self.entity.address();
         state.check_not_saving(address)?;
         let Some(values) = values else {
-            if state.state_of(address) != EntityState::Added {
-                state.detach(address);
-            }
-            return Ok(());
+            return if state.state_of(address) == EntityState::Added { Ok(()) } else { state.detach(address) };
         };
         self.entity.as_cell().set_values(&mut values.values.iter().enumerate())?;
-        state.set_state(
-            self.entity.as_cell(),
-            &self.entity_type,
-            EntityState::Unchanged,
-            CurrentValues::Accept,
-            &*self.context.database,
-        )?;
+        state.discard_reference_changes(&self.entity.as_cell(), &self.entity_type)?;
+        if let Some(entry) = state.find_mut(address) {
+            // Foreign keys to entities that aren't stored yet.
+            entry.temporary.retain(|(index, _)| self.entity_type.key_set.contains(*index));
+        }
+        let entity = self.entity.as_cell();
+        state.set_state(entity, &self.entity_type, EntityState::Unchanged, CurrentValues::Accept)?;
         if let Some(entry) = state.find_mut(address) {
             entry.original = values.values;
         }
-        Ok(())
+        state.restored(address)
     }
 }
 
@@ -258,12 +250,7 @@ impl<T: Entity, P: PropertyValue> PropertyEntry<'_, T, P> {
             return Err(key_read_only(&self.entry.entity_type, self.metadata()));
         }
         if modified && state.state_of(address) == EntityState::Detached {
-            state.attach(
-                self.entry.entity.as_cell(),
-                &self.entry.entity_type,
-                EntityState::Unchanged,
-                &*context.database,
-            )?;
+            state.attach(self.entry.entity.as_cell(), &self.entry.entity_type, EntityState::Unchanged)?;
         }
         state.detect_changes_of(address)?;
         let Some(entry) = state.find_mut(address) else { return Ok(()) };
@@ -279,8 +266,12 @@ impl<T: Entity, P: PropertyValue> PropertyEntry<'_, T, P> {
         } else {
             entry.entity.set_values(&mut std::iter::once((self.index, &entry.original[self.index])))?;
             entry.modified.remove(self.index);
+            entry.temporary.retain(|(i, _)| *i != self.index);
             if entry.modified.is_empty() {
                 entry.state = EntityState::Unchanged;
+            }
+            if self.metadata().is_foreign_key {
+                state.restored(address)?;
             }
         }
         Ok(())
@@ -330,13 +321,8 @@ impl AnyEntityEntry {
 
     /// `State = state`; see [`EntityEntry::set_state`].
     pub fn set_state(&self, state: EntityState) -> Result<()> {
-        self.context.state.lock().set_state(
-            self.entity.clone(),
-            &self.entity_type,
-            state,
-            CurrentValues::Reject,
-            &*self.context.database,
-        )
+        let mut manager = self.context.state.lock();
+        manager.set_state(self.entity.clone(), &self.entity_type, state, CurrentValues::Reject)
     }
 
     /// The current values, in the order of [`EntityType::properties`].

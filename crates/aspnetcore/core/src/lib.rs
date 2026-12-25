@@ -35,7 +35,11 @@
 //! | `app.Urls` | [`WebApplication::urls`] |
 //! | `app.Use`, `app.Map(path, branch)`, `app.Run(handler)` | [`IApplicationBuilder`] (`run_terminal` is the last one) |
 //! | `app.MapGet`, `app.MapGroup`, ... | [`IEndpointRouteBuilder`] |
+//! | `app.UseStaticFiles()`, `app.MapFallbackToFile(...)` | [`StaticFilesApplicationBuilderExtensions`], [`StaticFilesEndpointRouteBuilderExtensions`] |
+//! | `services.AddHealthChecks()`, `app.MapHealthChecks(...)` | [`HealthCheckServiceCollectionExtensions`], [`HealthCheckEndpointRouteBuilderExtensions`] |
 //! | `builder.Services.AddControllers()`, `app.MapControllers()`, `[ApiController]` | [`MvcServiceCollectionExtensions`], [`ControllerEndpointRouteBuilderExtensions`], [`#[api_controller]`](api_controller) |
+//! | `AddEndpointFilter(...)`, `IEndpointFilter` | [`EndpointFilterExtensions`], [`IEndpointFilter`] |
+//! | `[MyFilter]`, `IActionFilter`, `IExceptionFilter`, `IResultFilter` | `#[filter(MyFilter)]` on a controller or an action, [`IActionFilter`], [`IExceptionFilter`], [`IResultFilter`] |
 //! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
 //! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
@@ -43,10 +47,42 @@
 //! ## Addresses
 //!
 //! The server listens on `http://localhost:5000` unless told otherwise.
-//! Highest priority first: `configure_kestrel` with `listen`,
+//! Highest priority first: `configure_kestrel` with `listen` and
+//! `Kestrel:Endpoints` in the configuration (both are used),
 //! [`WebApplication::urls`], then the `urls` setting (`--urls`,
-//! `ASPNETCORE_URLS`, `use_urls`), then `http_ports` (`ASPNETCORE_HTTP_PORTS`).
-//! Several URLs are separated by semicolons.
+//! `ASPNETCORE_URLS`, `use_urls`), then `http_ports` (`ASPNETCORE_HTTP_PORTS`)
+//! and `https_ports`. Several URLs are separated by semicolons.
+//!
+//! ## HTTPS and HTTP/2
+//!
+//! An `https://` address uses the certificate at `Kestrel:Certificates:Default`
+//! in the configuration, or else the development certificate, which
+//! `rustnet dev-certs https --trust` creates. In `appsettings.json`:
+//!
+//! ```json
+//! {
+//!   "Kestrel": {
+//!     "Endpoints": {
+//!       "Https": {
+//!         "Url": "https://*:443",
+//!         "Certificate": { "Path": "fullchain.pem", "KeyPath": "privkey.pem" }
+//!       }
+//!     }
+//!   }
+//! }
+//! ```
+//!
+//! Or in code, with [`ListenOptions::use_https_with_file`] and its
+//! variants. Clients that can use HTTP/2 over HTTPS do so;
+//! [`ListenOptions::protocols`] limits an endpoint to one version.
+//!
+//! ## Static files
+//!
+//! [`use_static_files`](StaticFilesApplicationBuilderExtensions::use_static_files)
+//! serves the web root: `wwwroot` in the content root (the current
+//! directory by default), or the `webroot` setting (`--webroot`,
+//! `ASPNETCORE_WEBROOT`). A directory named by the setting is created if it
+//! doesn't exist.
 //!
 //! ## Who may use an endpoint
 //!
@@ -89,14 +125,14 @@
 //!
 //! - Middleware and endpoints are checked when the application starts, so a
 //!   malformed route template fails `run_async`, not `map_get`.
-//! - Not available yet: HTTPS and HTTP/2, host
-//!   filtering (`AllowedHosts`), forwarded headers and static files.
+//! - Not available yet: host filtering (`AllowedHosts`) and forwarded headers.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod application;
 mod builder;
+mod environment;
 mod web_host_service;
 
 pub use application::{ServerAddresses, WebApplication};
@@ -104,10 +140,15 @@ pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplication
 pub use rustnet_aspnetcore_authentication::*;
 pub use rustnet_aspnetcore_authorization::*;
 pub use rustnet_aspnetcore_diagnostics::*;
+pub use rustnet_aspnetcore_health_checks::*;
 pub use rustnet_aspnetcore_http::*;
 #[doc(hidden)]
 pub use rustnet_aspnetcore_mvc::__mvc;
 pub use rustnet_aspnetcore_mvc::*;
 pub use rustnet_aspnetcore_routing::*;
-pub use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
+pub use rustnet_aspnetcore_server_kestrel::{
+    Http2Limits, HttpProtocols, HttpsConnectionAdapterOptions, KestrelServer, KestrelServerLimits,
+    KestrelServerOptions, ListenOptions, ServerCertificateSelector, SslProtocols,
+};
+pub use rustnet_aspnetcore_static_files::*;
 pub use rustnet_extensions_hosting::*;

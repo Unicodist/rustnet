@@ -1,56 +1,40 @@
 //! `CommandBatchPreparer` and `UpdateSqlGenerator`: turns the changes of a
 //! context into statements.
 
-use std::cmp::Ordering;
 use std::sync::Arc;
 
 use rustnet_entity_framework_core::metadata::Property;
 use rustnet_entity_framework_core::storage::{
     GeneratedValues, UpdateEntry, db_update_concurrency_exception, db_update_exception,
 };
-use rustnet_entity_framework_core::{DbType, EntityState, PropertySet};
+use rustnet_entity_framework_core::{DbType, DbValue, EntityState, PropertySet};
 use rustnet_system::{ExceptionKind, Result};
 
 use crate::metadata::{RelationalModel, Table};
 use crate::storage::{DbBatchResult, DbCommand, ISqlGenerationHelper};
 
-/// The entries to write, by position, in the order to write them in.
-///
-/// `ModificationCommandComparer`: by table, deletions first so that an added
-/// entity can take over a unique value, and by key, so that two contexts
-/// lock rows in the same order.
-pub(crate) fn sort_entries(entries: &[UpdateEntry]) -> Vec<usize> {
-    let rank = |entry: &UpdateEntry| match entry.entity_state() {
-        EntityState::Deleted => 0,
-        // An entity that replaces a deleted one updates its row.
-        EntityState::Added if entry.replaced_values().is_none() => 2,
-        _ => 1,
-    };
-    let mut order: Vec<_> = (0..entries.len()).filter(|i| has_changes(&entries[*i])).collect();
-    order.sort_by(|a, b| {
-        let (x, y) = (&entries[*a], &entries[*b]);
-        x.entity_type()
-            .index()
-            .cmp(&y.entity_type().index())
-            .then_with(|| rank(x).cmp(&rank(y)))
-            .then_with(|| if rank(x) == 2 { Ordering::Equal } else { compare_keys(x, y) })
-            .then_with(|| a.cmp(b))
-    });
-    order
+/// `CommandBatchPreparer.BatchCommands`: the positions of the entries to write,
+/// by batch. An entry that needs a key which the database generates for another
+/// one goes into a later batch than that one.
+pub(crate) fn batches(entries: &[UpdateEntry], max_batch_size: usize) -> Vec<Vec<usize>> {
+    let mut batches: Vec<Vec<usize>> = Vec::new();
+    for position in (0..entries.len()).filter(|i| has_changes(&entries[*i])) {
+        let fits = |batch: &Vec<usize>| {
+            let first = batch[0];
+            batch.len() < max_batch_size && entries[position].principal_values().iter().all(|v| v.entry < first)
+        };
+        match batches.last_mut().filter(|b| fits(b)) {
+            Some(batch) => batch.push(position),
+            None => batches.push(vec![position]),
+        }
+    }
+    batches
 }
 
 /// An entity can be marked as modified without anything to write.
 fn has_changes(entry: &UpdateEntry) -> bool {
     entry.entity_state() != EntityState::Modified
         || entry.entity_type().properties().iter().any(|p| is_updated(entry, p))
-}
-
-fn compare_keys(a: &UpdateEntry, b: &UpdateEntry) -> Ordering {
-    let compare = |property: &Property| {
-        let index = property.index();
-        a.current_values()[index].compare_to(&b.current_values()[index])
-    };
-    a.entity_type().key_properties().map(compare).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
 }
 
 /// Whether an `UPDATE` for the entry sets the column.
@@ -93,7 +77,9 @@ impl<'a> UpdateSqlGenerator<'a> {
         Self { model, sql, last: None }
     }
 
-    pub(crate) fn command(&mut self, entry: &UpdateEntry) -> DbCommand {
+    /// The statement for an entry. `current` are its current values, with the
+    /// keys that the database has generated.
+    pub(crate) fn command(&mut self, entry: &UpdateEntry, current: &[DbValue]) -> DbCommand {
         let entity_type = entry.entity_type();
         let properties = entity_type.properties();
         let kind = match entry.entity_state() {
@@ -118,7 +104,7 @@ impl<'a> UpdateSqlGenerator<'a> {
             reads: select(&|p| entry.is_store_generated(p)),
         };
 
-        let mut parameters: Vec<_> = shape.writes.iter().map(|i| entry.current_values()[i].clone()).collect();
+        let mut parameters: Vec<_> = shape.writes.iter().map(|i| current[i].clone()).collect();
         if kind != Kind::Insert {
             parameters.extend(entity_type.key_values(original));
             let tokens = properties.iter().filter(|p| is_token(p) && !shape.null_tokens.contains(p.index()));
