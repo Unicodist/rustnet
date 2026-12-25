@@ -9,7 +9,7 @@
 //! environment-variable and command-line providers, `options-configuration`, `logging` and
 //! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
-//! the generic host, and `aspnetcore` adds `WebApplication` and minimal APIs), so an
+//! the generic host, and `aspnetcore` adds `WebApplication` and minimal APIs (with `aspnetcore-mvc-testing` for their tests)), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -323,6 +323,27 @@ pub mod microsoft {
                 FromRoute, FromServices, IController, IMvcBuilder, MvcServiceCollectionExtensions, ParameterDescriptor,
                 api_controller,
             };
+
+            /// `Microsoft.AspNetCore.Mvc.Testing`: tests of a whole
+            /// application, in memory. Needs the feature
+            /// `aspnetcore-mvc-testing`.
+            #[cfg(feature = "aspnetcore-mvc-testing")]
+            pub mod testing {
+                pub use rustnet_aspnetcore_mvc_testing::{
+                    EntryPoint, EntryPointResult, WebApplicationFactory, WebApplicationFactoryClientOptions,
+                    WebHostBuilder, handlers,
+                };
+            }
+        }
+
+        /// `Microsoft.AspNetCore.TestHost`: a server in memory, for tests.
+        /// Needs the feature `aspnetcore-test-host`.
+        #[cfg(feature = "aspnetcore-test-host")]
+        pub mod test_host {
+            pub use rustnet_aspnetcore_test_host::{
+                ClientHandler, HostBuilderTestServerExtensions, RequestBuilder, TestServer, TestServerOptions,
+                WebHostBuilderExtensions,
+            };
         }
 
         /// `Microsoft.AspNetCore.Hosting.Server`: for writing a server.
@@ -509,10 +530,16 @@ pub mod prelude {
         HttpContext, IMiddleware, IResult, Json, ProblemDetails, ProblemDetailsServiceCollectionExtensions,
         RequestDelegate, Results, StatusCodes,
     };
+    #[cfg(feature = "aspnetcore-mvc-testing")]
+    pub use crate::microsoft::asp_net_core::mvc::testing::{WebApplicationFactory, WebApplicationFactoryClientOptions};
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::mvc::{
         ActionResult, FromBody, FromHeader, FromQuery, FromRoute, FromServices, MvcServiceCollectionExtensions,
         api_controller,
+    };
+    #[cfg(feature = "aspnetcore-test-host")]
+    pub use crate::microsoft::asp_net_core::test_host::{
+        HostBuilderTestServerExtensions, TestServer, WebHostBuilderExtensions,
     };
     #[cfg(feature = "efcore-in-memory")]
     pub use crate::microsoft::entity_framework_core::InMemoryDbContextOptionsExtensions;

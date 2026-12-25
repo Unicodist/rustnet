@@ -318,7 +318,7 @@ from_context! {
     QueryCollection => |context| context.request().query();
     ClaimsPrincipal => |context| context.user();
     RouteValueDictionary => |context| context.request().route_values();
-    ConnectionInfo => |context| context.connection().clone();
+    ConnectionInfo => |context| ConnectionInfo::clone(&context.connection());
 }
 
 /// A function that can handle an endpoint: up to twelve parameters that

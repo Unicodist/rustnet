@@ -136,6 +136,12 @@ aspnetcore = ["hosting", "json", "dep:rustnet-aspnetcore"]
 ## `Microsoft.AspNetCore.Authentication.JwtBearer` and `Microsoft.IdentityModel`: `add_jwt_bearer()`,
 ## and creating and validating JSON Web Tokens; implies `aspnetcore`
 aspnetcore-jwt-bearer = ["aspnetcore", "dep:rustnet-aspnetcore-authentication-jwt-bearer"]
+## `Microsoft.AspNetCore.TestHost`: `TestServer`, which runs a web application in memory, for tests;
+## implies `aspnetcore` and `http-json`
+aspnetcore-test-host = ["aspnetcore", "http-json", "dep:rustnet-aspnetcore-test-host"]
+## `Microsoft.AspNetCore.Mvc.Testing`: `WebApplicationFactory`, which starts one from its `main`
+## function; implies `aspnetcore-test-host`. For `[dev-dependencies]`
+aspnetcore-mvc-testing = ["aspnetcore-test-host", "dep:rustnet-aspnetcore-mvc-testing"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -175,6 +181,8 @@ rustnet-entity-framework-core-in-memory = { workspace = true, optional = true }
 rustnet-entity-framework-core-sqlite = { workspace = true, optional = true }
 rustnet-aspnetcore = { workspace = true, optional = true }
 rustnet-aspnetcore-authentication-jwt-bearer = { workspace = true, optional = true }
+rustnet-aspnetcore-mvc-testing = { workspace = true, optional = true }
+rustnet-aspnetcore-test-host = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
@@ -336,6 +344,11 @@ required-features = ["aspnetcore"]
 [[example]]
 name = "web_api_auth"
 required-features = ["aspnetcore-jwt-bearer"]
+
+[[example]]
+name = "web_api_testing"
+required-features = ["aspnetcore-mvc-testing"]
+test = true
 
 [[bench]]
 name = "aspnetcore_auth"

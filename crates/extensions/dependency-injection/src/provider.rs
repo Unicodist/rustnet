@@ -326,7 +326,9 @@ impl IServiceProvider for Context<'_> {
 /// The root `IServiceProvider` built from a [`ServiceCollection`].
 ///
 /// Singletons live as long as the provider; dropping it releases them in
-/// reverse creation order (the equivalent of `Dispose`).
+/// reverse creation order (the equivalent of `Dispose`). A clone is another
+/// reference to the same provider, which lives until the last one is dropped.
+#[derive(Clone)]
 pub struct ServiceProvider {
     root: Arc<Root>,
 }

@@ -39,6 +39,7 @@
 //! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
 //! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
+//! | `WebApplicationFactory<Program>`, `UseTestServer()` | crates `rustnet-aspnetcore-mvc-testing` and `rustnet-aspnetcore-test-host` |
 //!
 //! ## Addresses
 //!
@@ -97,6 +98,8 @@
 
 mod application;
 mod builder;
+#[doc(hidden)]
+pub mod host_factory;
 mod web_host_service;
 
 pub use application::{ServerAddresses, WebApplication};
