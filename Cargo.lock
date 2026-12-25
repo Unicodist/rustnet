@@ -2088,6 +2088,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.40.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2207,6 +2216,7 @@ dependencies = [
  "rust_decimal",
  "rustnet-aspnetcore",
  "rustnet-aspnetcore-authentication-jwt-bearer",
+ "rustnet-aspnetcore-data-protection",
  "rustnet-collections",
  "rustnet-collections-concurrent",
  "rustnet-collections-immutable",
@@ -2267,6 +2277,7 @@ dependencies = [
  "rustnet-aspnetcore-authentication",
  "rustnet-aspnetcore-authentication-jwt-bearer",
  "rustnet-aspnetcore-authorization",
+ "rustnet-aspnetcore-data-protection",
  "rustnet-aspnetcore-diagnostics",
  "rustnet-aspnetcore-health-checks",
  "rustnet-aspnetcore-http",
@@ -2348,6 +2359,26 @@ dependencies = [
  "rustnet-extensions-options",
  "rustnet-security-claims",
  "rustnet-system",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-data-protection"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "criterion",
+ "parking_lot",
+ "roxmltree",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-hosting-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-system",
+ "rustnet-threading",
+ "tempfile",
  "tokio",
 ]
 

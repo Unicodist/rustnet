@@ -118,7 +118,7 @@ container.
 | [`rustnet-entity-framework-core-sqlite`](crates/entity-framework-core/sqlite) | `Microsoft.EntityFrameworkCore.Sqlite` | `use_sqlite("Data Source=app.db")`, `add_sqlite`, `SqliteConnection` with pooling, `SqliteConnectionStringBuilder` (feature `efcore-sqlite`) |
 | [`rustnet-entity-framework-core-postgresql`](crates/entity-framework-core/postgresql) | `Npgsql.EntityFrameworkCore.PostgreSQL` | `use_npgsql("Host=localhost;Database=app")`, `add_npgsql`, `Decimal` columns, `NpgsqlConnection` with pooling and TLS, `NpgsqlConnectionStringBuilder`, `PostgresErrorCodes` (feature `efcore-postgresql`) |
 | [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next nine) |
-| [`rustnet-aspnetcore-http`](crates/aspnetcore/http) | `Microsoft.AspNetCore.Http` | `HttpContext`, middleware, `Results`, `ProblemDetails` |
+| [`rustnet-aspnetcore-http`](crates/aspnetcore/http) | `Microsoft.AspNetCore.Http` | `HttpContext`, middleware, cookies, `Results`, `ProblemDetails` |
 | [`rustnet-aspnetcore-routing`](crates/aspnetcore/routing) | `Microsoft.AspNetCore.Routing` | Route templates and constraints, `map_get` and friends, `map_group`, parameter binding |
 | [`rustnet-aspnetcore-mvc`](crates/aspnetcore/mvc) | `Microsoft.AspNetCore.Mvc` | Controllers: `#[api_controller]`, `#[http_get]` and friends, inferred parameter binding, `map_controllers`, action, exception and result filters |
 | [`rustnet-aspnetcore-diagnostics`](crates/aspnetcore/diagnostics) | `Microsoft.AspNetCore.Diagnostics` | `use_exception_handler`, `IExceptionHandler`, `use_status_code_pages`, developer exception page |
@@ -127,7 +127,8 @@ container.
 | [`rustnet-aspnetcore-health-checks`](crates/aspnetcore/health-checks) | `Microsoft.AspNetCore.Diagnostics.HealthChecks` | `map_health_checks`, `HealthCheckOptions` |
 | [`rustnet-aspnetcore-authentication`](crates/aspnetcore/authentication) | `Microsoft.AspNetCore.Authentication` | `add_authentication`, schemes and `AuthenticationHandler`, `Results::challenge` and `forbid` |
 | [`rustnet-aspnetcore-authorization`](crates/aspnetcore/authorization) | `Microsoft.AspNetCore.Authorization` | `require_authorization`, policies, roles, `AuthorizationHandler`, `AuthorizationService` |
-| [`rustnet-aspnetcore-authentication-jwt-bearer`](crates/aspnetcore/authentication-jwt-bearer) | `Microsoft.AspNetCore.Authentication.JwtBearer` | `add_jwt_bearer()`, `JwtBearerEvents` (feature `aspnetcore-jwt-bearer`, with the next one) |
+| [`rustnet-aspnetcore-authentication-jwt-bearer`](crates/aspnetcore/authentication-jwt-bearer) | `Microsoft.AspNetCore.Authentication.JwtBearer` | `add_jwt_bearer()`, `JwtBearerEvents` (feature `aspnetcore-jwt-bearer`, with `rustnet-identity-model`) |
+| [`rustnet-aspnetcore-data-protection`](crates/aspnetcore/data-protection) | `Microsoft.AspNetCore.DataProtection` | `add_data_protection()`, `IDataProtector`, time-limited data, keys that rotate by themselves and can be shared with .NET (feature `aspnetcore-data-protection`) |
 | [`rustnet-identity-model`](crates/identity-model) | `Microsoft.IdentityModel.Tokens`, `.JsonWebTokens` | `JsonWebTokenHandler` creates and validates JWTs; HMAC, RSA and ECDSA keys, JSON Web Keys |
 | [`rustnet-security-claims`](crates/security-claims) | `System.Security.Claims` | `ClaimsPrincipal`, `ClaimsIdentity`, `Claim` (with `aspnetcore`) |
 | [`rustnet-x509-certificates`](crates/x509-certificates) | `System.Security.Cryptography.X509Certificates` | `X509Certificate2`, `X509CertificateLoader`: certificates and keys from PEM and PKCS#12 files (feature `x509-certificates`) |

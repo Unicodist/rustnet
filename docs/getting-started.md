@@ -240,7 +240,8 @@ There are more samples in `crates/rustnet/examples/`. Run them from the repo wit
 `cargo run --example configuration`, `cargo run --example logging --features logging-console`,
 `cargo run --example worker_service --features hosting`, `cargo run --example web_api --features aspnetcore`,
 `cargo run --example web_api_controllers --features aspnetcore` for the same API with controllers,
-or `cargo run --example web_api_auth --features aspnetcore-jwt-bearer`.
+`cargo run --example web_api_auth --features aspnetcore-jwt-bearer`,
+or `cargo run --example web_api_cookies --features aspnetcore-data-protection`.
 
 ## 6. HTTPS on localhost
 
