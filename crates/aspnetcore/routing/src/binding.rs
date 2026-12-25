@@ -42,7 +42,8 @@ pub struct ParameterBinder<'a> {
 }
 
 impl<'a> ParameterBinder<'a> {
-    fn new(context: &'a HttpContext) -> Self {
+    #[doc(hidden)]
+    pub fn new(context: &'a HttpContext) -> Self {
         Self { context, next_route_parameter: 0, unsupported_media_type: false }
     }
 

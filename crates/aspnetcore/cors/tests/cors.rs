@@ -3,6 +3,7 @@
 
 use rustnet_aspnetcore_cors::*;
 use rustnet_aspnetcore_http::*;
+use rustnet_aspnetcore_mvc::*;
 use rustnet_aspnetcore_routing::*;
 use rustnet_extensions_dependency_injection::*;
 use rustnet_extensions_logging_abstractions::NullLoggerFactory;
@@ -493,4 +494,56 @@ fn builder() {
     assert!(CorsPolicyBuilder::new().with_methods(["GET, PUT"]).build().is_err());
     assert!(CorsPolicyBuilder::new().with_headers(["X-A\r\nX-B: 1"]).build().is_err());
     assert!(CorsPolicyBuilder::new().with_exposed_headers([""]).build().is_err());
+}
+
+#[derive(Injectable)]
+struct PricesController;
+
+#[api_controller]
+#[route("prices")]
+#[enable_cors("any")]
+impl PricesController {
+    #[http_get]
+    fn all(&self) -> &'static str {
+        "all"
+    }
+
+    #[http_put]
+    #[enable_cors(policy_name = "credentials")]
+    fn change(&self) {}
+
+    #[http_delete]
+    #[disable_cors]
+    fn clear(&self) {}
+
+    #[http_get("default")]
+    #[enable_cors]
+    fn default(&self) {}
+}
+
+#[tokio::test]
+async fn controllers() {
+    let services = |services: &mut ServiceCollection| {
+        add_policies(services);
+        services.add_controllers();
+    };
+    let app = try_start(
+        services,
+        |app| {
+            app.use_cors();
+        },
+        |app| {
+            app.map_controllers();
+        },
+    )
+    .unwrap();
+    assert_eq!(app.get("/prices", EVIL).await, ok(200, "allow-origin: *"));
+    let allowed = "allow-credentials: true; allow-origin: https://shop.example.com; vary: Origin";
+    assert_eq!(app.send("PUT", "/prices", &[("Origin", SHOP)]).await, ok(200, allowed));
+    assert_eq!(app.send("PUT", "/prices", &[("Origin", EVIL)]).await, ok(200, "vary: Origin"));
+    // The action's attribute wins over the controller's.
+    assert_eq!(app.send("DELETE", "/prices", &[("Origin", SHOP)]).await, ok(200, ""));
+    assert_eq!(app.preflight("/prices", SHOP, "DELETE").await, ok(204, ""));
+    let default = "allow-origin: https://shop.example.com; expose-headers: X-Total,X-Page; vary: Origin";
+    assert_eq!(app.get("/prices/default", SHOP).await, ok(200, default));
 }

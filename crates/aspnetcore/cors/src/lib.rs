@@ -37,7 +37,7 @@
 //! | `services.AddCors()`, `(options => ...)` | [`CorsServiceCollectionExtensions`] |
 //! | `app.UseCors()`, `(policyName)`, `(policy => ...)` | [`CorsMiddlewareExtensions`] |
 //! | `RequireCors()`, `(policyName)`, `(policy => ...)` | [`CorsEndpointConventionBuilderExtensions`] |
-//! | `[EnableCors]`, `[DisableCors]` | [`EnableCorsAttribute`], [`DisableCorsAttribute`], with `with_metadata` |
+//! | `[EnableCors]`, `[DisableCors]` | [`EnableCorsAttribute`], [`DisableCorsAttribute`], with `with_metadata`; `#[enable_cors]`, `#[disable_cors]` on controllers |
 //! | `CorsOptions`, `CorsPolicy`, `CorsPolicyBuilder` | same names |
 //! | `ICorsPolicyProvider`, `ICorsService`, `CorsResult` | same names |
 //!

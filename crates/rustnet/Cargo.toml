@@ -330,6 +330,10 @@ name = "web_api"
 required-features = ["aspnetcore"]
 
 [[example]]
+name = "web_api_controllers"
+required-features = ["aspnetcore"]
+
+[[example]]
 name = "web_api_auth"
 required-features = ["aspnetcore-jwt-bearer"]
 

@@ -17,6 +17,7 @@ rustnet-extensions-logging-abstractions.workspace = true
 rustnet-extensions-options.workspace = true
 
 [dev-dependencies]
+rustnet-aspnetcore-mvc.workspace = true
 rustnet-extensions-dependency-injection.workspace = true
 http = "1.1"
 http-body-util = "0.1.2"
