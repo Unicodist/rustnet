@@ -6,7 +6,7 @@ use std::cmp::Ordering::{Greater, Less};
 use rustnet_entity_framework_core::query::{BinaryOperator, ExpressionNode, Method, UnaryOperator};
 use rustnet_entity_framework_core::storage::{Aggregate, Query, QueryOperator, QueryResultKind};
 use rustnet_entity_framework_core::{DbType, DbValue};
-use rustnet_system::{Exception, Result};
+use rustnet_system::{Decimal, Exception, Result};
 
 use crate::store::Row;
 
@@ -74,6 +74,19 @@ fn not_supported() -> Exception {
 }
 
 fn aggregate(function: Aggregate, values: &[Cow<'_, DbValue>], db_type: DbType) -> Result<DbValue> {
+    if db_type == DbType::Decimal && matches!(function, Aggregate::Sum | Aggregate::Average) {
+        let mut sum = Decimal::ZERO;
+        for value in values {
+            if let DbValue::Decimal(value) = **value {
+                sum = sum.add(value)?;
+            }
+        }
+        return Ok(match function {
+            Aggregate::Sum => DbValue::Decimal(sum),
+            _ if values.is_empty() => DbValue::Null,
+            _ => DbValue::Decimal(sum.divide(Decimal::from(values.len() as u64))?),
+        });
+    }
     let integers = values.iter().filter_map(|v| v.as_integer()).sum::<i128>();
     let floats = values.iter().filter_map(|v| as_float(v)).sum::<f64>();
     let is_integer = values.first().is_none_or(|v| v.as_integer().is_some());
@@ -112,6 +125,7 @@ fn evaluate<'a>(node: &'a ExpressionNode, row: &'a [DbValue]) -> Result<Cow<'a, 
                 DbValue::Null => DbValue::Null,
                 DbValue::Single(v) => DbValue::Single(-v),
                 DbValue::Double(v) => DbValue::Double(-v),
+                DbValue::Decimal(v) => DbValue::Decimal(-*v),
                 other => match (other.as_integer(), other.db_type()) {
                     (Some(v), Some(db_type)) => from_integer(-v, promoted(db_type))?,
                     _ => return Err(not_supported()),
@@ -224,6 +238,15 @@ fn calculate(operator: BinaryOperator, left: &DbValue, right: &DbValue) -> Resul
         };
         return from_integer(value, promoted(db_type));
     }
+    if let (DbValue::Decimal(a), DbValue::Decimal(b)) = (left, right) {
+        return Ok(DbValue::Decimal(match operator {
+            BinaryOperator::Add => a.add(*b)?,
+            BinaryOperator::Subtract => a.subtract(*b)?,
+            BinaryOperator::Multiply => a.multiply(*b)?,
+            BinaryOperator::Divide => a.divide(*b)?,
+            _ => return Err(not_supported()),
+        }));
+    }
     // The result in `f64`, rounded to `f32`, is that of `f32`.
     let (Some(a), Some(b)) = (as_float(left), as_float(right)) else { return Err(not_supported()) };
     let value = match operator {
@@ -237,6 +260,23 @@ fn calculate(operator: BinaryOperator, left: &DbValue, right: &DbValue) -> Resul
 }
 
 fn cast(value: &DbValue, db_type: DbType) -> Result<DbValue> {
+    if let DbValue::Decimal(v) = value {
+        return match db_type {
+            DbType::Decimal => Ok(DbValue::Decimal(*v)),
+            // Drops the fraction.
+            _ if db_type.is_integer() => from_integer(i128::from(*v), db_type),
+            _ => from_float(Decimal::to_double(*v), db_type),
+        };
+    }
+    if db_type == DbType::Decimal {
+        return Ok(match value {
+            DbValue::Null => DbValue::Null,
+            DbValue::Single(v) => DbValue::Decimal(Decimal::try_from(*v)?),
+            DbValue::Double(v) => DbValue::Decimal(Decimal::try_from(*v)?),
+            // At most 64 bits, which a `Decimal` holds.
+            _ => DbValue::Decimal(Decimal::try_from(value.as_integer().ok_or_else(not_supported)?)?),
+        });
+    }
     match (value.as_integer(), as_float(value)) {
         _ if value.is_null() => Ok(DbValue::Null),
         (Some(v), _) if db_type.is_integer() => from_integer(v, db_type),
