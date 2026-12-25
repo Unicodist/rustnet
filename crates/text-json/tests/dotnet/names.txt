@@ -1,0 +1,180 @@
+camel		
+camel	A	a
+camel	UnitCount	unitCount
+camel	unitCount	unitCount
+camel	unit_count	unit_count
+camel	URLValue	urlValue
+camel	URL	url
+camel	IOStream	ioStream
+camel	ID	id
+camel	Address1	address1
+camel	address_1	address_1
+camel	Is64Bit	is64Bit
+camel	is64bit	is64bit
+camel	A1B2	a1B2
+camel	_id	_id
+camel	__Private	__Private
+camel	$type	$type
+camel	unit count	unit count
+camel	 A  B 	 A  B 
+camel	XMLHttpRequest	xmlHttpRequest
+camel	éCole	éCole
+camel	ÉCole	éCole
+camel	a.b	a.b
+camel	ABCdef	abCdef
+camel	ABc	aBc
+camel	I	i
+camel	IPhone	iPhone
+camel	My URL	my URL
+camel	aB	aB
+camel	PropA1b	propA1b
+camel	Z9z	z9z
+camel	Trailing_	trailing_
+camel	ab😀Cd	ab😀Cd
+camel	1A	1A
+camel	SHA512Hash	shA512Hash
+camel	x-Y	x-Y
+snake		
+snake	A	a
+snake	UnitCount	unit_count
+snake	unitCount	unit_count
+snake	unit_count	unit_count
+snake	URLValue	url_value
+snake	URL	url
+snake	IOStream	io_stream
+snake	ID	id
+snake	Address1	address1
+snake	address_1	address_1
+snake	Is64Bit	is64_bit
+snake	is64bit	is64bit
+snake	A1B2	a1_b2
+snake	_id	_id
+snake	__Private	__private
+snake	$type	$type
+snake	unit count	unit_count
+snake	 A  B 	a_b
+snake	XMLHttpRequest	xml_http_request
+snake	éCole	é_cole
+snake	ÉCole	é_cole
+snake	a.b	a.b
+snake	ABCdef	ab_cdef
+snake	ABc	a_bc
+snake	I	i
+snake	IPhone	i_phone
+snake	My URL	my_url
+snake	aB	a_b
+snake	PropA1b	prop_a1b
+snake	Z9z	z9z
+snake	Trailing_	trailing_
+snake	ab😀Cd	ab😀cd
+snake	1A	1_a
+snake	SHA512Hash	sha512_hash
+snake	x-Y	x-y
+SNAKE		
+SNAKE	A	A
+SNAKE	UnitCount	UNIT_COUNT
+SNAKE	unitCount	UNIT_COUNT
+SNAKE	unit_count	UNIT_COUNT
+SNAKE	URLValue	URL_VALUE
+SNAKE	URL	URL
+SNAKE	IOStream	IO_STREAM
+SNAKE	ID	ID
+SNAKE	Address1	ADDRESS1
+SNAKE	address_1	ADDRESS_1
+SNAKE	Is64Bit	IS64_BIT
+SNAKE	is64bit	IS64BIT
+SNAKE	A1B2	A1_B2
+SNAKE	_id	_ID
+SNAKE	__Private	__PRIVATE
+SNAKE	$type	$TYPE
+SNAKE	unit count	UNIT_COUNT
+SNAKE	 A  B 	A_B
+SNAKE	XMLHttpRequest	XML_HTTP_REQUEST
+SNAKE	éCole	É_COLE
+SNAKE	ÉCole	É_COLE
+SNAKE	a.b	A.B
+SNAKE	ABCdef	AB_CDEF
+SNAKE	ABc	A_BC
+SNAKE	I	I
+SNAKE	IPhone	I_PHONE
+SNAKE	My URL	MY_URL
+SNAKE	aB	A_B
+SNAKE	PropA1b	PROP_A1B
+SNAKE	Z9z	Z9Z
+SNAKE	Trailing_	TRAILING_
+SNAKE	ab😀Cd	AB😀CD
+SNAKE	1A	1_A
+SNAKE	SHA512Hash	SHA512_HASH
+SNAKE	x-Y	X-Y
+kebab		
+kebab	A	a
+kebab	UnitCount	unit-count
+kebab	unitCount	unit-count
+kebab	unit_count	unit_count
+kebab	URLValue	url-value
+kebab	URL	url
+kebab	IOStream	io-stream
+kebab	ID	id
+kebab	Address1	address1
+kebab	address_1	address_1
+kebab	Is64Bit	is64-bit
+kebab	is64bit	is64bit
+kebab	A1B2	a1-b2
+kebab	_id	_id
+kebab	__Private	__private
+kebab	$type	$type
+kebab	unit count	unit-count
+kebab	 A  B 	a-b
+kebab	XMLHttpRequest	xml-http-request
+kebab	éCole	é-cole
+kebab	ÉCole	é-cole
+kebab	a.b	a.b
+kebab	ABCdef	ab-cdef
+kebab	ABc	a-bc
+kebab	I	i
+kebab	IPhone	i-phone
+kebab	My URL	my-url
+kebab	aB	a-b
+kebab	PropA1b	prop-a1b
+kebab	Z9z	z9z
+kebab	Trailing_	trailing_
+kebab	ab😀Cd	ab😀cd
+kebab	1A	1-a
+kebab	SHA512Hash	sha512-hash
+kebab	x-Y	x-y
+KEBAB		
+KEBAB	A	A
+KEBAB	UnitCount	UNIT-COUNT
+KEBAB	unitCount	UNIT-COUNT
+KEBAB	unit_count	UNIT_COUNT
+KEBAB	URLValue	URL-VALUE
+KEBAB	URL	URL
+KEBAB	IOStream	IO-STREAM
+KEBAB	ID	ID
+KEBAB	Address1	ADDRESS1
+KEBAB	address_1	ADDRESS_1
+KEBAB	Is64Bit	IS64-BIT
+KEBAB	is64bit	IS64BIT
+KEBAB	A1B2	A1-B2
+KEBAB	_id	_ID
+KEBAB	__Private	__PRIVATE
+KEBAB	$type	$TYPE
+KEBAB	unit count	UNIT-COUNT
+KEBAB	 A  B 	A-B
+KEBAB	XMLHttpRequest	XML-HTTP-REQUEST
+KEBAB	éCole	É-COLE
+KEBAB	ÉCole	É-COLE
+KEBAB	a.b	A.B
+KEBAB	ABCdef	AB-CDEF
+KEBAB	ABc	A-BC
+KEBAB	I	I
+KEBAB	IPhone	I-PHONE
+KEBAB	My URL	MY-URL
+KEBAB	aB	A-B
+KEBAB	PropA1b	PROP-A1B
+KEBAB	Z9z	Z9Z
+KEBAB	Trailing_	TRAILING_
+KEBAB	ab😀Cd	AB😀CD
+KEBAB	1A	1-A
+KEBAB	SHA512Hash	SHA512-HASH
+KEBAB	x-Y	X-Y

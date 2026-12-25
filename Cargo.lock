@@ -2021,6 +2021,7 @@ dependencies = [
  "rustnet-net-http-json",
  "rustnet-runtime-numerics",
  "rustnet-system",
+ "rustnet-text-json",
  "rustnet-threading",
  "rustnet-uri",
  "rustnet-x509-certificates",
@@ -2273,6 +2274,8 @@ name = "rustnet-collections"
 version = "0.1.0"
 dependencies = [
  "rustnet-system",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2284,6 +2287,8 @@ dependencies = [
  "loom",
  "parking_lot",
  "rustnet-system",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2292,6 +2297,8 @@ version = "0.1.0"
 dependencies = [
  "imbl",
  "rustnet-system",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2388,6 +2395,9 @@ name = "rustnet-extensions-configuration-binder"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "rustnet-collections",
+ "rustnet-collections-concurrent",
+ "rustnet-collections-immutable",
  "rustnet-extensions-configuration",
  "rustnet-extensions-configuration-abstractions",
  "rustnet-system",
@@ -2719,6 +2729,7 @@ dependencies = [
  "futures-core",
  "rustnet-net-http",
  "rustnet-system",
+ "rustnet-text-json",
  "rustnet-threading",
  "rustnet-uri",
  "serde",
@@ -2750,6 +2761,22 @@ dependencies = [
  "toml",
  "typeid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustnet-text-json"
+version = "0.1.0"
+dependencies = [
+ "itoa",
+ "rustnet-collections",
+ "rustnet-collections-concurrent",
+ "rustnet-collections-immutable",
+ "rustnet-system",
+ "rustnet-uri",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "zmij",
 ]
 
 [[package]]
@@ -2909,6 +2936,16 @@ checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
+]
+
+[[package]]
+name = "serde_bytes"
+version = "0.11.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5d440709e79d88e51ac01c4b72fc6cb7314017bb7da9eeff678aa94c10e3ea8"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

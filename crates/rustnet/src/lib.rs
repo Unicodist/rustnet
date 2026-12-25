@@ -6,8 +6,8 @@
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
 //! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `numerics`, `dependency-injection`, `options`, `configuration` with its JSON,
-//! environment-variable and command-line providers, `options-configuration`, `logging` and
-//! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
+//! environment-variable and command-line providers, `options-configuration`, `logging`,
+//! `logging-configuration` and `text-json` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
 //! the generic host, and `aspnetcore` adds `WebApplication` and minimal APIs, with `x509-certificates`), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
@@ -50,6 +50,24 @@ pub mod system {
     /// `System.Text`
     pub mod text {
         pub use rustnet_system::{CompositeFormat, Decoder, Encoding, StringBuilder};
+
+        /// `System.Text.Json`: `JsonSerializer` and its options.
+        #[cfg(feature = "text-json")]
+        pub mod json {
+            pub use rustnet_text_json::{
+                JsonCommentHandling, JsonExceptionExt, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling,
+                JsonSerializer, JsonSerializerOptions, JsonUnmappedMemberHandling,
+            };
+        }
+
+        /// `System.Text.Encodings`
+        #[cfg(feature = "text-json")]
+        pub mod encodings {
+            /// `System.Text.Encodings.Web`
+            pub mod web {
+                pub use rustnet_text_json::JavaScriptEncoder;
+            }
+        }
     }
 
     /// `System.Collections`
