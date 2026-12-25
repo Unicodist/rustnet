@@ -36,7 +36,7 @@ fn show(byte: u8) -> String {
 /// How many of 8 bytes are plain characters in a string, before a quote, a
 /// backslash or a control character.
 #[inline]
-fn plain_bytes(bytes: [u8; 8]) -> usize {
+pub(crate) fn plain_bytes(bytes: [u8; 8]) -> usize {
     const ONES: u64 = u64::from_ne_bytes([1; 8]);
     const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
     // Subtracting borrows only from later bytes, so the first hit is right.
@@ -58,6 +58,18 @@ impl<'de> Reader<'de> {
             skip_comments: options.read_comment_handling == JsonCommentHandling::Skip,
             allow_trailing_commas: options.allow_trailing_commas,
         }
+    }
+
+    /// Goes on at `position` of `json`, inside of `depth` arrays and objects.
+    #[cfg(feature = "threading")]
+    pub(crate) fn resume(json: &'de str, position: usize, depth: usize, options: &JsonSerializerOptions) -> Self {
+        Self { position, depth, ..Self::new(json, options) }
+    }
+
+    /// Whether the text ends right after a digit.
+    #[cfg(feature = "threading")]
+    pub(crate) fn is_at_cut_number(&self) -> bool {
+        self.position == self.json.len() && self.json.ends_with(|last: char| last.is_ascii_digit())
     }
 
     pub(crate) fn position(&self) -> usize {
@@ -86,7 +98,7 @@ impl<'de> Reader<'de> {
 
     /// The first byte of the next token, `None` at the end.
     #[inline]
-    fn peek(&mut self) -> Result<Option<u8>> {
+    pub(crate) fn peek(&mut self) -> Result<Option<u8>> {
         loop {
             match self.skip_white_space() {
                 Some(b'/') if self.skip_comments => self.comment()?,

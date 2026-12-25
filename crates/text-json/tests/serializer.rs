@@ -910,3 +910,111 @@ fn every_dictionary_gets_the_key_policy() {
     check::<ImmutableSortedDictionary<String, i32>>();
     check::<std::collections::HashMap<String, i32>>();
 }
+
+mod streams {
+    use super::*;
+    use rustnet_io::Stream;
+    use rustnet_system::Exception;
+    use std::io::{self, Write};
+
+    /// Remembers each write and can fail.
+    #[derive(Default)]
+    struct Log {
+        written: Vec<String>,
+        fails_after: Option<usize>,
+    }
+
+    impl Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fails_after == Some(self.written.len()) {
+                return Err(Exception::object_disposed("log").into());
+            }
+            self.written.push(String::from_utf8(bytes.to_vec()).unwrap());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            panic!("the serializer must not flush");
+        }
+    }
+
+    #[derive(Serialize)]
+    struct Row {
+        id: u32,
+        nothing: Option<u32>,
+        names: BTreeMap<String, Vec<String>>,
+        zero: u8,
+        last: Option<Vec<Option<u32>>>,
+    }
+
+    /// The pieces make up the same text, also around properties that are
+    /// left out.
+    #[test]
+    fn pieces_make_the_same_text() {
+        let row = |id| Row {
+            id,
+            nothing: None,
+            names: BTreeMap::from([
+                ("é".repeat(id as usize), vec!["b".to_owned(), String::new()]),
+                ("c".into(), vec![]),
+            ]),
+            zero: 0,
+            last: (id % 2 == 0).then(|| vec![None, Some(id)]),
+        };
+        let rows: Vec<Row> = (0..30).map(row).collect();
+        for condition in
+            [JsonIgnoreCondition::Never, JsonIgnoreCondition::WhenWritingNull, JsonIgnoreCondition::WhenWritingDefault]
+        {
+            for write_indented in [false, true] {
+                for default_buffer_size in [1, 2, 7, 50, 1000, 1 << 20] {
+                    let options = JsonSerializerOptions {
+                        default_ignore_condition: condition,
+                        write_indented,
+                        default_buffer_size,
+                        ..JsonSerializerOptions::web()
+                    };
+                    let mut log = Log::default();
+                    JsonSerializer::serialize_to_stream_with_options(&mut log, &rows, &options).unwrap();
+                    assert_eq!(log.written.concat(), JsonSerializer::serialize_with_options(&rows, &options).unwrap());
+                    assert_eq!(log.written.len() == 1, default_buffer_size == 1 << 20);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn errors() {
+        let options = JsonSerializerOptions { default_buffer_size: 4, ..Default::default() };
+        let mut log = Log { fails_after: Some(1), ..Default::default() };
+        let ex = JsonSerializer::serialize_to_stream_with_options(&mut log, &[1000, 2000, 3000], &options).unwrap_err();
+        assert_eq!(ex.kind(), &ExceptionKind::ObjectDisposedException);
+        assert_eq!(log.written, ["[1000"]);
+        let mut log = Log { fails_after: Some(0), ..Default::default() };
+        let ex = JsonSerializer::serialize_to_stream(&mut log, &1).unwrap_err();
+        assert_eq!(ex.kind(), &ExceptionKind::ObjectDisposedException);
+
+        let options = JsonSerializerOptions { default_buffer_size: 0, ..Default::default() };
+        for ex in [
+            JsonSerializer::serialize_to_stream_with_options(&mut log, &1, &options).unwrap_err(),
+            JsonSerializer::deserialize_stream_with_options::<i32>(&mut io::empty(), &options).unwrap_err(),
+        ] {
+            assert_eq!(ex.kind(), &ExceptionKind::ArgumentOutOfRangeException);
+        }
+    }
+
+    #[test]
+    fn reading() {
+        let read = |json: &str| JsonSerializer::deserialize_stream::<Vec<i32>>(&mut json.as_bytes());
+        assert_eq!(read("\u{feff}[1,2]").unwrap(), [1, 2]);
+        // As in .NET, the byte order mark doesn't count.
+        let ex = read("\u{feff}[1,\"x\"]").unwrap_err();
+        assert_eq!(ex.byte_position_in_line(), Some(6));
+        assert!(read("").unwrap_err().message().starts_with("The input does not contain any JSON tokens."));
+        let mut stream = rustnet_io::MemoryStream::new();
+        JsonSerializer::serialize_to_stream(&mut stream, &[1]).unwrap();
+        assert_eq!(stream.to_array(), b"[1]");
+        let stream: &mut dyn Stream = &mut stream;
+        stream.set_position(0).unwrap();
+        assert_eq!(JsonSerializer::deserialize_stream::<Vec<i32>>(stream).unwrap(), [1]);
+    }
+}

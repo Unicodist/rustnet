@@ -2293,15 +2293,20 @@ dependencies = [
 name = "rustnet-text-json"
 version = "0.1.0"
 dependencies = [
+ "futures-core",
  "itoa",
  "rustnet-collections",
  "rustnet-collections-concurrent",
  "rustnet-collections-immutable",
+ "rustnet-io",
+ "rustnet-linq-async",
  "rustnet-system",
+ "rustnet-threading",
  "rustnet-uri",
  "serde",
  "serde_bytes",
  "serde_json",
+ "tokio",
  "zmij",
 ]
 
