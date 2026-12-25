@@ -41,6 +41,10 @@ use std::sync::Arc;
 ///
 /// It works with other formats of serde too. With `serde_json`, turn on the
 /// feature `json` to write numbers with all their digits and not as an `f64`.
+/// An object whose only property is `$serde_json::private::Number`, with a
+/// number as text, is read as that number, because `serde_json` can hand over
+/// its numbers like that. [`JsonSerializer`](crate::JsonSerializer) keeps such
+/// an object.
 ///
 /// - `==` is `DeepEquals`: it compares the values, not the text.
 /// - `to_string()` is `ToString()`: the characters of a string, nothing for

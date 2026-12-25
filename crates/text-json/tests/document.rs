@@ -242,6 +242,10 @@ fn numbers_of_arbitrary_precision() {
     let object = r#"{"$serde_json::private::RawValue":"[1]"}"#;
     let Untagged::Value { value } = serde_json::from_str(&format!(r#"{{"value":{object}}}"#)).unwrap();
     assert_eq!(value.get_raw_text().unwrap(), object);
+    // The one that `serde_json` makes is also known when another type wraps it.
+    let wrapped: JsonElement =
+        serde_path_to_error::deserialize(&mut serde_json::Deserializer::from_str("[1]")).unwrap();
+    assert_eq!(wrapped.get_raw_text().unwrap(), "[1]");
     let map: serde_json::Map<String, serde_json::Value> =
         [("$serde_json::private::RawValue".to_owned(), "[1]".into())].into_iter().collect();
     assert_eq!(<JsonElement as Deserialize>::deserialize(map).unwrap().get_raw_text().unwrap(), object);

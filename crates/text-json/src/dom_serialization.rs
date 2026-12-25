@@ -32,9 +32,10 @@ fn serde_json_number(entries: &str) -> Option<&str> {
 }
 
 /// Whether the entries `A` are the text of a raw value of `serde_json`. The key
-/// alone doesn't tell, because it could come from the JSON that is read.
-fn is_serde_json_raw_value<A>() -> bool {
-    type_name::<A>().starts_with("serde_json::raw::")
+/// alone doesn't tell, because it could come from the JSON that is read. `A` may
+/// wrap the type of `serde_json`, as in `serde_path_to_error`.
+fn is_serde_json_raw_value<A>(key: &str) -> bool {
+    key == "\"$serde_json::private::RawValue\"" && type_name::<A>().contains("serde_json::raw::")
 }
 
 /// How deep `serde_json` reads.
@@ -319,7 +320,7 @@ impl<'de> Visitor<'de> for Builder<'_> {
                 self.json.push('}');
                 return Ok(());
             }
-            if is_serde_json_raw_value::<A>() {
+            if name == start && is_serde_json_raw_value::<A>(&self.json[name..]) {
                 let text: Cow<'_, str> = entries.next_value()?;
                 self.json.truncate(start - 1);
                 self.json.push_str(&text);
