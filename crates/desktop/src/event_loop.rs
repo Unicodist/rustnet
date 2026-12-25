@@ -10,7 +10,7 @@ use rustnet_extensions_hosting::ILogger;
 use rustnet_extensions_hosting::logging::{log_error, log_warning};
 use rustnet_system::{Exception, Result};
 use rustnet_threading::Task;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -186,9 +186,10 @@ struct Page {
     /// The page as it was last requested or reported.
     url: String,
     loaded: bool,
-    /// A load that was still going on when `load_url` replaced it. The web
-    /// view reports its end too, and that isn't the end of the new load.
-    replaced: Option<Replaced>,
+    /// Loads that were still going on when `load_url` replaced them, oldest
+    /// first. The web view reports their ends too, and those aren't the end of
+    /// the new load.
+    replaced: VecDeque<Replaced>,
 }
 
 struct Replaced {
@@ -207,24 +208,23 @@ impl Page {
         // Going to another place in the same page doesn't load anything.
         if self.loaded && !(same && url.contains('#')) {
             self.loaded = false;
-            self.replaced = None;
         } else if !self.loaded && !same {
-            self.replaced = Some(Replaced { url: previous, started: false });
+            self.replaced.push_back(Replaced { url: previous, started: false });
         }
     }
 
     fn started(&mut self, url: String) {
-        if let Some(replaced) = self.replaced.as_mut().filter(|replaced| !replaced.started && replaced.url == url) {
+        if let Some(replaced) = self.replaced.iter_mut().find(|replaced| !replaced.started && replaced.url == url) {
             replaced.started = true;
             return;
         }
-        *self = Self { url, loaded: false, replaced: None };
+        *self = Self { url, ..Self::default() };
     }
 
     /// A page has loaded, or a load has ended without a new page, such as a
     /// download.
     fn finished(&mut self) {
-        if self.replaced.take().is_none() {
+        if self.replaced.pop_front().is_none() {
             self.loaded = true;
         }
     }
@@ -459,6 +459,7 @@ impl OpenWindow {
                 self.run_scripts()?;
             }
             WindowCommand::StopWaiting => {
+                self.page.replaced.clear();
                 self.page.loaded = true;
                 self.run_scripts()?;
             }
@@ -685,6 +686,15 @@ mod tests {
         assert!(page.loaded);
         // A download: the page stays.
         page.load(Some(b.into()), a);
+        page.finished();
+        assert!(page.loaded);
+        // Two loads replaced in a row.
+        page.load(Some(b.into()), a);
+        page.load(Some(b.into()), b);
+        page.load(Some(b.into()), "app://a/c");
+        page.finished();
+        page.finished();
+        assert!(!page.loaded);
         page.finished();
         assert!(page.loaded);
         // The same page twice at once, where the first may not be reported.
