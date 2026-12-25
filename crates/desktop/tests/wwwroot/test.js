@@ -98,6 +98,8 @@ async function run() {
 }
 
 addEventListener("DOMContentLoaded", async () => {
+  // tests/window.rs opens and leaves this page in a second window.
+  if (location.search) return;
   let time = -1;
   try { time = await run(); } catch (error) { failures.push(`unexpected: ${error?.stack ?? error} ${error?.message}`); }
   await rustnet.invoke("done", { failures, time });
