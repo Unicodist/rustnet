@@ -2,7 +2,7 @@
 
 use rustnet_entity_framework_core::metadata::ValueGenerated;
 use rustnet_entity_framework_core::*;
-use rustnet_system::{DateTime, Guid, Result};
+use rustnet_system::{DateTime, Decimal, Guid, Result};
 
 #[derive(Entity)]
 #[table("weblogs", schema = "web")]
@@ -203,5 +203,35 @@ fn entities_can_be_generic() -> Result<()> {
     assert_eq!(model.entity_types()[1].properties()[1].db_type(), DbType::Boolean);
     let setting = Setting::<bool>::from_values(&[DbValue::Int32(1), DbValue::Boolean(true)])?;
     assert!(setting.value && setting.id == 1);
+    Ok(())
+}
+
+#[test]
+fn precision() -> Result<()> {
+    #[derive(Entity)]
+    struct Product {
+        id: i32,
+        #[precision(18, 2)]
+        price: Decimal,
+        #[precision(9)]
+        weight: Option<Decimal>,
+        #[precision(3)]
+        created: DateTime,
+        other: Decimal,
+    }
+    let read = |model: &metadata::Model| -> Vec<_> {
+        let product = model.find_entity_type::<Product>().unwrap();
+        product.properties().iter().skip(1).map(|p| (p.precision(), p.scale())).collect()
+    };
+    let model = build_with::<Product>()?;
+    assert_eq!(read(&model), [(Some(18), Some(2)), (Some(9), None), (Some(3), None), (None, None)]);
+    // One without a scale replaces both.
+    let model = build(|m| {
+        m.entity_with::<Product>(|p| {
+            p.property(|p| p.price).has_precision(5);
+            p.property(|p| p.other).has_precision_and_scale(10, 4);
+        });
+    })?;
+    assert_eq!(read(&model), [(Some(5), None), (Some(9), None), (Some(3), None), (Some(10), Some(4))]);
     Ok(())
 }

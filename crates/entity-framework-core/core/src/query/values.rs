@@ -1,6 +1,6 @@
 //! What can be done in a query with the types of properties.
 
-use rustnet_system::{DateOnly, DateTime, DateTimeOffset, Guid, TimeOnly, TimeSpan};
+use rustnet_system::{DateOnly, DateTime, DateTimeOffset, Decimal, Guid, TimeOnly, TimeSpan};
 
 use crate::value::PropertyValue;
 
@@ -79,11 +79,11 @@ macro_rules! implement {
     )*)*};
 }
 implement! {
-    OrderedValue: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, String, Guid;
+    OrderedValue: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, Decimal, String, Guid;
     OrderedValue: DateTime, DateTimeOffset, DateOnly, TimeOnly, TimeSpan;
-    NumericValue: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64;
+    NumericValue: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, Decimal;
     IntegerValue: i8, u8, i16, u16, i32, u32, i64, u64;
-    AddableValue: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64;
+    AddableValue: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, Decimal;
     TextValue: String;
     DateValue: DateTime, DateTimeOffset, DateOnly;
     TimeValue: DateTime, DateTimeOffset, TimeOnly;
@@ -93,7 +93,7 @@ impl AddableValue for String {}
 macro_rules! non_nullable {
     ($($ty:ty),*) => {$(impl NonNullable for $ty {})*};
 }
-non_nullable!(bool, i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, String, Vec<u8>);
+non_nullable!(bool, i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, Decimal, String, Vec<u8>);
 non_nullable!(Guid, DateTime, DateTimeOffset, DateOnly, TimeOnly, TimeSpan);
 
 macro_rules! summable {
@@ -118,4 +118,5 @@ summable! {
     i64 => i64, f64;
     f32 => f32, f32;
     f64 => f64, f64;
+    Decimal => Decimal, Decimal;
 }
