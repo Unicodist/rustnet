@@ -35,6 +35,8 @@
 //! | `app.Urls` | [`WebApplication::urls`] |
 //! | `app.Use`, `app.Map(path, branch)`, `app.Run(handler)` | [`IApplicationBuilder`] (`run_terminal` is the last one) |
 //! | `app.MapGet`, `app.MapGroup`, ... | [`IEndpointRouteBuilder`] |
+//! | `app.UseStaticFiles()`, `app.MapFallbackToFile(...)` | [`StaticFilesApplicationBuilderExtensions`], [`StaticFilesEndpointRouteBuilderExtensions`] |
+//! | `services.AddHealthChecks()`, `app.MapHealthChecks(...)` | [`HealthCheckServiceCollectionExtensions`], [`HealthCheckEndpointRouteBuilderExtensions`] |
 //! | `builder.Services.AddControllers()`, `app.MapControllers()`, `[ApiController]` | [`MvcServiceCollectionExtensions`], [`ControllerEndpointRouteBuilderExtensions`], [`#[api_controller]`](api_controller) |
 //! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
 //! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
@@ -71,6 +73,14 @@
 //! Or in code, with [`ListenOptions::use_https_with_file`] and its
 //! variants. Clients that can use HTTP/2 over HTTPS do so;
 //! [`ListenOptions::protocols`] limits an endpoint to one version.
+//!
+//! ## Static files
+//!
+//! [`use_static_files`](StaticFilesApplicationBuilderExtensions::use_static_files)
+//! serves the web root: `wwwroot` in the content root (the current
+//! directory by default), or the `webroot` setting (`--webroot`,
+//! `ASPNETCORE_WEBROOT`). A directory named by the setting is created if it
+//! doesn't exist.
 //!
 //! ## Who may use an endpoint
 //!
@@ -113,14 +123,14 @@
 //!
 //! - Middleware and endpoints are checked when the application starts, so a
 //!   malformed route template fails `run_async`, not `map_get`.
-//! - Not available yet: host filtering (`AllowedHosts`), forwarded headers
-//!   and static files.
+//! - Not available yet: host filtering (`AllowedHosts`) and forwarded headers.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod application;
 mod builder;
+mod environment;
 mod web_host_service;
 
 pub use application::{ServerAddresses, WebApplication};
@@ -128,6 +138,7 @@ pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplication
 pub use rustnet_aspnetcore_authentication::*;
 pub use rustnet_aspnetcore_authorization::*;
 pub use rustnet_aspnetcore_diagnostics::*;
+pub use rustnet_aspnetcore_health_checks::*;
 pub use rustnet_aspnetcore_http::*;
 #[doc(hidden)]
 pub use rustnet_aspnetcore_mvc::__mvc;
@@ -137,4 +148,5 @@ pub use rustnet_aspnetcore_server_kestrel::{
     Http2Limits, HttpProtocols, HttpsConnectionAdapterOptions, KestrelServer, KestrelServerLimits,
     KestrelServerOptions, ListenOptions, ServerCertificateSelector, SslProtocols,
 };
+pub use rustnet_aspnetcore_static_files::*;
 pub use rustnet_extensions_hosting::*;

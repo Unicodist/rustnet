@@ -40,6 +40,8 @@ members = [
     "crates/extensions/hosting-abstractions",
     "crates/extensions/hosting",
     "crates/extensions/http",
+    "crates/extensions/file-providers",
+    "crates/extensions/diagnostics-health-checks",
     "crates/entity-framework-core/core",
     "crates/entity-framework-core/macros",
     "crates/entity-framework-core/in-memory",
@@ -49,6 +51,8 @@ members = [
     "crates/aspnetcore/http",
     "crates/aspnetcore/routing",
     "crates/aspnetcore/kestrel",
+    "crates/aspnetcore/static-files",
+    "crates/aspnetcore/health-checks",
     "crates/aspnetcore/diagnostics",
     "crates/aspnetcore/mvc",
     "crates/aspnetcore/mvc-macros",
@@ -115,6 +119,8 @@ rustnet-extensions-logging-configuration = { path = "crates/extensions/logging-c
 rustnet-extensions-hosting-abstractions = { path = "crates/extensions/hosting-abstractions", version = "0.1.0" }
 rustnet-extensions-hosting = { path = "crates/extensions/hosting", version = "0.1.0" }
 rustnet-extensions-http = { path = "crates/extensions/http", version = "0.1.0" }
+rustnet-extensions-file-providers = { path = "crates/extensions/file-providers", version = "0.1.0" }
+rustnet-extensions-diagnostics-health-checks = { path = "crates/extensions/diagnostics-health-checks", version = "0.1.0" }
 rustnet-entity-framework-core = { path = "crates/entity-framework-core/core", version = "0.1.0" }
 rustnet-entity-framework-core-macros = { path = "crates/entity-framework-core/macros", version = "0.1.0" }
 rustnet-entity-framework-core-in-memory = { path = "crates/entity-framework-core/in-memory", version = "0.1.0" }
@@ -124,6 +130,8 @@ rustnet-entity-framework-core-postgresql = { path = "crates/entity-framework-cor
 rustnet-aspnetcore-http = { path = "crates/aspnetcore/http", version = "0.1.0" }
 rustnet-aspnetcore-routing = { path = "crates/aspnetcore/routing", version = "0.1.0" }
 rustnet-aspnetcore-server-kestrel = { path = "crates/aspnetcore/kestrel", version = "0.1.0" }
+rustnet-aspnetcore-static-files = { path = "crates/aspnetcore/static-files", version = "0.1.0" }
+rustnet-aspnetcore-health-checks = { path = "crates/aspnetcore/health-checks", version = "0.1.0" }
 rustnet-aspnetcore-diagnostics = { path = "crates/aspnetcore/diagnostics", version = "0.1.0" }
 rustnet-aspnetcore-mvc = { path = "crates/aspnetcore/mvc", version = "0.1.0" }
 rustnet-aspnetcore-mvc-macros = { path = "crates/aspnetcore/mvc-macros", version = "0.1.0" }

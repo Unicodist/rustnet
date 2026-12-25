@@ -143,9 +143,15 @@ efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
 efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-entity-framework-core-sqlite/bundled"]
 ## `Npgsql.EntityFrameworkCore.PostgreSQL`: `use_npgsql("Host=localhost;Database=app")`; implies `efcore`
 efcore-postgresql = ["efcore", "dep:rustnet-entity-framework-core-postgresql"]
-## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing and minimal APIs
-## (`app.map_get(...)`) on the Kestrel server; implies `hosting` and `x509-certificates`
-aspnetcore = ["hosting", "json", "x509-certificates", "dep:rustnet-aspnetcore"]
+## `Microsoft.Extensions.FileProviders`: `IFileProvider`, `PhysicalFileProvider`, `CompositeFileProvider`
+file-providers = ["dep:rustnet-extensions-file-providers"]
+## `Microsoft.Extensions.Diagnostics.HealthChecks`: `services.add_health_checks()`, `IHealthCheck`,
+## publishers; implies `threading` and `logging`
+health-checks = ["threading", "logging", "dep:rustnet-extensions-diagnostics-health-checks"]
+## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing, minimal APIs
+## (`app.map_get(...)`), static files and health check endpoints on the Kestrel server;
+## implies `hosting`, `file-providers`, `health-checks` and `x509-certificates`
+aspnetcore = ["hosting", "json", "file-providers", "health-checks", "x509-certificates", "dep:rustnet-aspnetcore"]
 ## `System.Security.Cryptography.X509Certificates`: `X509Certificate2`, `X509CertificateLoader`
 ## (PEM and PKCS#12 files)
 x509-certificates = ["dep:rustnet-x509-certificates"]
@@ -190,6 +196,8 @@ rustnet-extensions-hosting-abstractions = { workspace = true, optional = true }
 rustnet-entity-framework-core = { workspace = true, optional = true }
 rustnet-entity-framework-core-in-memory = { workspace = true, optional = true }
 rustnet-entity-framework-core-sqlite = { workspace = true, optional = true }
+rustnet-extensions-file-providers = { workspace = true, optional = true }
+rustnet-extensions-diagnostics-health-checks = { workspace = true, optional = true }
 rustnet-entity-framework-core-postgresql = { workspace = true, optional = true }
 rustnet-aspnetcore = { workspace = true, optional = true }
 rustnet-x509-certificates = { workspace = true, optional = true }

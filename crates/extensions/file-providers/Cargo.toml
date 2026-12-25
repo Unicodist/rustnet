@@ -1,0 +1,15 @@
+[package]
+name = "rustnet-extensions-file-providers"
+description = "Microsoft.Extensions.FileProviders for Rust: IFileProvider, IFileInfo, PhysicalFileProvider and CompositeFileProvider."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-io.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

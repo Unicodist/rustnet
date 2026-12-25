@@ -40,6 +40,8 @@ impl ItemsController {
 }
 
 const GET: &str = "GET /plaintext HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nUser-Agent: bench\r\n\r\n";
+/// 4 KiB, served from the web root (the other server has it in memory).
+const FILE: &str = "GET /file.txt HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nUser-Agent: bench\r\n\r\n";
 const JSON: &str = "GET /items/42?verbose=true HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nUser-Agent: bench\r\n\r\n";
 const POST: &str = "POST /items HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
                     Content-Length: 27\r\n\r\n{\"id\":42,\"message\":\"hello\"}";
@@ -57,12 +59,18 @@ async fn hyper_handler(request: hyper::Request<Incoming>) -> Result<hyper::Respo
             .header("content-type", "text/plain; charset=utf-8")
             .body(Full::from("Hello, World!"))
             .unwrap()
+    } else if path == "/file.txt" {
+        hyper::Response::builder().header("content-type", "text/plain").body(Full::from(file())).unwrap()
     } else if let Some(id) = path.strip_prefix("/items/") {
         json(&Message { id: id.parse().unwrap(), message: "hello".into() })
     } else {
         let body = request.into_body().collect().await.unwrap().to_bytes();
         json(&serde_json::from_slice(&body).unwrap())
     })
+}
+
+fn file() -> Vec<u8> {
+    vec![b'x'; 4096]
 }
 
 fn serde_json_bytes(message: &Message) -> Bytes {
@@ -90,12 +98,17 @@ async fn start_hyper(protocols: HttpProtocols) -> SocketAddr {
 }
 
 async fn start_rustnet(protocols: HttpProtocols, controllers: bool) -> (WebApplication, SocketAddr) {
+    let web_root = std::env::temp_dir().join(format!("rustnet-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&web_root).unwrap();
+    std::fs::write(web_root.join("file.txt"), file()).unwrap();
     let mut builder = WebApplication::create_builder();
+    builder.web_host().use_web_root(web_root.to_str().unwrap());
     builder.logging().clear_providers();
     builder.web_host().configure_kestrel(move |options| {
         options.listen_with(Ipv4Addr::LOCALHOST, 0, move |listen| listen.protocols = protocols);
     });
     let app = builder.build().unwrap();
+    app.use_static_files();
     app.map_get("/plaintext", || "Hello, World!");
     if controllers {
         app.map_controllers();
@@ -129,7 +142,7 @@ fn servers(c: &mut Criterion) {
     let hyper = runtime.block_on(start_hyper(HttpProtocols::HTTP1));
     let (_app, rustnet) = runtime.block_on(start_rustnet(HttpProtocols::HTTP1, false));
     let (_controllers_app, controllers) = runtime.block_on(start_rustnet(HttpProtocols::HTTP1, true));
-    for (name, request) in [("plaintext", GET), ("route_and_json", JSON), ("post_json", POST)] {
+    for (name, request) in [("plaintext", GET), ("route_and_json", JSON), ("post_json", POST), ("static_file", FILE)] {
         for pipelined in [1, 16] {
             let mut group = c.benchmark_group(format!("web/{name}/{pipelined}"));
             group.throughput(Throughput::Elements(pipelined as u64));
