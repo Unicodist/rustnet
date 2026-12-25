@@ -61,6 +61,8 @@ pub mod system {
         /// `System.Text.Json`: `JsonSerializer` and its options.
         #[cfg(feature = "text-json")]
         pub mod json {
+            #[cfg(feature = "threading")]
+            pub use rustnet_text_json::DeserializeAsyncEnumerable;
             pub use rustnet_text_json::{
                 JsonCommentHandling, JsonExceptionExt, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling,
                 JsonSerializer, JsonSerializerOptions, JsonUnmappedMemberHandling,

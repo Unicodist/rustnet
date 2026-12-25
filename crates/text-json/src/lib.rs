@@ -32,11 +32,18 @@
 //! | `JsonSerializer.SerializeToUtf8Bytes(value)` | [`JsonSerializer::serialize_to_utf8_bytes`] |
 //! | `JsonSerializer.Deserialize<T>(string)`, `Deserialize<T>(string, options)` | [`JsonSerializer::deserialize`], [`deserialize_with_options`](JsonSerializer::deserialize_with_options) |
 //! | `JsonSerializer.Deserialize<T>(ReadOnlySpan<byte>)` | [`JsonSerializer::deserialize_utf8_bytes`] |
+//! | `JsonSerializer.Serialize(stream, value)`, `Deserialize<T>(stream)` | [`JsonSerializer::serialize_to_stream`], [`deserialize_stream`](JsonSerializer::deserialize_stream) |
+//! | `JsonSerializer.SerializeAsync(stream, value)`, `DeserializeAsync<T>(stream)` | `JsonSerializer::serialize_async`, `deserialize_async` |
+//! | `JsonSerializer.SerializeAsync(stream, asyncEnumerable)` | `JsonSerializer::serialize_async_enumerable` |
+//! | `JsonSerializer.DeserializeAsyncEnumerable<T>(stream)` | `JsonSerializer::deserialize_async_enumerable` |
 //! | `new JsonSerializerOptions { WriteIndented = true }` | `JsonSerializerOptions { write_indented: true, ..Default::default() }` |
 //! | `JsonSerializerOptions.Web`, `.Strict` | [`JsonSerializerOptions::web`], [`strict`](JsonSerializerOptions::strict) |
 //! | `JsonNamingPolicy.CamelCase` | [`JsonNamingPolicy::CamelCase`] |
 //! | `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` | [`JavaScriptEncoder::UNSAFE_RELAXED_JSON_ESCAPING`] |
 //! | `JsonException.Path`, `.LineNumber`, `.BytePositionInLine` | [`JsonExceptionExt`] |
+//!
+//! The `Async` members are on the streams of `rustnet-io` and need the
+//! `threading` feature.
 //!
 //! ## Property names
 //!
@@ -88,11 +95,20 @@
 //! - A `Vec<u8>` is an array of numbers, as serde has it. Types that
 //!   serialize as bytes (`serde_bytes::ByteBuf`) are Base64 strings, like
 //!   .NET's `byte[]`.
+//! - Reading a whole value from a stream holds its text in memory, and
+//!   `serialize_async` writes the text to memory first. The other stream
+//!   members and the ones for `IAsyncEnumerable` work piece by piece.
+//! - An error of `deserialize_async_enumerable` has the index of its element
+//!   from the start of the stream, and comes after all elements before it.
+//!   .NET counts from the last piece it read, and loses the elements in it.
 //! - Options are plain data and are never locked.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "threading")]
+mod async_enumerable;
 mod de;
 mod encoder;
 mod error;
@@ -104,7 +120,13 @@ mod reader;
 mod relaxed_ranges;
 mod ser;
 mod serializer;
+#[cfg(feature = "threading")]
+mod serializer_async;
+#[cfg(feature = "threading")]
+mod value_scanner;
 
+#[cfg(feature = "threading")]
+pub use async_enumerable::DeserializeAsyncEnumerable;
 pub use encoder::JavaScriptEncoder;
 pub use exception::JsonExceptionExt;
 pub use naming::JsonNamingPolicy;

@@ -7,9 +7,18 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+## Reading and writing `rustnet-io` streams asynchronously: `JsonSerializer::serialize_async`,
+## `deserialize_async`, `deserialize_async_enumerable`, ... (pulls in Tokio). The synchronous
+## stream members need no feature.
+threading = ["dep:rustnet-io", "dep:rustnet-threading", "dep:futures-core"]
+
 [dependencies]
 rustnet-system = { workspace = true, features = ["serde"] }
 serde.workspace = true
+rustnet-io = { workspace = true, features = ["threading"], optional = true }
+rustnet-threading = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }
 # The shortest digits of a float and the digits of an integer.
 itoa = "1"
 zmij = "1"
@@ -22,3 +31,13 @@ rustnet-uri = { workspace = true, features = ["serde"] }
 # raw_value: serde_json's own types work in rustnet's serializer too.
 serde_json = { version = "1", features = ["raw_value"] }
 serde_bytes = "0.11"
+rustnet-io.workspace = true
+rustnet-linq-async.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros"] }
+
+[[test]]
+name = "streams_async"
+required-features = ["threading"]
+
+[package.metadata.docs.rs]
+all-features = true
