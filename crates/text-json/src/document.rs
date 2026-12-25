@@ -124,6 +124,14 @@ pub(crate) struct Data {
     rows: Vec<Row>,
 }
 
+/// For text that is known to be valid.
+pub(crate) const VALID: JsonReaderOptions = JsonReaderOptions {
+    comment_handling: JsonCommentHandling::Skip,
+    allow_trailing_commas: true,
+    allow_multiple_values: false,
+    max_depth: usize::MAX,
+};
+
 #[cold]
 fn too_large() -> Exception {
     Exception::argument("json", "The JSON value is too large and not supported.")
@@ -177,15 +185,7 @@ impl Data {
 
     /// Text that is known to be valid.
     pub(crate) fn parse_valid(json: String) -> Result<Self> {
-        Self::parse(
-            json,
-            JsonReaderOptions {
-                comment_handling: JsonCommentHandling::Skip,
-                allow_trailing_commas: true,
-                allow_multiple_values: false,
-                max_depth: usize::MAX,
-            },
-        )
+        Self::parse(json, VALID)
     }
 
     fn parse_utf8(json: Vec<u8>, options: &JsonDocumentOptions) -> Result<Self> {

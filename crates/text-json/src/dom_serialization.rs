@@ -5,13 +5,13 @@
 //! names, numbers or what is left out don't apply. Every other format works
 //! too, as far as its values have a JSON form.
 
-use crate::document::Data;
+use crate::document::{Data, VALID};
 use crate::error::Error;
 use crate::number::{Float, append_float};
 use crate::scan;
 use crate::{
-    ELEMENT, JavaScriptEncoder, JsonDocument, JsonElement, JsonReaderOptions, JsonTokenType, RAW, SERDE_JSON_NUMBER,
-    SERDE_JSON_RAW_VALUE, UNDEFINED,
+    ELEMENT, JavaScriptEncoder, JsonDocument, JsonElement, JsonReaderOptions, JsonTokenType, RAW, SERDE_JSON_RAW_VALUE,
+    UNDEFINED,
 };
 use rustnet_system::Convert;
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -20,6 +20,11 @@ use std::any::type_name;
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
+
+/// The keys that `serde_json` gives the text of a raw value and, with its
+/// feature `arbitrary_precision`, of a number.
+const SERDE_JSON_RAW_VALUE_NAME: &str = "\"$serde_json::private::RawValue\"";
+const SERDE_JSON_NUMBER_NAME: &str = "\"$serde_json::private::Number\"";
 
 /// How deep `serde_json` reads.
 const SERDE_JSON_MAX_DEPTH: usize = 128;
@@ -135,8 +140,13 @@ impl<'de> Deserialize<'de> for JsonElement {
             return deserializer.deserialize_newtype_struct(ELEMENT, TextVisitor);
         }
         if is_serde_json::<D::Error>() {
-            // Without its feature `raw_value`, `serde_json` gives the values.
-            return deserializer.deserialize_newtype_struct(SERDE_JSON_RAW_VALUE, TextVisitor);
+            // Without its feature `raw_value`, or if the values are in memory,
+            // `serde_json` gives the values.
+            let mut json = String::new();
+            deserializer.deserialize_newtype_struct(SERDE_JSON_RAW_VALUE, Builder { json: &mut json })?;
+            // It doesn't check the depth of a raw value.
+            let options = JsonReaderOptions { max_depth: SERDE_JSON_MAX_DEPTH, ..Default::default() };
+            return from_text(json, options);
         }
         from_values(deserializer)
     }
@@ -148,14 +158,14 @@ impl<'de> Deserialize<'de> for JsonDocument {
     }
 }
 
-fn from_text<E: de::Error>(json: String) -> Result<JsonElement, E> {
-    Data::parse_valid(json).map(|data| JsonElement::new(Arc::new(data), 0)).map_err(E::custom)
+fn from_text<E: de::Error>(json: String, options: JsonReaderOptions) -> Result<JsonElement, E> {
+    Data::parse(json, options).map(|data| JsonElement::new(Arc::new(data), 0)).map_err(E::custom)
 }
 
 fn from_values<'de, D: Deserializer<'de>>(deserializer: D) -> Result<JsonElement, D::Error> {
     let mut json = String::new();
     deserializer.deserialize_any(Builder { json: &mut json })?;
-    from_text(json)
+    from_text(json, VALID)
 }
 
 /// Gets the text of a value from `JsonSerializer`, or the values serde has in
@@ -170,21 +180,11 @@ impl<'de> Visitor<'de> for TextVisitor {
     }
 
     fn visit_str<E: de::Error>(self, json: &str) -> Result<JsonElement, E> {
-        from_text(json.to_owned())
+        from_text(json.to_owned(), VALID)
     }
 
     fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<JsonElement, D::Error> {
         from_values(deserializer)
-    }
-
-    /// A raw value of `serde_json`, which it hasn't checked for its depth.
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<JsonElement, A::Error> {
-        if map.next_key::<Cow<'_, str>>()?.as_deref() != Some(SERDE_JSON_RAW_VALUE) {
-            return Err(de::Error::invalid_type(de::Unexpected::Map, &self));
-        }
-        let options = JsonReaderOptions { max_depth: SERDE_JSON_MAX_DEPTH, ..Default::default() };
-        let data = Data::parse(map.next_value()?, options).map_err(de::Error::custom)?;
-        Ok(JsonElement::new(Arc::new(data), 0))
     }
 }
 
@@ -302,18 +302,20 @@ impl<'de> Visitor<'de> for Builder<'_> {
                 self.json.push('}');
                 return Ok(());
             }
-            match self.json.as_bytes()[name] {
-                // What `serde_json` calls a number with its feature
-                // `arbitrary_precision`.
-                b'"' if name == start && self.json[name..].trim_matches('"') == SERDE_JSON_NUMBER => {
-                    let number: Cow<'_, str> = entries.next_value()?;
-                    if !scan::number(number.as_bytes(), 0).is_ok_and(|text| text.end == number.len()) {
+            if name == start && is_serde_json::<A::Error>() {
+                let is_number = self.json[name..] == *SERDE_JSON_NUMBER_NAME;
+                if is_number || start == 1 && self.json[name..] == *SERDE_JSON_RAW_VALUE_NAME {
+                    let text: Cow<'_, str> = entries.next_value()?;
+                    // A raw value is the whole text, which is checked later.
+                    if is_number && !scan::number(text.as_bytes(), 0).is_ok_and(|number| number.end == text.len()) {
                         return Err(de::Error::custom("the JSON number is invalid"));
                     }
                     self.json.truncate(start - 1);
-                    self.json.push_str(&number);
+                    self.json.push_str(&text);
                     return Ok(());
                 }
+            }
+            match self.json.as_bytes()[name] {
                 b'"' => {}
                 b'[' | b'{' => return Err(de::Error::custom("the key of a JSON object has to be a string")),
                 _ => {

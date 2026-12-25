@@ -96,7 +96,8 @@
 //!   serialize as bytes (`serde_bytes::ByteBuf`) are Base64 strings, like
 //!   .NET's `byte[]`.
 //! - `JsonElement::default()` is `Undefined`, and can't be written, but
-//!   [`JsonIgnoreCondition::WhenWritingDefault`] leaves it out.
+//!   [`JsonIgnoreCondition::WhenWritingDefault`] leaves it out. A struct with a
+//!   flattened field needs `#[serde(skip_serializing_if = "...")]` for that.
 //! - Options are plain data and are never locked.
 
 #![forbid(unsafe_code)]

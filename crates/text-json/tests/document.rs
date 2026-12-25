@@ -214,9 +214,9 @@ fn elements_in_other_formats() {
 /// What `serde_json` hands over with its feature `arbitrary_precision`.
 #[test]
 fn numbers_of_arbitrary_precision() {
-    use serde::de::value::{Error, MapDeserializer};
+    use serde::de::value::MapDeserializer;
     let read = |key: &'static str, value: &'static str| {
-        let entries: MapDeserializer<'_, _, Error> = MapDeserializer::new([(key, value)].into_iter());
+        let entries: MapDeserializer<'_, _, serde_json::Error> = MapDeserializer::new([(key, value)].into_iter());
         <JsonElement as Deserialize>::deserialize(entries)
     };
     const NUMBER: &str = "$serde_json::private::Number";
@@ -224,6 +224,31 @@ fn numbers_of_arbitrary_precision() {
     assert!(read(NUMBER, "1,2").is_err());
     assert!(read(NUMBER, "").is_err());
     assert_eq!(read("a", "1").unwrap(), element(r#"{"a":"1"}"#));
+    // JSON that happens to use the name is left as it is.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Untagged {
+        Value { value: JsonElement },
+    }
+    let json = r#"{"value":{"$serde_json::private::Number":"1"}}"#;
+    let Untagged::Value { value } = JsonSerializer::deserialize(json).unwrap();
+    assert_eq!(value.value_kind(), JsonValueKind::Object);
+}
+
+#[test]
+fn elements_from_values_of_serde_json() {
+    fn read<'de>(value: impl serde::Deserializer<'de, Error = serde_json::Error>) -> String {
+        <JsonElement as Deserialize>::deserialize(value).unwrap().get_raw_text().unwrap()
+    }
+    let json = r#"{"a":1,"b":[null,"1"]}"#;
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json).unwrap();
+    assert_eq!(read(&map), json);
+    assert_eq!(read(map), json);
+    assert_eq!(read(serde_json::Map::new()), "{}");
+    assert_eq!(read(serde::de::value::StrDeserializer::new("1")), "\"1\"");
+    assert_eq!(read(serde::de::value::SeqDeserializer::new([1, 2].into_iter())), "[1,2]");
+    let float = serde_json::to_value(element("31.245270191439438")).unwrap();
+    assert_eq!(float.as_f64(), Some(31.245270191439438));
 }
 
 #[test]
