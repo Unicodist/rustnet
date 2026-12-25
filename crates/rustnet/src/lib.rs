@@ -5,7 +5,7 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
-//! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `numerics`, `dependency-injection`, `options`, `configuration` with its JSON,
+//! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `numerics`, `regex`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging`,
 //! `logging-configuration` and `text-json` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, `efcore-postgresql`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
@@ -60,6 +60,12 @@ pub mod system {
     /// `System.Text`
     pub mod text {
         pub use rustnet_system::{CompositeFormat, Decoder, Encoding, StringBuilder};
+
+        /// `System.Text.RegularExpressions`
+        #[cfg(feature = "regex")]
+        pub mod regular_expressions {
+            pub use rustnet_text_regular_expressions::*;
+        }
 
         /// `System.Text.Json`: `JsonSerializer`, `JsonDocument`,
         /// `Utf8JsonReader` and `Utf8JsonWriter`.
