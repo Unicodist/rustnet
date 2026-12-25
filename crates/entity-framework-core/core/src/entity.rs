@@ -36,6 +36,7 @@ use crate::value::{DbValue, PropertyValue};
 /// | `[Column("blog_url", TypeName = "varchar(200)")]` | `#[column("blog_url", type_name = "varchar(200)")]` |
 /// | `[Required]` | `#[required]`, on an `Option` that must have a value when it is saved |
 /// | `[MaxLength(200)]` | `#[max_length(200)]` |
+/// | `[Precision(18, 2)]` | `#[precision(18, 2)]`, above all for a `Decimal` |
 /// | `[Keyless]` | `#[keyless]` on the struct: its rows can only be read |
 /// | `[NotMapped]` | `#[not_mapped]`; the field gets its `Default` when an entity is read |
 /// | `[DatabaseGenerated(DatabaseGeneratedOption.Identity)]` | `#[database_generated(identity)]`, `(computed)` or `(none)` |

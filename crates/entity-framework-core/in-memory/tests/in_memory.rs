@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustnet_entity_framework_core::*;
 use rustnet_entity_framework_core_in_memory::*;
-use rustnet_system::{DateTimeOffset, ExceptionKind, Guid, Result};
+use rustnet_system::{DateTimeOffset, Decimal, ExceptionKind, Guid, Result, decimal};
 
 #[derive(Debug, Entity, Default, Clone, PartialEq)]
 struct Blog {
@@ -712,5 +712,39 @@ async fn not_a_number_equals_nothing() -> Result<()> {
     assert_eq!(db.readings.count_where_async(|r| !r.value.le(1.0)).await?, 1);
     let sorted = db.readings.order_by(|r| r.value).to_array_async().await?;
     assert_eq!(sorted.iter().map(|r| r.read().id).collect::<Vec<_>>(), [2, 3, 1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn decimals_are_exact() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Product {
+        id: i32,
+        price: Decimal,
+        discount: Option<Decimal>,
+    }
+    #[derive(DbContext)]
+    struct Shop {
+        context: DbContext,
+        products: DbSet<Product>,
+    }
+    let db = Shop::new(DbContextOptionsBuilder::new().use_in_memory_database("decimals").options())?;
+    let product = |price, discount| Product { price, discount, ..Default::default() };
+    db.products.add_range([
+        product(decimal!(0.10), None),
+        product(decimal!(0.20), Some(decimal!(0.05))),
+        product(decimal!(10), Some(decimal!(1))),
+    ])?;
+    db.save_changes_async().await?;
+    let products = &db.products;
+    assert_eq!(products.sum_async(|p| p.price).await?, decimal!(10.30));
+    assert_eq!(products.where_(|p| p.price.lt(1)).average_async(|p| p.price).await?, decimal!(0.15));
+    assert_eq!(products.max_async(|p| p.discount).await?, Some(decimal!(1)));
+    let id = |query: Queryable<Product>| async move { query.single_async().await.map(|p| p.read().id) };
+    assert_eq!(id(products.where_(|p| (p.discount - p.price).eq(decimal!(-0.15)))).await?, 2);
+    assert_eq!(id(products.where_(|p| (p.price * 2 + 1).gt(decimal!(20.9)))).await?, 3);
+    assert_eq!(products.order_by_descending(|p| p.price).first_async().await?.read().id, 3);
+    let overflow = products.where_(|p| (p.price * Decimal::MAX_VALUE).gt(0)).load_async().await;
+    assert!(overflow.unwrap_err().is(&ExceptionKind::OverflowException));
     Ok(())
 }
