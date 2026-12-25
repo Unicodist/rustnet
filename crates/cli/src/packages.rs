@@ -24,6 +24,8 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("System.Linq.AsyncEnumerable", "linq-async"),
     ("System.Linq.Async", "linq-async"),
     ("System.IO", "io"),
+    ("System.Text.Json", "text-json"),
+    ("System.Text.Encodings.Web", "text-json"),
     ("System.Uri", "uri"),
     ("System.Private.Uri", "uri"),
     ("System.Numerics", "numerics"),
@@ -91,6 +93,7 @@ pub const DEFAULT_FEATURES: &[&str] = &[
     "options-configuration",
     "logging",
     "logging-configuration",
+    "text-json",
 ];
 
 /// Features that turn on other features, as in `crates/rustnet/Cargo.toml`.
@@ -105,6 +108,7 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("options-configuration", &["options", "configuration"]),
     ("http", &["threading", "uri"]),
     ("json", &["serde"]),
+    ("text-json", &["serde"]),
     ("http-json", &["http", "json"]),
     ("http-client-factory", &["http", "logging"]),
     ("efcore", &["threading", "collections", "dependency-injection"]),

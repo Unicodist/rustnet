@@ -8,6 +8,7 @@ members = [
     "crates/linq",
     "crates/io",
     "crates/uri",
+    "crates/text-json",
     "crates/numerics",
     "crates/net-http",
     "crates/net-http-json",
@@ -80,6 +81,7 @@ rustnet-collections-concurrent = { path = "crates/collections-concurrent", versi
 rustnet-collections-immutable = { path = "crates/collections-immutable", version = "0.1.0" }
 rustnet-linq = { path = "crates/linq", version = "0.1.0" }
 rustnet-io = { path = "crates/io", version = "0.1.0" }
+rustnet-text-json = { path = "crates/text-json", version = "0.1.0" }
 rustnet-uri = { path = "crates/uri", version = "0.1.0" }
 rustnet-runtime-numerics = { path = "crates/numerics", version = "0.1.0" }
 rustnet-net-http = { path = "crates/net-http", version = "0.1.0" }
