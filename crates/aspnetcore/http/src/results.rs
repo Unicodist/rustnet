@@ -242,9 +242,14 @@ impl HttpResult {
     }
 
     /// `ObjectResult.Value`: what the result sends as JSON, or its text. It
-    /// is JSON by now, so any type that can read it will do, such as
-    /// `serde_json::Value`. `None` for a result without a value, such as
-    /// [`Results::not_found`], a file or a stream.
+    /// is JSON by now, so any type that can read it will do. `None` for a
+    /// result without a value, such as [`Results::not_found`], a file or a
+    /// stream.
+    ///
+    /// To pass the value on, as in the example of [`set_value`](Self::set_value),
+    /// use `Box<serde_json::value::RawValue>` (feature `raw_value` of
+    /// `serde_json`), which keeps the JSON as it is. A `serde_json::Value`
+    /// rounds a `Decimal` or a large integer, and sorts the properties.
     ///
     /// ```
     /// use rustnet_aspnetcore_http::Results;
@@ -279,7 +284,7 @@ impl HttpResult {
     /// struct Envelope<T> { data: T }
     ///
     /// let mut result = Results::created("/todos/1", "milk");
-    /// if let Some(data) = result.value::<serde_json::Value>()? {
+    /// if let Some(data) = result.value::<Box<serde_json::value::RawValue>>()? {
     ///     result.set_value(Envelope { data })?;
     /// }
     /// assert_eq!(result.status_code(), Some(201));

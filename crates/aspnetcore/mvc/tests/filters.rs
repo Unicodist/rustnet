@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 /// What happened, in order. The filters of one test all have the same.
 #[derive(Clone, Default)]
@@ -754,4 +755,74 @@ async fn endpoint_filters_do_not_need_others() {
     let request = http::Request::post("/api/arguments/7").header("Content-Type", "application/json");
     assert_eq!(app.send(request.body(r#"{"id":3}"#.into()).unwrap()).await.0, "200 8 None 3");
     assert!(app.get("/api/arguments/7").await.starts_with("405"));
+}
+
+/// Answers after a while, whatever the action does.
+struct Timeout;
+
+impl IAsyncActionFilter for Timeout {
+    async fn on_action_execution_async(
+        &self,
+        context: &mut ActionExecutingContext,
+        next: ActionExecutionDelegate<'_>,
+    ) -> Result<()> {
+        if tokio::time::timeout(Duration::from_millis(10), next.invoke(context)).await.is_err() {
+            context.result = Some(Results::status_code(504));
+        }
+        Ok(())
+    }
+}
+
+impl IAsyncResultFilter for Timeout {
+    async fn on_result_execution_async(
+        &self,
+        context: &mut ResultExecutingContext,
+        next: ResultExecutionDelegate<'_>,
+    ) -> Result<()> {
+        let _ = tokio::time::timeout(Duration::from_millis(10), next.invoke(context)).await;
+        Ok(())
+    }
+}
+
+/// Takes long after the action, and after the result.
+struct Slow;
+
+impl IAsyncActionFilter for Slow {
+    async fn on_action_execution_async(
+        &self,
+        context: &mut ActionExecutingContext,
+        next: ActionExecutionDelegate<'_>,
+    ) -> Result<()> {
+        next.invoke(context).await?;
+        std::future::pending().await
+    }
+}
+
+impl IAsyncResultFilter for Slow {
+    async fn on_result_execution_async(
+        &self,
+        context: &mut ResultExecutingContext,
+        next: ResultExecutionDelegate<'_>,
+    ) -> Result<()> {
+        next.invoke(context).await?;
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_filter_may_stop_waiting() {
+    let app = start(
+        |services| {
+            services.add_controllers_with(|options| {
+                options.filters.add(filter!(Log("G"))).add(filter!(Timeout)).add(filter!(Slow));
+            });
+        },
+        |app| {
+            app.map_controller::<TestController>();
+        },
+    );
+    // Not what the action returned, which the inner filter hadn't finished with.
+    assert!(app.get("/t/epf/1").await.starts_with("504 {"));
+    assert!(app.trace().contains("G.a< 504 canceled"), "{}", app.trace());
+    assert!(app.trace().ends_with("G.r< canceled"), "{}", app.trace());
 }

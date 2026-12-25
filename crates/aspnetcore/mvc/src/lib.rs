@@ -146,6 +146,8 @@
 //! - The filter contexts have no `Controller`: it is created after the action
 //!   filters have started. They have no `ModelState` either.
 //! - Exception filters also see panics.
+//! - An endpoint filter on a controller refuses a request by returning a
+//!   result. Setting an error status and calling `next` runs the action, as in .NET.
 //! - Not available yet: authorization and resource filters, validation attributes, forms and files,
 //!   content negotiation, and controllers without `[ApiController]`.
 

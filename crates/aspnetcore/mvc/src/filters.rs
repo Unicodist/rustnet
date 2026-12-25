@@ -213,7 +213,11 @@ impl<'a> ActionExecutionDelegate<'a> {
                  cannot call the next filter by invoking ActionExecutionDelegate.",
             ));
         }
-        Ok(self.stage.next(self.index, context, self.executed).await)
+        // Ours only once all of it ran: the filter may stop waiting, and what
+        // an inner filter had got by then isn't the outcome.
+        let mut executed = None;
+        self.stage.next(self.index, context, &mut executed).await;
+        Ok(self.executed.insert(executed.expect("`next` sets it")))
     }
 }
 
@@ -237,7 +241,11 @@ impl<'a> ResultExecutionDelegate<'a> {
                  cannot call the next filter by invoking ResultExecutionDelegate.",
             ));
         }
-        Ok(self.stage.next(self.index, context, self.executed).await)
+        // Ours only once all of it ran: the filter may stop waiting, and what
+        // an inner filter had got by then isn't the outcome.
+        let mut executed = None;
+        self.stage.next(self.index, context, &mut executed).await;
+        Ok(self.executed.insert(executed.expect("`next` sets it")))
     }
 }
 
@@ -292,8 +300,8 @@ pub trait IActionFilter: Send + Sync + 'static {
 /// bound.
 ///
 /// ```
-/// use rustnet_aspnetcore_http::Results;
 /// use rustnet_aspnetcore_mvc::*;
+/// use std::collections::HashMap;
 ///
 /// struct Envelope;
 ///
@@ -307,8 +315,9 @@ pub trait IActionFilter: Send + Sync + 'static {
 ///         let executed = next.invoke(context).await?;
 ///         // after it
 ///         if let Some(result) = &mut executed.result {
-///             if let Some(data) = result.value::<serde_json::Value>()? {
-///                 result.set_value(serde_json::json!({ "data": data }))?;
+///             // The JSON as it is; a `serde_json::Value` would round numbers.
+///             if let Some(data) = result.value::<Box<serde_json::value::RawValue>>()? {
+///                 result.set_value(HashMap::from([("data", data)]))?;
 ///             }
 ///         }
 ///         Ok(())

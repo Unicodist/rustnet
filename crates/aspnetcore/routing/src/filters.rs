@@ -283,6 +283,10 @@ pub(crate) type EndpointFilterFactory =
 /// }
 /// ```
 ///
+/// To refuse a request, return a result, as above. A filter that only sets an
+/// error status and calls `next` stops the handler of a minimal API, but not
+/// the action of a controller, as in .NET.
+///
 /// Filters on controllers run right around the action, inside its action
 /// filters.
 pub trait EndpointFilterExtensions: IEndpointConventionBuilder {

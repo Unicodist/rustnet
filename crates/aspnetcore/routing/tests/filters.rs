@@ -7,9 +7,11 @@ use rustnet_aspnetcore_http::*;
 use rustnet_aspnetcore_routing::*;
 use rustnet_extensions_dependency_injection::*;
 use rustnet_extensions_logging_abstractions::NullLoggerFactory;
-use rustnet_system::{Exception, ExceptionKind, Result};
+use rustnet_system::{Decimal, Exception, ExceptionKind, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::value::RawValue;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 struct TestApp {
@@ -169,12 +171,14 @@ async fn filters_answer_and_change() {
         context.http_context.response().set_status_code(404)?;
         next.invoke(context).await
     });
-    app.map_get("/wrap", || Results::created("/x", 5)).add_endpoint_filter(|context, next| async move {
-        let mut result = next.invoke(context).await?;
-        let data: Option<Value> = result.value()?;
-        result.set_value(serde_json::json!({ "data": data }))?;
-        Ok(result)
-    });
+    app.map_get("/wrap", || Results::created("/x", ('b', Decimal::MAX_VALUE, u128::MAX))).add_endpoint_filter(
+        |context, next| async move {
+            let mut result = next.invoke(context).await?;
+            let data: Option<Box<RawValue>> = result.value()?;
+            result.set_value(HashMap::from([("data", data)]))?;
+            Ok(result)
+        },
+    );
     app.map_post("/body", |FromBody(todo): FromBody<Todo>| Json(todo)).add_endpoint_filter(
         |context, next| async move {
             if context.arguments.of_type::<FromBody<Todo>>().any(|todo| todo.id == 0) {
@@ -197,7 +201,10 @@ async fn filters_answer_and_change() {
     );
     assert_eq!(app.get("/set/1").await, "200 text/plain v99");
     assert_eq!(app.get("/status").await, "404 -");
-    assert_eq!(app.get("/wrap").await, r#"201 application/json {"data":5}"#);
+    assert_eq!(
+        app.get("/wrap").await,
+        format!(r#"201 application/json {{"data":["b",{},{}]}}"#, Decimal::MAX_VALUE, u128::MAX)
+    );
     assert_eq!(app.get("/delegate").await, "200 text/x rd");
     assert_eq!(app.post("/body", "application/json", r#"{"id":1}"#).await, r#"200 application/json {"id":1}"#);
     assert!(app.post("/body", "application/json", r#"{"id":0}"#).await.starts_with("400 application/problem+json"));

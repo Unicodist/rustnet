@@ -3,7 +3,9 @@
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
-use rustnet_system::{DateOnly, DateTime, DateTimeOffset, Exception, ExceptionKind, Guid, Result, TimeOnly, TimeSpan};
+use rustnet_system::{
+    DateOnly, DateTime, DateTimeOffset, Decimal, Exception, ExceptionKind, Guid, Result, TimeOnly, TimeSpan,
+};
 
 /// `System.Data.DbType`: the type of a database value, independent of the
 /// database.
@@ -32,6 +34,8 @@ pub enum DbType {
     Single,
     /// `f64`, C#'s `double`
     Double,
+    /// `Decimal`, C#'s `decimal`
+    Decimal,
     /// `String`
     String,
     /// `Vec<u8>`, C#'s `byte[]`
@@ -97,6 +101,7 @@ impl DbType {
             Self::UInt64 => "u64",
             Self::Single => "f32",
             Self::Double => "f64",
+            Self::Decimal => "Decimal",
             Self::String => "String",
             Self::Binary => "Vec<u8>",
             Self::Guid => "Guid",
@@ -113,7 +118,7 @@ impl DbType {
 /// `object?`.
 ///
 /// Equality is what change tracking needs, not IEEE or calendar equality:
-/// `NaN` equals `NaN`, and two `DateTimeOffset`s are equal when their offsets
+/// `NaN` equals `NaN`, `1.0` equals `1.00`, and two `DateTimeOffset`s are equal when their offsets
 /// are equal too.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -132,6 +137,7 @@ pub enum DbValue {
     UInt64(u64),
     Single(f32),
     Double(f64),
+    Decimal(Decimal),
     String(String),
     Binary(Vec<u8>),
     Guid(Guid),
@@ -168,6 +174,7 @@ impl PartialEq for DbValue {
             (Self::UInt64(a), Self::UInt64(b)) => a == b,
             (Self::Single(a), Self::Single(b)) => a.equals_value(b),
             (Self::Double(a), Self::Double(b)) => a.equals_value(b),
+            (Self::Decimal(a), Self::Decimal(b)) => a == b,
             (Self::String(a), Self::String(b)) => a == b,
             (Self::Binary(a), Self::Binary(b)) => a == b,
             (Self::Guid(a), Self::Guid(b)) => a == b,
@@ -199,6 +206,7 @@ impl Hash for DbValue {
             Self::UInt64(v) => v.hash(state),
             Self::Single(v) => double_bits(f64::from(*v)).hash(state),
             Self::Double(v) => double_bits(*v).hash(state),
+            Self::Decimal(v) => v.hash(state),
             Self::String(v) => v.hash(state),
             Self::Binary(v) => v.hash(state),
             Self::Guid(v) => v.hash(state),
@@ -232,6 +240,7 @@ impl DbValue {
             Self::UInt64(_) => DbType::UInt64,
             Self::Single(_) => DbType::Single,
             Self::Double(_) => DbType::Double,
+            Self::Decimal(_) => DbType::Decimal,
             Self::String(_) => DbType::String,
             Self::Binary(_) => DbType::Binary,
             Self::Guid(_) => DbType::Guid,
@@ -260,6 +269,7 @@ impl DbValue {
             Self::UInt64(v) => *v == 0,
             Self::Single(v) => *v == 0.0,
             Self::Double(v) => *v == 0.0,
+            Self::Decimal(v) => *v == Decimal::ZERO,
             Self::String(v) => v.is_empty(),
             Self::Binary(v) => v.is_empty(),
             Self::Guid(v) => *v == Guid::default(),
@@ -283,6 +293,7 @@ impl DbValue {
             (Self::Boolean(a), Self::Boolean(b)) => a.cmp(b),
             (Self::Single(a), Self::Single(b)) => compare_floats((*a).into(), (*b).into()),
             (Self::Double(a), Self::Double(b)) => compare_floats(*a, *b),
+            (Self::Decimal(a), Self::Decimal(b)) => a.cmp(b),
             (Self::String(a), Self::String(b)) => a.cmp(b),
             (Self::Binary(a), Self::Binary(b)) => a.cmp(b),
             (Self::Guid(a), Self::Guid(b)) => a.to_be_bytes().cmp(&b.to_be_bytes()),
@@ -344,6 +355,7 @@ impl std::fmt::Display for DbValue {
             Self::UInt64(v) => v.fmt(f),
             Self::Single(v) => v.fmt(f),
             Self::Double(v) => v.fmt(f),
+            Self::Decimal(v) => v.fmt(f),
             Self::String(v) => v.fmt(f),
             Self::Binary(v) => {
                 f.write_str("0x")?;
@@ -359,8 +371,8 @@ impl std::fmt::Display for DbValue {
     }
 }
 
-/// A type that a property of an entity can have: the primitives, `String`,
-/// `Vec<u8>`, `Guid`, the date and time types, and `Option` of them for
+/// A type that a property of an entity can have: the primitives, `Decimal`,
+/// `String`, `Vec<u8>`, `Guid`, the date and time types, and `Option` of them for
 /// nullable columns.
 ///
 /// Implement it to store a type of your own as one of the built-in ones,
@@ -498,6 +510,7 @@ copy_property! {
     bool => Boolean, PartialEq::eq;
     f32 => Single, EqualsValue::equals_value;
     f64 => Double, EqualsValue::equals_value;
+    Decimal => Decimal, PartialEq::eq;
     Guid => Guid, PartialEq::eq;
     DateTime => DateTime, PartialEq::eq;
     DateTimeOffset => DateTimeOffset, DateTimeOffset::equals_exact;
@@ -631,6 +644,8 @@ pub(crate) fn update_exception(kind: ExceptionKind, message: String, ids: &[u64]
 
 #[cfg(test)]
 mod tests {
+    use rustnet_system::IParsable;
+
     use super::*;
 
     #[test]
@@ -652,6 +667,7 @@ mod tests {
         check(u64::MAX);
         check(1.5f32);
         check(-1.5f64);
+        check(Decimal::parse("-1.50").unwrap());
         check("text".to_owned());
         check(vec![1u8, 2]);
         check(Guid::new_guid());
@@ -680,11 +696,14 @@ mod tests {
         assert_eq!(DbValue::Double(0.0), DbValue::Double(-0.0));
         assert!(f32::NAN.equals_db_value(&DbValue::Single(f32::NAN)));
         assert_ne!(DbValue::Int32(1), DbValue::Int64(1));
+        let decimal = |text| DbValue::Decimal(Decimal::parse(text).unwrap());
+        assert_eq!(decimal("1.0"), decimal("1.00"));
         let hash = |v: &DbValue| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             v.hash(&mut hasher);
             hasher.finish()
         };
+        assert_eq!(hash(&decimal("1.0")), hash(&decimal("1.00")));
         assert_eq!(hash(&DbValue::Double(0.0)), hash(&DbValue::Double(-0.0)));
         assert_eq!(hash(&DbValue::Double(f64::NAN)), hash(&DbValue::Double(-f64::NAN)));
     }
