@@ -2,7 +2,7 @@
 //! Rust. Nothing listens on the network; the web view hands the requests over
 //! inside the process.
 
-use crate::content::{IContentProvider, content_path, content_type};
+use crate::content::{ContentRange, IContentProvider, PartialContent, content_path, content_type};
 use crate::ipc::{IpcHandlers, IpcInvokeEvent, error_body, is_cancellation};
 use crate::{BrowserWindow, DesktopOptions};
 use http::header::{self, HeaderName, HeaderValue};
@@ -20,6 +20,7 @@ pub(crate) const SCHEME: &str = "app";
 pub(crate) const ORIGIN: &str = if cfg!(windows) { "https://app.localhost" } else { "app://localhost" };
 
 const INVOKE_PATH: &str = "/_rustnet/invoke";
+const CLOSE_PATH: &str = "/_rustnet/close";
 const KEY_HEADER: &str = "x-rustnet-key";
 const CHANNEL_HEADER: &str = "x-rustnet-channel";
 
@@ -64,20 +65,53 @@ impl Protocol {
         if request.uri().path() == INVOKE_PATH {
             return self.invoke(window, request).await;
         }
+        if request.uri().path() == CLOSE_PATH {
+            if let Err(refused) = self.check(&window, &request) {
+                return refused;
+            }
+            window.close();
+            return empty(StatusCode::NO_CONTENT);
+        }
         if request.method() != Method::GET && request.method() != Method::HEAD {
             return empty(StatusCode::METHOD_NOT_ALLOWED);
         }
-        self.file(request.uri().path()).await
+        let range = request.headers().get(header::RANGE).and_then(|range| ContentRange::parse(range.to_str().ok()?));
+        self.file(request.uri().path(), range).await
     }
 
-    async fn file(&self, url_path: &str) -> WebResponse {
+    /// Only the bridge has the key, and it only runs in the application's own
+    /// pages. Frames and other sites don't get further than this.
+    fn check(&self, window: &BrowserWindow, request: &Request<Vec<u8>>) -> Result<(), WebResponse> {
+        if request.method() != Method::POST {
+            return Err(empty(StatusCode::METHOD_NOT_ALLOWED));
+        }
+        if request.headers().get(KEY_HEADER).map(HeaderValue::as_bytes) != Some(window.key().as_bytes()) {
+            log_warning!(
+                self.logger,
+                event_id = 4,
+                "Refused a call that didn't come from one of the application's pages"
+            );
+            return Err(empty(StatusCode::FORBIDDEN));
+        }
+        Ok(())
+    }
+
+    async fn file(&self, url_path: &str, range: Option<ContentRange>) -> WebResponse {
         let Some(path) = content_path(url_path) else {
             log_warning!(self.logger, event_id = 1, "The page asked for '{Path}', which is not a valid path", url_path);
             return empty(StatusCode::NOT_FOUND);
         };
-        match self.content.get_content(&path).await {
-            Ok(Some(bytes)) => {
-                let mut response = with_type(StatusCode::OK, HeaderValue::from_static(content_type(&path)), bytes);
+        let content = match range {
+            Some(range) => self.content.get_content_range(&path, range).await.map(|part| part.map(partial)),
+            None => self.content.get_content(&path).await.map(|bytes| bytes.map(|bytes| (StatusCode::OK, None, bytes))),
+        };
+        match content {
+            Ok(Some((status, range, bytes))) => {
+                let mut response = with_type(status, HeaderValue::from_static(content_type(&path)), bytes);
+                response.headers_mut().insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                if let Some(range) = range {
+                    response.headers_mut().insert(header::CONTENT_RANGE, range);
+                }
                 if let Some(policy) = &self.policy {
                     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, policy.clone());
                 }
@@ -95,21 +129,11 @@ impl Protocol {
     }
 
     async fn invoke(&self, window: BrowserWindow, request: Request<Vec<u8>>) -> WebResponse {
-        if request.method() != Method::POST {
-            return empty(StatusCode::METHOD_NOT_ALLOWED);
+        if let Err(refused) = self.check(&window, &request) {
+            return refused;
         }
-        // Only the bridge has the key, and it only runs in the application's
-        // own pages. Frames and other sites don't get this far.
-        let header = |name: &str| request.headers().get(name).map(HeaderValue::as_bytes);
-        if header(KEY_HEADER) != Some(window.key().as_bytes()) {
-            log_warning!(
-                self.logger,
-                event_id = 4,
-                "Refused a call that didn't come from one of the application's pages"
-            );
-            return empty(StatusCode::FORBIDDEN);
-        }
-        let channel = percent_encoding::percent_decode(header(CHANNEL_HEADER).unwrap_or_default());
+        let channel = request.headers().get(CHANNEL_HEADER).map(HeaderValue::as_bytes);
+        let channel = percent_encoding::percent_decode(channel.unwrap_or_default());
         let channel = channel.decode_utf8_lossy().into_owned();
         let Some(registration) = self.handlers.get(&channel) else {
             log_warning!(self.logger, event_id = 5, "The page called '{Channel}', which has no handler", &channel);
@@ -138,6 +162,18 @@ impl Protocol {
             }
         }
     }
+}
+
+/// The status, the `Content-Range` header and the bytes of a part.
+fn partial(part: PartialContent) -> (StatusCode, Option<HeaderValue>, Cow<'static, [u8]>) {
+    let PartialContent { bytes, start, total_length } = part;
+    let (status, range) = if bytes.is_empty() {
+        (StatusCode::RANGE_NOT_SATISFIABLE, format!("bytes */{total_length}"))
+    } else {
+        let last = start + bytes.len() as u64 - 1;
+        (StatusCode::PARTIAL_CONTENT, format!("bytes {start}-{last}/{total_length}"))
+    };
+    (status, HeaderValue::from_str(&range).ok(), bytes)
 }
 
 pub(crate) fn failure(status: StatusCode, exception: &Exception) -> WebResponse {

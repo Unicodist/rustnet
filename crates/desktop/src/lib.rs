@@ -83,7 +83,10 @@ mod settings;
 mod window;
 
 pub use application::{DesktopApplication, DesktopApplicationBuilder, DesktopApplicationOptions};
-pub use content::{ContentFuture, DirectoryContent, EmbeddedContent, IContentProvider};
+pub use content::{
+    ContentFuture, ContentRange, ContentRangeFuture, DirectoryContent, EmbeddedContent, IContentProvider,
+    PartialContent,
+};
 pub use ipc::IpcInvokeEvent;
 pub use rustnet_extensions_hosting::*;
 pub use settings::{BrowserWindowOptions, DesktopOptions, WebPermission};

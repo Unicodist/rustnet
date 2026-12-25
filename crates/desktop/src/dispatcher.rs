@@ -3,6 +3,8 @@
 use crate::BrowserWindowOptions;
 use crate::protocol::WebResponse;
 use parking_lot::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tao::event_loop::EventLoopProxy;
 use tokio::sync::oneshot;
 use wry::RequestAsyncResponder;
@@ -20,9 +22,9 @@ pub(crate) enum Command {
 pub(crate) enum WindowCommand {
     /// A `["channel",value]` pair for the page's listeners.
     Send(String),
-    Execute(String, oneshot::Sender<String>),
-    /// The page has started or finished loading.
-    SetLoaded(bool),
+    Execute(Script),
+    /// The page at this URL has started (`false`) or finished loading.
+    PageLoad(String, bool),
     LoadUrl(String),
     Reload,
     SetTitle(String),
@@ -34,6 +36,14 @@ pub(crate) enum WindowCommand {
     SetFullScreen(bool),
     SetAlwaysOnTop(bool),
     Close,
+}
+
+/// JavaScript that somebody waits for.
+pub(crate) struct Script {
+    pub code: String,
+    pub result: oneshot::Sender<String>,
+    /// Set when it no longer waits for the page.
+    pub running: Arc<AtomicBool>,
 }
 
 #[derive(Default)]

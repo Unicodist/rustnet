@@ -226,9 +226,10 @@ pub mod system {
 #[cfg(feature = "desktop")]
 pub mod desktop {
     pub use rustnet_desktop::{
-        BrowserWindow, BrowserWindowOptions, ContentFuture, DesktopApplication, DesktopApplicationBuilder,
-        DesktopApplicationOptions, DesktopOptions, DirectoryContent, EmbeddedContent, IContentProvider, IWindowManager,
-        IpcInvokeEvent, WebPermission, WindowManagerExtensions, embedded_content,
+        BrowserWindow, BrowserWindowOptions, ContentFuture, ContentRange, ContentRangeFuture, DesktopApplication,
+        DesktopApplicationBuilder, DesktopApplicationOptions, DesktopOptions, DirectoryContent, EmbeddedContent,
+        IContentProvider, IWindowManager, IpcInvokeEvent, PartialContent, WebPermission, WindowManagerExtensions,
+        embedded_content,
     };
 }
 

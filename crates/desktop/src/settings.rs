@@ -27,17 +27,26 @@ pub struct DesktopOptions {
     /// Origins that windows may navigate to besides the application itself,
     /// such as `https://accounts.example.com`: lower case, without a path.
     /// Their pages can't call Rust and don't receive events.
+    ///
+    /// On Linux and macOS this also holds for the pages in frames, so a frame
+    /// that the content security policy allows needs its origin here too.
     pub allowed_origins: Vec<String>,
-    /// What pages may use without asking. Everything else is denied.
+    /// What pages may use without asking. Everything else is denied, as far
+    /// as the web view asks: WebView2 and macOS don't ask about
+    /// [`PointerLock`](WebPermission::PointerLock), and macOS decides on its
+    /// own about everything but the microphone, the camera and the screen.
     pub permissions: Vec<WebPermission>,
-    /// Whether pages may download files to the user's downloads folder.
+    /// Whether pages may download files to the user's downloads folder. For
+    /// a file that the page made itself, use a `blob:` URL.
     pub allow_downloads: bool,
     /// Whether the browser's developer tools, reload shortcuts and the like
     /// are available. On by default in debug builds, and never available in
     /// release builds.
     pub dev_tools: bool,
     /// Where cookies, local storage and caches are kept. By default a folder
-    /// named after the application in the user's local application data.
+    /// named after the application in the user's local application data. macOS
+    /// chooses the place itself, and keeps the data of each folder name apart;
+    /// before macOS 14, all of them share the application's data.
     pub user_data_folder: Option<PathBuf>,
     /// How values are written for pages and read from them:
     /// [`JsonSerializerOptions::web`] by default, with `camelCase` names.

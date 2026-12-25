@@ -1,19 +1,24 @@
 //! `BrowserWindow` and `IWindowManager`.
 
 use crate::BrowserWindowOptions;
-use crate::dispatcher::{Command, Dispatcher, WindowCommand, WindowId};
+use crate::dispatcher::{Command, Dispatcher, Script, WindowCommand, WindowId};
 use crate::protocol::{ORIGIN, is_in_origin};
 use crate::settings::check_size;
 use parking_lot::RwLock;
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use rustnet_system::{Exception, Guid, Result};
 use rustnet_text_json::{JavaScriptEncoder, JsonSerializer, JsonSerializerOptions};
-use rustnet_threading::{CancellationToken, CancellationTokenSource};
+use rustnet_threading::{CancellationToken, CancellationTokenSource, Task};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::Poll;
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 /// A window that shows a page. This is a handle: clones stand for the same
@@ -74,15 +79,34 @@ impl BrowserWindow {
     }
 
     /// Runs JavaScript in the page and returns the value of its last
-    /// expression. Scripts wait until the page has loaded. A script that
-    /// throws has the value `null`, and so has a promise.
+    /// expression. A script that throws has the value `null`, and a promise
+    /// has no value either.
+    ///
+    /// Scripts wait until the page has loaded. If that takes more than 30
+    /// seconds, this fails with `TimeoutException`.
     ///
     /// Never build `script` from text that comes from elsewhere: it runs with
     /// everything the page can do. Pass data with [`send`](Self::send).
     pub async fn execute_javascript<T: DeserializeOwned>(&self, script: impl Into<String>) -> Result<T> {
-        let (sender, receiver) = oneshot::channel();
-        self.command(WindowCommand::Execute(script.into(), sender));
-        let json = receiver.await.map_err(|_| Exception::object_disposed("BrowserWindow"))?;
+        let (result, mut receiver) = oneshot::channel();
+        let running = Arc::new(AtomicBool::new(false));
+        self.command(WindowCommand::Execute(Script { code: script.into(), result, running: running.clone() }));
+        let mut timeout = pin!(Task::delay(Duration::from_secs(30)));
+        let mut timed_out = false;
+        let json = poll_fn(|context| {
+            if let Poll::Ready(json) = Pin::new(&mut receiver).poll(context) {
+                return Poll::Ready(Ok(json));
+            }
+            if !timed_out && timeout.as_mut().poll(context).is_ready() {
+                timed_out = true;
+                // Afterwards the script decides how long it takes.
+                if !running.load(Ordering::SeqCst) {
+                    return Poll::Ready(Err(Exception::timeout()));
+                }
+            }
+            Poll::Pending
+        });
+        let json = json.await?.map_err(|_| Exception::object_disposed("BrowserWindow"))?;
         // Some web views have no JSON for `undefined`.
         let json = if json.is_empty() || json == "undefined" { "null" } else { &json };
         JsonSerializer::deserialize_with_options(json, &self.0.json)
@@ -205,13 +229,44 @@ pub(crate) fn deliver_script(messages: &[String]) -> Result<String> {
     ))
 }
 
+/// What a URL can't have as it is.
+const UNSAFE: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'<')
+    .add(b'>')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}')
+    .add(b'|')
+    .add(b'^')
+    .add(b'[')
+    .add(b']');
+
+fn has_valid_escapes(url: &str) -> bool {
+    url.split('%').skip(1).all(|rest| rest.as_bytes().iter().take(2).filter(|b| b.is_ascii_hexdigit()).count() == 2)
+}
+
 /// The full URL of a page that a window may show.
 fn resolve_url(url: &str, allowed_origins: &[String]) -> Result<String> {
     // `//host` would be another site.
     if url.starts_with('/') && !url.starts_with("//") && !url.contains(['\\', '\n', '\r', '\t']) {
-        return Ok(format!("{ORIGIN}{url}"));
+        // The fragment may not have another `#`.
+        let (path, fragment) = url.split_once('#').map_or((url, None), |(path, fragment)| (path, Some(fragment)));
+        let fragment = fragment.map(|fragment| format!("#{}", fragment.replace('#', "%23"))).unwrap_or_default();
+        let url = format!("{ORIGIN}{path}{fragment}");
+        return if has_valid_escapes(&url) {
+            Ok(utf8_percent_encode(&url, UNSAFE).to_string())
+        } else {
+            Err(Exception::argument(
+                "url",
+                format!("'{url}' has a '%' that isn't followed by two digits. Write it as '%25'."),
+            ))
+        };
     }
-    if allowed_origins.iter().any(|origin| is_in_origin(url, origin)) {
+    // An invalid URL ends the application on some systems.
+    let valid = has_valid_escapes(url) && url.bytes().all(|b| b.is_ascii_graphic()) && url.parse::<http::Uri>().is_ok();
+    if valid && allowed_origins.iter().any(|origin| is_in_origin(url, origin)) {
         return Ok(url.to_owned());
     }
     Err(Exception::argument(
@@ -314,6 +369,12 @@ impl IWindowManager for WindowManager {
             closed: CancellationTokenSource::new(),
         }));
         self.windows.write().insert(id, window.clone());
+        // The application may have stopped, and forgotten its windows, since
+        // the check above.
+        if self.dispatcher.is_stopped() {
+            self.remove(id);
+            return Err(Exception::invalid_operation("The application has stopped."));
+        }
         self.dispatcher.send(Command::Create(id, Box::new(BrowserWindowOptions { url, ..options })));
         Ok(window)
     }
@@ -332,6 +393,12 @@ mod tests {
         let allowed = ["https://example.com".to_owned()];
         assert_eq!(resolve_url("/a?b#c", &allowed).unwrap(), format!("{ORIGIN}/a?b#c"));
         assert_eq!(resolve_url("https://example.com/x", &allowed).unwrap(), "https://example.com/x");
+        assert_eq!(resolve_url("/my café.html#a#b", &[]).unwrap(), format!("{ORIGIN}/my%20caf%C3%A9.html#a%23b"));
+        assert_eq!(resolve_url("/a%20b", &[]).unwrap(), format!("{ORIGIN}/a%20b"));
+        for url in ["/100%", "/%zz", "/%4", "https://example.com/a b", "https://example.com/é", "https://example.com/%"]
+        {
+            assert!(resolve_url(url, &allowed).is_err(), "{url}");
+        }
         for url in [
             "",
             "a.html",

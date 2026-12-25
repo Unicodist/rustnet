@@ -42,6 +42,16 @@ async function run() {
   equal("event order", received.filter((v) => typeof v === "object").map((v) => v.n), Array.from({ length: 100 }, (_, i) => i));
   stop();
 
+  // `off` also removes `once`
+  let removed = true;
+  const listener = () => { removed = false; };
+  rustnet.once("last", listener);
+  rustnet.off("last", listener);
+  const again = new Promise((resolve) => rustnet.on("last", resolve));
+  await rustnet.invoke("send-events");
+  await again;
+  check("off after once", removed);
+
   // The bridge can't be replaced
   const { invoke } = rustnet;
   try { window.rustnet = null; } catch {}
@@ -60,6 +70,19 @@ async function run() {
   equal("file outside", (await fetch("/..%2fCargo.toml")).status, 404);
   equal("missing file", (await fetch("/nope.html")).status, 404);
   equal("file", (await (await fetch("/data/a%20b.json")).json()), { ok: true });
+  const part = await fetch("/test.js", { headers: { Range: "bytes=3-12" } });
+  equal("range", [part.status, await part.text()], [206, "Checks wha"]);
+  equal("content range", part.headers.get("Content-Range")?.split("/")[0], "bytes 3-12");
+  equal("range outside", (await fetch("/test.js", { headers: { Range: "bytes=99999999-" } })).status, 416);
+  const frame = document.createElement("iframe");
+  frame.src = "/data/a%20b.json";
+  const frameLoaded = new Promise((resolve) => { frame.onload = resolve; setTimeout(resolve, 500); });
+  document.body.append(frame);
+  await frameLoaded;
+  let bridge;
+  try { bridge = frame.contentWindow.rustnet; } catch {}
+  check("no bridge in frames", bridge === undefined);
+  frame.remove();
   check("window.open", !window.open("https://example.com/"));
   const media = navigator.mediaDevices?.getUserMedia?.({ audio: true });
   if (media) check("microphone", (await failure(media)) !== null);

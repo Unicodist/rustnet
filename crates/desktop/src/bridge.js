@@ -3,6 +3,8 @@
 (() => {
   "use strict";
   const origin = "__ORIGIN__";
+  // On Windows, frames get this script too.
+  if (window !== window.top) return;
   if (location.protocol + "//" + location.host !== origin) return;
   const key = "__KEY__";
   const endpoint = origin + "/_rustnet/invoke";
@@ -48,29 +50,37 @@
     return response.arrayBuffer();
   };
 
-  const off = (channel, listener) => {
-    listeners.get(channel)?.delete(listener);
+  // Each entry has the listener, and whether it is for one event only.
+  const remove = (channel, matches) => {
+    const entries = listeners.get(channel);
+    for (const entry of entries ?? []) {
+      if (matches(entry)) entries.delete(entry);
+    }
   };
 
-  const on = (channel, listener) => {
+  const off = (channel, listener) => remove(channel, (entry) => entry.listener === listener);
+
+  const add = (channel, listener, once) => {
     if (typeof listener !== "function") throw new TypeError("The listener must be a function.");
     if (!listeners.has(channel)) listeners.set(channel, new Set());
-    listeners.get(channel).add(listener);
-    return () => off(channel, listener);
+    const entry = { listener, once };
+    listeners.get(channel).add(entry);
+    return () => remove(channel, (other) => other === entry);
   };
 
-  const once = (channel, listener) => {
-    const remove = on(channel, (value) => {
-      remove();
-      listener(value);
-    });
-    return remove;
-  };
+  const on = (channel, listener) => add(channel, listener, false);
+
+  const once = (channel, listener) => add(channel, listener, true);
 
   // Called by BrowserWindow::send with a batch of [channel, value] pairs.
   const deliver = (json) => {
     for (const [channel, value] of parse(json)) {
-      for (const listener of [...(listeners.get(channel) ?? [])]) {
+      const entries = listeners.get(channel);
+      for (const entry of [...(entries ?? [])]) {
+        // An earlier listener may have removed it.
+        if (!entries.has(entry)) continue;
+        if (entry.once) entries.delete(entry);
+        const { listener } = entry;
         try {
           listener(value);
         } catch (error) {
@@ -79,6 +89,11 @@
         }
       }
     }
+  };
+
+  // The web views disagree about this: some ignore it, or close only the page.
+  window.close = () => {
+    fetch(origin + "/_rustnet/close", { method: "POST", headers: { "X-Rustnet-Key": key } }).catch(() => {});
   };
 
   Object.defineProperty(window, "rustnet", {

@@ -330,7 +330,44 @@ pub fn publish(args: &PublishArgs) -> CliResult {
         })?;
         println!("  {name} -> {}", destination.display());
     }
+    if let Some(project) = manifest.parent() {
+        publish_content(project, &output)
+            .map_err(|e| CliError::io(format_args!("copy settings and pages to {}", output.display()), &e))?;
+    }
     Ok(0)
+}
+
+/// Copies `appsettings.json`, `appsettings.*.json` and the folder `wwwroot`,
+/// which the .NET SDK also publishes with an application.
+fn publish_content(project: &Path, output: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(project)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let is_settings = name.to_str().is_some_and(|name| {
+            name == "appsettings.json" || (name.starts_with("appsettings.") && name.ends_with(".json"))
+        });
+        if is_settings && entry.path().is_file() {
+            std::fs::copy(entry.path(), output.join(name))?;
+        } else if name == "wwwroot" && entry.path().is_dir() {
+            copy_directory(&entry.path(), &output.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_directory(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Listed first, in case the output is inside it.
+    let entries = std::fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()?;
+    std::fs::create_dir_all(to)?;
+    for entry in entries {
+        // Symbolic links to folders could go in circles, so they are left out.
+        if entry.file_type()?.is_dir() {
+            copy_directory(&entry.path(), &to.join(entry.file_name()))?;
+        } else if entry.path().is_file() {
+            std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
 }
 
 /// `(target name, executable path)` when `line` is cargo's JSON message for a
@@ -348,6 +385,25 @@ fn published_executable(line: &str, members: &[&Value]) -> Option<(String, PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publish_copies_settings_and_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, output) = (dir.path().join("app"), dir.path().join("out"));
+        std::fs::create_dir_all(project.join("wwwroot/images")).unwrap();
+        std::fs::create_dir_all(&output).unwrap();
+        let files = ["appsettings.json", "appsettings.Production.json", "wwwroot/images/a.png"];
+        for file in files.iter().chain(&["Cargo.toml", "appsettings.txt", "secrets.json"]) {
+            std::fs::write(project.join(file), file).unwrap();
+        }
+        // Twice, as the second time overwrites the files.
+        publish_content(&project, &output).unwrap();
+        publish_content(&project, &output).unwrap();
+        for file in files {
+            assert_eq!(std::fs::read_to_string(output.join(file)).unwrap(), file);
+        }
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 3);
+    }
 
     #[test]
     fn publish_picks_member_binaries_only() {

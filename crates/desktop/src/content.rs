@@ -4,7 +4,9 @@ use rustnet_system::Result;
 use rustnet_threading::Task;
 use std::borrow::Cow;
 use std::fmt;
+use std::fs::File;
 use std::future::Future;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -19,6 +21,82 @@ pub trait IContentProvider: Send + Sync + 'static {
     /// none. The path is decoded and relative, and has no empty segments, no
     /// segment that starts with a dot, and no `\` or `:`.
     fn get_content<'a>(&'a self, path: &'a str) -> ContentFuture<'a>;
+
+    /// The part of the file that `range` asks for, which is how players read
+    /// audio and video. By default it is taken from the whole file; override
+    /// it if a provider can read parts.
+    fn get_content_range<'a>(&'a self, path: &'a str, range: ContentRange) -> ContentRangeFuture<'a> {
+        Box::pin(async move {
+            let Some(bytes) = self.get_content(path).await? else { return Ok(None) };
+            let total_length = bytes.len() as u64;
+            let Some((start, end)) = range.resolve(total_length) else {
+                return Ok(Some(PartialContent { bytes: Cow::Borrowed(&[]), start: 0, total_length }));
+            };
+            // They are at most the length, which is a `usize`.
+            let part = start as usize..end as usize;
+            let bytes = match bytes {
+                Cow::Borrowed(bytes) => Cow::Borrowed(&bytes[part]),
+                Cow::Owned(bytes) => Cow::Owned(bytes[part].to_vec()),
+            };
+            Ok(Some(PartialContent { bytes, start, total_length }))
+        })
+    }
+}
+
+/// The future of [`IContentProvider::get_content_range`].
+pub type ContentRangeFuture<'a> = Pin<Box<dyn Future<Output = Result<Option<PartialContent>>> + Send + 'a>>;
+
+/// A part of a file, for [`IContentProvider::get_content_range`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialContent {
+    /// The bytes. Empty if the file ends before the range starts.
+    pub bytes: Cow<'static, [u8]>,
+    /// Where they are in the file.
+    pub start: u64,
+    /// The length of the whole file.
+    pub total_length: u64,
+}
+
+/// Which bytes of a file a player asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContentRange {
+    /// From a position, up to and including another one if there is one.
+    From(u64, Option<u64>),
+    /// The last bytes.
+    Last(u64),
+}
+
+impl ContentRange {
+    /// Longer parts are cut off, so that reading a video doesn't fill the
+    /// memory. The player asks for the rest when it gets there.
+    const MAX_LENGTH: u64 = 1024 * 1024;
+
+    /// The start and the end (exclusive) in a file of `length` bytes, or
+    /// `None` if the range is outside it.
+    pub fn resolve(self, length: u64) -> Option<(u64, u64)> {
+        let (start, end) = match self {
+            Self::From(start, last) => (start, last.map_or(length, |last| last.saturating_add(1).min(length))),
+            Self::Last(count) => (length.saturating_sub(count), length),
+        };
+        (start < end).then(|| (start, end.min(start + Self::MAX_LENGTH)))
+    }
+
+    /// Reads a `Range` header. Several ranges at once, which players don't
+    /// use, count as none.
+    pub(crate) fn parse(header: &str) -> Option<Self> {
+        // `parse` would accept a plus sign.
+        let number = |text: &str| text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse().ok()).flatten();
+        let (first, last) = header.strip_prefix("bytes=")?.split_once('-')?;
+        match (first, last) {
+            ("", count) => number(count).map(Self::Last),
+            (first, "") => number(first).map(|first| Self::From(first, None)),
+            (first, last) => {
+                let (first, last) = (number(first)?, number(last)?);
+                (first <= last).then_some(Self::From(first, Some(last)))
+            }
+        }
+    }
 }
 
 /// Files that are compiled into the executable, so that they load without
@@ -78,30 +156,47 @@ impl DirectoryContent {
         Self { root: root.into().into() }
     }
 
-    fn read(root: &Path, path: &str) -> std::io::Result<Vec<u8>> {
+    fn find(root: &Path, path: &str) -> std::io::Result<PathBuf> {
         let root = root.canonicalize()?;
         let file = path.split('/').fold(root.clone(), |file, segment| file.join(segment)).canonicalize()?;
         if !file.starts_with(&root) || !file.is_file() {
             return Err(std::io::ErrorKind::NotFound.into());
         }
-        std::fs::read(file)
+        Ok(file)
+    }
+
+    fn read_range(root: &Path, path: &str, range: ContentRange) -> std::io::Result<PartialContent> {
+        let mut file = File::open(Self::find(root, path)?)?;
+        let total_length = file.metadata()?.len();
+        let (start, end) = range.resolve(total_length).unwrap_or((0, 0));
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::with_capacity((end - start) as usize);
+        file.take(end - start).read_to_end(&mut bytes)?;
+        Ok(PartialContent { bytes: Cow::Owned(bytes), start, total_length })
     }
 }
 
 impl IContentProvider for DirectoryContent {
     fn get_content<'a>(&'a self, path: &'a str) -> ContentFuture<'a> {
         let (root, path) = (self.root.clone(), path.to_owned());
-        Box::pin(Task::run_blocking(move || match Self::read(&root, &path) {
-            Ok(bytes) => Ok(Some(Cow::Owned(bytes))),
-            Err(error) if is_missing(&error) => Ok(None),
-            Err(error) => Err(error.into()),
+        Box::pin(Task::run_blocking(move || {
+            found(Self::find(&root, &path).and_then(std::fs::read)).map(|bytes| bytes.map(Cow::Owned))
         }))
+    }
+
+    fn get_content_range<'a>(&'a self, path: &'a str, range: ContentRange) -> ContentRangeFuture<'a> {
+        let (root, path) = (self.root.clone(), path.to_owned());
+        Box::pin(Task::run_blocking(move || found(Self::read_range(&root, &path, range))))
     }
 }
 
-fn is_missing(error: &std::io::Error) -> bool {
+fn found<T>(result: std::io::Result<T>) -> Result<Option<T>> {
     use std::io::ErrorKind::{NotADirectory, NotFound};
-    matches!(error.kind(), NotFound | NotADirectory)
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The path that a URL's path asks for, or `None` if it isn't one that a
@@ -188,6 +283,49 @@ mod tests {
             "/%ff",
         ] {
             assert_eq!(content_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn ranges_are_read_as_players_write_them() {
+        use ContentRange::{From, Last};
+        assert_eq!(ContentRange::parse("bytes=0-"), Some(From(0, None)));
+        assert_eq!(ContentRange::parse("bytes=5-9"), Some(From(5, Some(9))));
+        assert_eq!(ContentRange::parse("bytes=-3"), Some(Last(3)));
+        for header in ["", "bytes", "bytes=", "bytes=x-", "bytes=9-5", "bytes=+1-2", "bytes=0-1,3-4", "items=0-1"] {
+            assert_eq!(ContentRange::parse(header).and_then(|range| range.resolve(10)), None, "{header}");
+        }
+        assert_eq!(From(5, Some(u64::MAX)).resolve(10), Some((5, 10)));
+        assert_eq!(From(10, None).resolve(10), None);
+        assert_eq!(Last(20).resolve(10), Some((0, 10)));
+        assert_eq!(Last(0).resolve(10), None);
+        assert_eq!(From(0, None).resolve(0), None);
+        assert_eq!(From(1, None).resolve(1 << 40), Some((1, 1 + ContentRange::MAX_LENGTH)));
+    }
+
+    #[test]
+    fn providers_read_the_same_parts() {
+        static FILES: &[(&str, &[u8])] = &[("a.txt", b"0123456789")];
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("a.txt"), "0123456789").unwrap();
+        for range in [ContentRange::From(2, Some(4)), ContentRange::Last(3), ContentRange::From(10, None)] {
+            let (directory, embedded) = (DirectoryContent::new(folder.path()), EmbeddedContent::new(FILES));
+            let parts = Task::run(async move {
+                Ok((
+                    directory.get_content_range("a.txt", range).await?,
+                    embedded.get_content_range("a.txt", range).await?,
+                ))
+            });
+            let (directory, embedded) = parts.result().unwrap();
+            assert_eq!(directory, embedded);
+            let part = embedded.unwrap();
+            assert_eq!(part.total_length, 10);
+            let expected: &[u8] = match range {
+                ContentRange::From(2, _) => b"234",
+                ContentRange::Last(_) => b"789",
+                _ => b"",
+            };
+            assert_eq!(&*part.bytes, expected);
         }
     }
 

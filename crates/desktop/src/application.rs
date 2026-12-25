@@ -7,6 +7,7 @@ use crate::ipc::{IpcHandlers, IpcInvokeEvent};
 use crate::protocol::Protocol;
 use crate::window::WindowManager;
 use crate::{BrowserWindow, BrowserWindowOptions, DesktopOptions, IWindowManager};
+use rustnet_extensions_hosting::logging::log_error;
 use rustnet_extensions_hosting::{
     ConfigurationManager, Host, HostApplicationBuilder, HostApplicationBuilderSettings, HostDefaults, IHost,
     IHostApplicationLifetime, IHostEnvironment, ILogger, ILoggerFactory, IOptions, LoggingBuilder,
@@ -33,7 +34,8 @@ pub struct DesktopApplicationOptions {
     pub application_name: Option<String>,
     /// Where `appsettings.json` and `wwwroot` are. By default the folder of
     /// the executable, because a desktop application can be started from
-    /// anywhere; in debug builds, the current directory.
+    /// anywhere; in debug builds and under `cargo run`, the current
+    /// directory. `rustnet publish` puts them next to the executable.
     pub content_root_path: Option<PathBuf>,
 }
 
@@ -49,7 +51,8 @@ impl DesktopApplicationBuilder {
     fn new(options: DesktopApplicationOptions) -> Self {
         let DesktopApplicationOptions { args, environment_name, application_name, content_root_path } = options;
         let mut configuration = ConfigurationManager::new();
-        if !cfg!(debug_assertions) {
+        // `cargo run` sets this variable, also for release builds.
+        if !cfg!(debug_assertions) && std::env::var_os("CARGO_MANIFEST_DIR").is_none() {
             let executable = std::env::current_exe().and_then(|path| path.canonicalize()).ok();
             if let Some(folder) = executable.as_deref().and_then(|path| path.parent()) {
                 configuration.add_in_memory_collection([(
@@ -105,15 +108,22 @@ impl DesktopApplicationBuilder {
         let manager = services.get_required_service::<WindowManager>()?;
         let loggers = services.get_required_service::<dyn ILoggerFactory>()?;
         let handlers = Arc::new(IpcHandlers::new(options.json_serializer_options.clone()));
-        let content =
-            content.unwrap_or_else(|| Arc::new(DirectoryContent::new(environment.content_root_path().join("wwwroot"))));
-        let protocol = Arc::new(Protocol::new(
-            &options,
-            content,
-            handlers.clone(),
-            services.get_required_service()?,
-            loggers.create_logger("Rustnet.Desktop"),
-        ));
+        let logger = loggers.create_logger("Rustnet.Desktop");
+        let content = content.unwrap_or_else(|| {
+            let folder = environment.content_root_path().join("wwwroot");
+            if !folder.is_dir() {
+                log_error!(
+                    logger,
+                    event_id = 30,
+                    "The application has no pages, because the folder '{Folder}' doesn't exist. Create it, or put the \
+                     pages in the executable with use_content",
+                    folder.display().to_string()
+                );
+            }
+            Arc::new(DirectoryContent::new(folder))
+        });
+        let protocol =
+            Arc::new(Protocol::new(&options, content, handlers.clone(), services.get_required_service()?, logger));
         Ok(DesktopApplication {
             manager,
             protocol,

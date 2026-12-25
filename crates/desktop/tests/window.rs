@@ -164,6 +164,20 @@ async fn second_window(windows: &dyn IWindowManager, first: &BrowserWindow) -> R
     assert!(second.load_url("https://example.com/").is_err());
     second.load_url("/index.html?second#x")?;
     assert_eq!(second.execute_javascript::<String>("location.search").await?, "?second");
+    // The old page must not answer for the new one, and going to another place
+    // in the page must not wait for a load.
+    second.load_url("/data/a b.json")?;
+    assert_eq!(second.execute_javascript::<String>("location.pathname").await?, "/data/a%20b.json");
+    second.load_url("/data/a b.json#x")?;
+    assert_eq!(second.execute_javascript::<i32>("1").await?, 1);
+    second.reload();
+    assert_eq!(second.execute_javascript::<i32>("2").await?, 2);
+    let hurried = windows.create_window(BrowserWindowOptions { show: false, ..Default::default() })?;
+    hurried.load_url("/data/a%20b.json")?;
+    assert_eq!(hurried.execute_javascript::<String>("location.pathname").await?, "/data/a%20b.json");
+    // A page that closes its window.
+    drop(hurried.execute_javascript::<Option<i32>>("window.close()").await);
+    hurried.closed().when_canceled().await;
     second.set_title("Second");
     second.set_size(300.0, 200.0)?;
     second.show();

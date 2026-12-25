@@ -1,6 +1,6 @@
 //! The thread that owns the windows.
 
-use crate::dispatcher::{Command, Dispatcher, WindowCommand, WindowId};
+use crate::dispatcher::{Command, Dispatcher, Script, WindowCommand, WindowId};
 use crate::protocol::{ORIGIN, Protocol, SCHEME, WebResponse, bridge_script, failure, is_in_origin};
 use crate::window::{WindowManager, deliver_script};
 use crate::{BrowserWindow, BrowserWindowOptions, DesktopOptions, WebPermission};
@@ -13,12 +13,12 @@ use rustnet_threading::Task;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::{Fullscreen, Window, WindowBuilder};
-use tokio::sync::oneshot;
 use wry::{
     NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, RequestAsyncResponder, WebContext, WebView,
     WebViewBuilder,
@@ -41,6 +41,8 @@ pub(crate) fn run(
     #[cfg(target_os = "linux")]
     enable_sandbox(&desktop.protocol.logger);
     let mut event_loop = create_event_loop()?;
+    #[cfg(target_os = "macos")]
+    let _menu = default_menu()?;
     let dispatcher = desktop.manager.dispatcher.clone();
     dispatcher.attach(event_loop.create_proxy());
     if let Err(exception) = start() {
@@ -121,6 +123,34 @@ fn enable_sandbox(logger: &Arc<dyn ILogger>) {
     }
 }
 
+/// macOS handles Cmd+C, Cmd+V, Cmd+Q and the like only if a menu has them.
+#[cfg(target_os = "macos")]
+fn default_menu() -> Result<muda::Menu> {
+    use muda::{Menu, PredefinedMenuItem as Item, Submenu};
+    let application =
+        [Item::hide(None), Item::hide_others(None), Item::show_all(None), Item::separator(), Item::quit(None)];
+    let edit = [
+        Item::undo(None),
+        Item::redo(None),
+        Item::separator(),
+        Item::cut(None),
+        Item::copy(None),
+        Item::paste(None),
+        Item::select_all(None),
+    ];
+    let menu = Menu::new();
+    // The system shows the application's name instead of the first title.
+    for (title, items) in [("Application", &application[..]), ("Edit", &edit[..])] {
+        let submenu = Submenu::new(title, true);
+        for item in items {
+            submenu.append(item).map_err(system)?;
+        }
+        menu.append(&submenu).map_err(system)?;
+    }
+    menu.init_for_nsapp();
+    Ok(menu)
+}
+
 fn create_event_loop() -> Result<EventLoop<()>> {
     let unavailable =
         |reason: &str| Exception::invalid_operation(format!("The application can't open windows: {reason}"));
@@ -145,9 +175,40 @@ struct OpenWindow {
     // Before the window it is in.
     webview: WebView,
     window: Window,
-    loaded: bool,
+    page: Page,
     /// Scripts that wait for the page.
-    scripts: Vec<(String, oneshot::Sender<String>)>,
+    scripts: Vec<Script>,
+}
+
+/// Which page a window shows, or is about to.
+#[derive(Default)]
+struct Page {
+    url: String,
+    loaded: bool,
+    /// The page that `load_url` replaces. The web view may still report on it.
+    leaving: Option<String>,
+}
+
+impl Page {
+    fn load(&mut self, url: &str) {
+        let without_fragment = |url: &str| url.split('#').next().unwrap_or_default().to_owned();
+        // Going to another place in the same page doesn't load anything.
+        let same = without_fragment(&self.url) == without_fragment(url);
+        if !(same && url.contains('#')) {
+            self.loaded = false;
+            self.leaving = (!same).then(|| std::mem::take(&mut self.url));
+        }
+        url.clone_into(&mut self.url);
+    }
+
+    fn reported(&mut self, url: String, finished: bool) {
+        if self.leaving.as_ref().is_some_and(|leaving| *leaving == url) {
+            return;
+        }
+        self.leaving = None;
+        self.url = url;
+        self.loaded = finished;
+    }
 }
 
 struct Windows {
@@ -236,7 +297,8 @@ impl Windows {
         let window = native_window(options).build(target).map_err(system)?;
         let webview = self.web_view(&window, handle, options)?;
         self.ids.insert(window.id(), handle.id());
-        self.open.insert(handle.id(), OpenWindow { webview, window, loaded: false, scripts: Vec::new() });
+        let page = Page { url: options.url.clone(), ..Default::default() };
+        self.open.insert(handle.id(), OpenWindow { webview, window, page, scripts: Vec::new() });
         Ok(())
     }
 
@@ -248,10 +310,12 @@ impl Windows {
         // window's name; elsewhere each has its own.
         let shares_protocol = self.context.is_custom_protocol_registered(SCHEME);
         let name = id.to_string();
+        let dev_tools = desktop.options.dev_tools && cfg!(debug_assertions);
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_id(&name)
-            .with_devtools(desktop.options.dev_tools)
+            .with_devtools(dev_tools)
             .with_focused(options.show)
+            .with_clipboard(desktop.options.permissions.contains(&WebPermission::ClipboardRead))
             .with_initialization_script_for_main_only(bridge_script(handle.key()), true);
         if !shares_protocol {
             let (manager, protocol) = (desktop.manager.clone(), desktop.protocol.clone());
@@ -271,9 +335,10 @@ impl Windows {
             builder = builder.with_background_color((red, green, blue, 255));
         }
 
+        let downloads = desktop.options.allow_downloads;
         let (allowed, log) = (desktop.options.allowed_origins.clone(), logger.clone());
         builder = builder.with_navigation_handler(move |url| {
-            let allow = may_navigate(&url, &allowed);
+            let allow = may_navigate(&url, &allowed, downloads);
             if !allow {
                 log_warning!(log, event_id = 22, "Blocked a page from opening '{Url}'", origin_of(&url));
             }
@@ -286,25 +351,31 @@ impl Windows {
         });
         let permissions = desktop.options.permissions.clone();
         builder = builder.with_permission_handler(move |kind| permission(kind, &permissions));
-        let allow_downloads = desktop.options.allow_downloads;
         builder = builder.with_download_started_handler(move |url, _| {
-            if !allow_downloads {
+            if !downloads {
                 log_warning!(logger, event_id = 24, "Blocked a download from '{Url}'", origin_of(&url));
             }
-            allow_downloads
+            downloads
         });
         let dispatcher = desktop.manager.dispatcher.clone();
-        builder = builder.with_on_page_load_handler(move |event, _| {
-            let loaded = matches!(event, PageLoadEvent::Finished);
-            dispatcher.send(Command::Window(id, WindowCommand::SetLoaded(loaded)));
+        builder = builder.with_on_page_load_handler(move |event, url| {
+            let finished = matches!(event, PageLoadEvent::Finished);
+            dispatcher.send(Command::Window(id, WindowCommand::PageLoad(url, finished)));
         });
+
+        #[cfg(target_os = "macos")]
+        {
+            use wry::WebViewBuilderExtDarwin;
+            let folder = desktop.user_data_folder.to_string_lossy();
+            builder = builder.with_data_store_identifier(data_store_identifier(&folder));
+        }
 
         #[cfg(windows)]
         {
             use wry::WebViewBuilderExtWindows;
             // HTTPS, so that pages count as secure; and no F5, Ctrl+P and
             // the like in a finished application.
-            builder = builder.with_https_scheme(true).with_browser_accelerator_keys(desktop.options.dev_tools);
+            builder = builder.with_https_scheme(true).with_browser_accelerator_keys(dev_tools);
         }
 
         builder = builder.with_url(&options.url);
@@ -313,10 +384,16 @@ impl Windows {
         #[cfg(not(any(windows, target_os = "macos")))]
         {
             use tao::platform::unix::WindowExtUnix;
-            use wry::WebViewBuilderExtUnix;
+            use webkit2gtk::WebViewExt;
+            use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
             let container =
                 window.default_vbox().ok_or_else(|| Exception::invalid_operation("The window has no container."))?;
-            web(builder.build_gtk(container))
+            let webview = web(builder.build_gtk(container))?;
+            // Pages of other sites that close themselves; the application's
+            // own use the bridge.
+            let dispatcher = desktop.manager.dispatcher.clone();
+            webview.webview().connect_close(move |_| dispatcher.send(Command::Window(id, WindowCommand::Close)));
+            Ok(webview)
         }
     }
 
@@ -348,22 +425,26 @@ impl Windows {
 impl OpenWindow {
     fn apply(&mut self, command: WindowCommand) -> Result<()> {
         match command {
-            WindowCommand::Execute(script, sender) if self.loaded => self.execute(&script, sender)?,
-            WindowCommand::Execute(script, sender) => self.scripts.push((script, sender)),
-            WindowCommand::SetLoaded(loaded) => {
-                self.loaded = loaded;
-                if loaded {
-                    for (script, sender) in std::mem::take(&mut self.scripts) {
-                        self.execute(&script, sender)?;
+            WindowCommand::Execute(script) if self.page.loaded => self.execute(script)?,
+            WindowCommand::Execute(script) => {
+                // Nobody waits for these any more.
+                self.scripts.retain(|script| !script.result.is_closed());
+                self.scripts.push(script);
+            }
+            WindowCommand::PageLoad(url, finished) => {
+                self.page.reported(url, finished);
+                if self.page.loaded {
+                    for script in std::mem::take(&mut self.scripts) {
+                        self.execute(script)?;
                     }
                 }
             }
             WindowCommand::LoadUrl(url) => {
-                self.loaded = false;
+                self.page.load(&url);
                 web(self.webview.load_url(&url))?;
             }
             WindowCommand::Reload => {
-                self.loaded = false;
+                self.page.loaded = false;
                 web(self.webview.reload())?;
             }
             WindowCommand::SetTitle(title) => self.window.set_title(&title),
@@ -382,10 +463,14 @@ impl OpenWindow {
         Ok(())
     }
 
-    fn execute(&self, script: &str, sender: oneshot::Sender<String>) -> Result<()> {
+    fn execute(&self, script: Script) -> Result<()> {
+        if script.result.is_closed() {
+            return Ok(());
+        }
+        script.running.store(true, Ordering::SeqCst);
         // wry's callback can run more than once as far as its type says.
-        let sender = parking_lot::Mutex::new(Some(sender));
-        web(self.webview.evaluate_script_with_callback(script, move |json| {
+        let sender = parking_lot::Mutex::new(Some(script.result));
+        web(self.webview.evaluate_script_with_callback(&script.code, move |json| {
             if let Some(sender) = sender.lock().take() {
                 let _ = sender.send(json);
             }
@@ -446,12 +531,26 @@ fn native_window(options: &BrowserWindowOptions) -> WindowBuilder {
     builder
 }
 
-fn may_navigate(url: &str, allowed_origins: &[String]) -> bool {
+fn may_navigate(url: &str, allowed_origins: &[String], downloads: bool) -> bool {
     // wry shows some systems' own spelling of the scheme.
     is_in_origin(url, ORIGIN)
         || is_in_origin(url, "app://localhost")
         || url == "about:blank"
+        // Only frames can have this one, which holds what their page wrote.
+        || url == "about:srcdoc"
+        // WebKitGTK asks here before it asks about the download.
+        || (downloads && url.strip_prefix("blob:").is_some_and(|url| is_in_origin(url, ORIGIN)))
         || allowed_origins.iter().any(|origin| is_in_origin(url, origin))
+}
+
+/// The name macOS gives the browser data of `folder`: a hash (FNV-1a) that
+/// stays the same from one version of the application to the next.
+#[cfg(any(target_os = "macos", test))]
+fn data_store_identifier(folder: &str) -> [u8; 16] {
+    let hash = folder.bytes().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |hash, byte| {
+        (hash ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+    });
+    hash.to_be_bytes()
 }
 
 /// A URL without its path and query, which may hold secrets that don't
@@ -497,7 +596,7 @@ mod tests {
     fn pages_navigate_only_to_allowed_origins() {
         let allowed = ["https://example.com".to_owned()];
         for url in [&format!("{ORIGIN}/x"), "about:blank", "https://example.com/login?a", "https://example.com"] {
-            assert!(may_navigate(url, &allowed), "{url}");
+            assert!(may_navigate(url, &allowed, false), "{url}");
         }
         for url in [
             "https://example.com.evil.com/",
@@ -507,11 +606,55 @@ mod tests {
             "https://app.localhost.evil.com/",
             "file:///etc/passwd",
             "data:text/html,x",
-            "about:srcdoc",
+            "about:config",
             "blob:x",
         ] {
-            assert!(!may_navigate(url, &allowed), "{url}");
+            assert!(!may_navigate(url, &allowed, false), "{url}");
         }
+    }
+
+    #[test]
+    fn downloads_may_come_from_the_page_itself() {
+        let blob = format!("blob:{ORIGIN}/1234");
+        assert!(may_navigate(&blob, &[], true));
+        assert!(!may_navigate(&blob, &[], false));
+        assert!(!may_navigate("blob:https://example.com/1234", &[], true));
+    }
+
+    #[test]
+    fn scripts_wait_for_the_right_page() {
+        let mut page = Page { url: "app://a/".into(), ..Default::default() };
+        page.reported("app://a/".into(), false);
+        assert!(!page.loaded);
+        page.reported("app://a/".into(), true);
+        assert!(page.loaded);
+        // Only the fragment changes, so no load follows.
+        page.load("app://a/#x");
+        assert!(page.loaded);
+        page.load("app://a/b");
+        assert!(!page.loaded);
+        // The end of the page before it.
+        page.reported("app://a/#x".into(), true);
+        assert!(!page.loaded);
+        page.reported("app://a/b".into(), false);
+        page.reported("app://a/b".into(), true);
+        assert!(page.loaded);
+        // Back to the first one.
+        page.load("app://a/#x");
+        assert!(!page.loaded);
+        page.reported("app://a/#x".into(), true);
+        assert!(page.loaded);
+        // The same page again.
+        page.load("app://a/");
+        page.reported("app://a/".into(), true);
+        assert!(page.loaded);
+    }
+
+    #[test]
+    fn data_stores_keep_their_names() {
+        // The test vectors of FNV-1a.
+        assert_eq!(u128::from_be_bytes(data_store_identifier("")), 0x6c62272e07bb014262b821756295c58d);
+        assert_eq!(u128::from_be_bytes(data_store_identifier("a")), 0xd228cb696f1a8caf78912b704e4a8964);
     }
 
     #[test]
