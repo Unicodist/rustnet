@@ -48,6 +48,8 @@ members = [
     "crates/aspnetcore/routing",
     "crates/aspnetcore/kestrel",
     "crates/aspnetcore/diagnostics",
+    "crates/aspnetcore/mvc",
+    "crates/aspnetcore/mvc-macros",
     "crates/aspnetcore/core",
     "crates/aspnetcore/authentication",
     "crates/aspnetcore/authorization",
@@ -119,6 +121,8 @@ rustnet-aspnetcore-http = { path = "crates/aspnetcore/http", version = "0.1.0" }
 rustnet-aspnetcore-routing = { path = "crates/aspnetcore/routing", version = "0.1.0" }
 rustnet-aspnetcore-server-kestrel = { path = "crates/aspnetcore/kestrel", version = "0.1.0" }
 rustnet-aspnetcore-diagnostics = { path = "crates/aspnetcore/diagnostics", version = "0.1.0" }
+rustnet-aspnetcore-mvc = { path = "crates/aspnetcore/mvc", version = "0.1.0" }
+rustnet-aspnetcore-mvc-macros = { path = "crates/aspnetcore/mvc-macros", version = "0.1.0" }
 rustnet-aspnetcore = { path = "crates/aspnetcore/core", version = "0.1.0" }
 rustnet-aspnetcore-authentication = { path = "crates/aspnetcore/authentication", version = "0.1.0" }
 rustnet-aspnetcore-authorization = { path = "crates/aspnetcore/authorization", version = "0.1.0" }

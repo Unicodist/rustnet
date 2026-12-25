@@ -62,6 +62,7 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.AspNetCore", "aspnetcore"),
     ("Microsoft.AspNetCore.Http", "aspnetcore"),
     ("Microsoft.AspNetCore.Diagnostics", "aspnetcore"),
+    ("Microsoft.AspNetCore.Mvc", "aspnetcore"),
     ("Microsoft.AspNetCore.Routing", "aspnetcore"),
     ("Microsoft.AspNetCore.Server.Kestrel", "aspnetcore"),
     ("Microsoft.AspNetCore.Authentication", "aspnetcore"),

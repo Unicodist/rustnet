@@ -23,6 +23,22 @@ struct Message {
     message: String,
 }
 
+#[derive(Injectable)]
+struct ItemsController;
+
+#[api_controller]
+#[route("[controller]")]
+impl ItemsController {
+    #[http_get("{id}")]
+    fn get(&self, id: u32) -> Message {
+        Message { id, message: "hello".into() }
+    }
+    #[http_post]
+    async fn echo(&self, message: Message) -> Message {
+        message
+    }
+}
+
 const GET: &str = "GET /plaintext HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nUser-Agent: bench\r\n\r\n";
 const JSON: &str = "GET /items/42?verbose=true HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nUser-Agent: bench\r\n\r\n";
 const POST: &str = "POST /items HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
@@ -73,7 +89,7 @@ async fn start_hyper(protocols: HttpProtocols) -> SocketAddr {
     address
 }
 
-async fn start_rustnet(protocols: HttpProtocols) -> (WebApplication, SocketAddr) {
+async fn start_rustnet(protocols: HttpProtocols, controllers: bool) -> (WebApplication, SocketAddr) {
     let mut builder = WebApplication::create_builder();
     builder.logging().clear_providers();
     builder.web_host().configure_kestrel(move |options| {
@@ -81,8 +97,12 @@ async fn start_rustnet(protocols: HttpProtocols) -> (WebApplication, SocketAddr)
     });
     let app = builder.build().unwrap();
     app.map_get("/plaintext", || "Hello, World!");
-    app.map_get("/items/{id}", |FromRoute(id): FromRoute<u32>| Json(Message { id, message: "hello".into() }));
-    app.map_post("/items", async |FromBody(message): FromBody<Message>| Json(message));
+    if controllers {
+        app.map_controllers();
+    } else {
+        app.map_get("/items/{id}", |FromRoute(id): FromRoute<u32>| Json(Message { id, message: "hello".into() }));
+        app.map_post("/items", async |FromBody(message): FromBody<Message>| Json(message));
+    }
     app.start_async().await.unwrap();
     let address = app.urls().to_vec()[0].strip_prefix("http://").unwrap().parse().unwrap();
     (app, address)
@@ -107,12 +127,13 @@ async fn response_size(address: SocketAddr, request: &str) -> usize {
 fn servers(c: &mut Criterion) {
     let runtime = Runtime::new().unwrap();
     let hyper = runtime.block_on(start_hyper(HttpProtocols::HTTP1));
-    let (_app, rustnet) = runtime.block_on(start_rustnet(HttpProtocols::HTTP1));
+    let (_app, rustnet) = runtime.block_on(start_rustnet(HttpProtocols::HTTP1, false));
+    let (_controllers_app, controllers) = runtime.block_on(start_rustnet(HttpProtocols::HTTP1, true));
     for (name, request) in [("plaintext", GET), ("route_and_json", JSON), ("post_json", POST)] {
         for pipelined in [1, 16] {
             let mut group = c.benchmark_group(format!("web/{name}/{pipelined}"));
             group.throughput(Throughput::Elements(pipelined as u64));
-            for (server, address) in [("hyper", hyper), ("rustnet", rustnet)] {
+            for (server, address) in [("hyper", hyper), ("rustnet", rustnet), ("controllers", controllers)] {
                 let size = runtime.block_on(response_size(address, request));
                 let requests = request.repeat(pipelined);
                 let mut responses = vec![0; size * pipelined];
@@ -131,7 +152,7 @@ fn servers(c: &mut Criterion) {
 fn http2(c: &mut Criterion) {
     let runtime = Runtime::new().unwrap();
     let hyper = runtime.block_on(start_hyper(HttpProtocols::HTTP2));
-    let (_app, rustnet) = runtime.block_on(start_rustnet(HttpProtocols::HTTP2));
+    let (_app, rustnet) = runtime.block_on(start_rustnet(HttpProtocols::HTTP2, false));
     for streams in [1, 16] {
         let mut group = c.benchmark_group(format!("web/http2_plaintext/{streams}"));
         group.throughput(Throughput::Elements(streams));

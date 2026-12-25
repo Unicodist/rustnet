@@ -35,6 +35,7 @@
 //! | `app.Urls` | [`WebApplication::urls`] |
 //! | `app.Use`, `app.Map(path, branch)`, `app.Run(handler)` | [`IApplicationBuilder`] (`run_terminal` is the last one) |
 //! | `app.MapGet`, `app.MapGroup`, ... | [`IEndpointRouteBuilder`] |
+//! | `builder.Services.AddControllers()`, `app.MapControllers()`, `[ApiController]` | [`MvcServiceCollectionExtensions`], [`ControllerEndpointRouteBuilderExtensions`], [`#[api_controller]`](api_controller) |
 //! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
 //! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
@@ -128,6 +129,9 @@ pub use rustnet_aspnetcore_authentication::*;
 pub use rustnet_aspnetcore_authorization::*;
 pub use rustnet_aspnetcore_diagnostics::*;
 pub use rustnet_aspnetcore_http::*;
+#[doc(hidden)]
+pub use rustnet_aspnetcore_mvc::__mvc;
+pub use rustnet_aspnetcore_mvc::*;
 pub use rustnet_aspnetcore_routing::*;
 pub use rustnet_aspnetcore_server_kestrel::{
     Http2Limits, HttpProtocols, HttpsConnectionAdapterOptions, KestrelServer, KestrelServerLimits,

@@ -9,6 +9,7 @@ use futures_core::Stream;
 use http::header::LOCATION;
 use rustnet_system::{Exception, Result};
 use serde::Serialize;
+use std::any::Any;
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
@@ -18,7 +19,7 @@ const TEXT: &str = "text/plain; charset=utf-8";
 /// `IResult`: what an endpoint returns, written to the response when the
 /// endpoint has run. Implemented for text, [`Json`], `()` (an empty 200
 /// response), [`HttpResult`] from the [`Results`] factory, and `Result` of
-/// any of them, whose error is thrown.
+/// any of them, whose error is thrown. Also for [`ProblemDetails`].
 ///
 /// Implement it for your own response types:
 ///
@@ -42,6 +43,13 @@ const TEXT: &str = "text/plain; charset=utf-8";
 pub trait IResult: Send {
     /// `ExecuteAsync(httpContext)`: writes the response.
     fn execute_async(self, context: HttpContext) -> impl Future<Output = Result<()>> + Send;
+
+    /// `IClientErrorActionResult.StatusCode`: the status code, 400 or above,
+    /// of a result that has nothing else to say. An API controller sends
+    /// [`ProblemDetails`] in its place.
+    fn client_error_status_code(&self) -> Option<u16> {
+        None
+    }
 }
 
 impl IResult for () {
@@ -62,9 +70,27 @@ impl IResult for &'static str {
     }
 }
 
+/// `Results.Problem(problemDetails)`
+impl IResult for ProblemDetails {
+    async fn execute_async(self, context: HttpContext) -> Result<()> {
+        Results::problem_with(self).execute_async(context).await
+    }
+}
+
+/// `Results.ValidationProblem(...)`
+impl IResult for HttpValidationProblemDetails {
+    async fn execute_async(self, context: HttpContext) -> Result<()> {
+        Results::validation_problem_with(self).execute_async(context).await
+    }
+}
+
 impl<R: IResult> IResult for Result<R> {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         self?.execute_async(context).await
+    }
+
+    fn client_error_status_code(&self) -> Option<u16> {
+        self.as_ref().ok()?.client_error_status_code()
     }
 }
 
@@ -85,6 +111,8 @@ type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
 enum Content {
     None,
+    /// The `null` of a controller: 204 instead of 200.
+    Null,
     Json(Bytes),
     Bytes(Bytes),
     Stream(ByteStream),
@@ -184,6 +212,10 @@ impl IResult for HttpResult {
         }
         match self.content {
             Content::None => Ok(()),
+            Content::Null if response.status_code() == StatusCodes::STATUS_200_OK => {
+                response.set_status_code(StatusCodes::STATUS_204_NO_CONTENT)
+            }
+            Content::Null => Ok(()),
             Content::Execute(execute) => execute(context).await,
             Content::Json(body) => {
                 response.write_content(self.content_type.as_deref().unwrap_or(json::CONTENT_TYPE), body, true).await
@@ -206,6 +238,85 @@ impl IResult for HttpResult {
             Content::Problem(problem) => problem_details::write_result(context, *problem).await,
         }
     }
+
+    fn client_error_status_code(&self) -> Option<u16> {
+        let is_bare = matches!(self.content, Content::None) && self.error.is_none();
+        self.status_code.filter(|status_code| is_bare && *status_code >= 400)
+    }
+}
+
+/// `ActionResult<TValue>`: a value to send as JSON, or any other result.
+/// `None` is an empty 204 response. A value leaves the status code that the
+/// action set.
+///
+/// ```
+/// use rustnet_aspnetcore_http::{ActionResult, Results};
+///
+/// #[derive(serde::Serialize)]
+/// struct Todo { id: u32 }
+///
+/// fn get_todo(id: u32) -> ActionResult<Todo> {
+///     match id {
+///         1 => Todo { id }.into(),
+///         _ => Results::not_found().into(),
+///     }
+/// }
+/// ```
+#[derive(Debug)]
+pub enum ActionResult<T> {
+    /// `Value`
+    Value(T),
+    /// `Result`
+    Result(HttpResult),
+}
+
+impl<T: Serialize> From<T> for ActionResult<T> {
+    fn from(value: T) -> Self {
+        Self::Value(value)
+    }
+}
+
+impl<T> From<HttpResult> for ActionResult<T> {
+    fn from(result: HttpResult) -> Self {
+        Self::Result(result)
+    }
+}
+
+impl<T: Serialize + Send + 'static> IResult for ActionResult<T> {
+    async fn execute_async(self, context: HttpContext) -> Result<()> {
+        let result = match self {
+            Self::Value(value) => object_result(value),
+            Self::Result(result) => result,
+        };
+        result.execute_async(context).await
+    }
+
+    fn client_error_status_code(&self) -> Option<u16> {
+        match self {
+            Self::Value(_) => None,
+            Self::Result(result) => result.client_error_status_code(),
+        }
+    }
+}
+
+/// `new ObjectResult(value)`: what a controller does with a returned value.
+/// The response keeps the status code it has.
+#[doc(hidden)]
+pub fn object_result<T: Serialize + 'static>(value: T) -> HttpResult {
+    let value: Box<dyn Any> = match (Box::new(value) as Box<dyn Any>).downcast::<ProblemDetails>() {
+        Ok(problem) => return Results::problem_with(*problem),
+        Err(value) => value,
+    };
+    let value = match value.downcast::<HttpValidationProblemDetails>() {
+        Ok(problem) => return Results::validation_problem_with(*problem),
+        Err(value) => value,
+    };
+    let value = value.downcast::<T>().expect("it has been a `T` all along");
+    let mut result = Results::empty().with_json(&*value);
+    if matches!(result.content, Content::None) {
+        result.content = Content::Null;
+    }
+    result
 }
 
 /// `Location` is ASCII: percent-encodes the rest and leaves the URI's own
