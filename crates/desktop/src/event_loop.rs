@@ -201,7 +201,9 @@ struct Page {
 enum PageState {
     /// The application asked for a page, and the one before it is still
     /// there. `replaces_load` if that was still loading: then the web view
-    /// may report the end of that load, which isn't the end of this one.
+    /// may report the end of that load, which isn't the end of this one. Only
+    /// a new page ends it, so after a download scripts wait in vain, which is
+    /// better than to run them in the wrong page.
     Requested {
         replaces_load: bool,
     },

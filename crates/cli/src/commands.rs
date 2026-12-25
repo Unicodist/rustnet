@@ -358,6 +358,7 @@ pub fn publish(args: &PublishArgs) -> CliResult {
 
 /// The paths in `project` of `appsettings.json`, `appsettings.*.json` and the
 /// files in `wwwroot`, which the .NET SDK also publishes with an application.
+/// Like there, empty folders are left out.
 fn publish_content(project: &Path, output: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(project)? {
@@ -402,9 +403,8 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if to.canonicalize().is_ok_and(|to| from.canonicalize().is_ok_and(|from| from == to)) {
         return Ok(());
     }
-    let mut temporary = to.as_os_str().to_owned();
-    temporary.push(".publishing");
-    let temporary = PathBuf::from(temporary);
+    // Short, as the name of the file may be as long as names can be.
+    let temporary = to.with_file_name(format!(".publish-{}", std::process::id()));
     if let Some(folder) = to.parent() {
         std::fs::create_dir_all(folder)?;
     }

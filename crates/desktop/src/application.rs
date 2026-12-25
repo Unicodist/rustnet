@@ -334,10 +334,10 @@ fn folder_name(application_name: &str) -> String {
 /// Whether `cargo run` started the application, which is in `folder`. The
 /// variable alone doesn't say so, as the programs that it starts get it too.
 fn is_run_by_cargo(folder: &Path) -> bool {
+    let has_content = |folder: &Path| ["wwwroot", "appsettings.json"].iter().any(|name| folder.join(name).exists());
     std::env::var_os("CARGO_MANIFEST_DIR").is_some()
-        // Cargo's own folder, or one without anything to use.
-        && (folder.join(".cargo-lock").exists()
-            || !["wwwroot", "appsettings.json"].iter().any(|name| folder.join(name).exists()))
+        // Cargo's own folder may have old copies of what is in the project.
+        && (!has_content(folder) || (folder.join(".cargo-lock").exists() && has_content(Path::new("."))))
 }
 
 #[cfg(test)]
