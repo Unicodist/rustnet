@@ -54,7 +54,7 @@ impl HeaderDictionary {
         }
     }
 
-    fn change<R>(&self, change: impl FnOnce(&mut HeaderMap) -> R) -> Result<R> {
+    pub(crate) fn change<R>(&self, change: impl FnOnce(&mut HeaderMap) -> R) -> Result<R> {
         if self.response {
             let mut response = self.context.lock_response();
             response.throw_if_started("Headers are read-only, response has already started.")?;

@@ -122,7 +122,8 @@ container.
 | [`rustnet-aspnetcore-mvc`](crates/aspnetcore/mvc) | `Microsoft.AspNetCore.Mvc` | Controllers: `#[api_controller]`, `#[http_get]` and friends, inferred parameter binding, `map_controllers` |
 | [`rustnet-aspnetcore-diagnostics`](crates/aspnetcore/diagnostics) | `Microsoft.AspNetCore.Diagnostics` | `use_exception_handler`, `IExceptionHandler`, `use_status_code_pages`, developer exception page |
 | [`rustnet-aspnetcore-server-kestrel`](crates/aspnetcore/kestrel) | `Microsoft.AspNetCore.Server.Kestrel` | `KestrelServer` (HTTP/1.1), limits, graceful shutdown |
-| [`rustnet-aspnetcore-static-files`](crates/aspnetcore/static-files) | `Microsoft.AspNetCore.StaticFiles` | `use_static_files`, `use_default_files`, `map_fallback_to_file`, `IWebHostEnvironment`; ETags, conditional requests, ranges |
+| [`rustnet-aspnetcore-static-files`](crates/aspnetcore/static-files) | `Microsoft.AspNetCore.StaticFiles` | `use_static_files`, `use_default_files`, `map_fallback_to_file`, `IWebHostEnvironment`; ETags, conditional requests, ranges, precompressed files |
+| [`rustnet-aspnetcore-response-compression`](crates/aspnetcore/response-compression) | `Microsoft.AspNetCore.ResponseCompression` | `add_response_compression`, `use_response_compression`, `ICompressionProvider`; Zstandard, Brotli, gzip (feature `aspnetcore-response-compression`) |
 | [`rustnet-aspnetcore-health-checks`](crates/aspnetcore/health-checks) | `Microsoft.AspNetCore.Diagnostics.HealthChecks` | `map_health_checks`, `HealthCheckOptions` |
 | [`rustnet-aspnetcore-authentication`](crates/aspnetcore/authentication) | `Microsoft.AspNetCore.Authentication` | `add_authentication`, schemes and `AuthenticationHandler`, `Results::challenge` and `forbid` |
 | [`rustnet-aspnetcore-authorization`](crates/aspnetcore/authorization) | `Microsoft.AspNetCore.Authorization` | `require_authorization`, policies, roles, `AuthorizationHandler`, `AuthorizationService` |

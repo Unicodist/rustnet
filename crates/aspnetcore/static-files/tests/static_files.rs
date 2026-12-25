@@ -447,3 +447,73 @@ async fn send_file() {
     }
     assert!(app.get("/file").await.body == big()[5..]);
 }
+
+#[tokio::test]
+async fn precompressed_files() {
+    let app = app(|app| {
+        app.use_static_files_with(StaticFileOptions {
+            serve_precompressed_files: true,
+            on_prepare_response: Some(Arc::new(|response| {
+                response.context.response().headers().set("X-File", response.file.name())
+            })),
+            ..Default::default()
+        });
+    });
+    let write = |name: &str, content: &str| fs::write(app.root.0.path().join(name), content).unwrap();
+    write("app.js", "original");
+    write("app.js.br", "brotli");
+    write("app.js.gz", "gzip!");
+    write("old.js", "new");
+    write("old.js.br", "stale");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+    fs::File::options().write(true).open(app.root.0.path().join("old.js.br")).unwrap().set_modified(old).unwrap();
+    write("only.js.br", "no original");
+    fs::create_dir(app.root.0.path().join("index.html.br")).unwrap();
+
+    let get = |path, accept| {
+        let app = &app;
+        async move { app.send("GET", path, &[("Accept-Encoding", accept)]).await }
+    };
+    let mut tags = Vec::new();
+    for (accept, encoding, body) in [
+        ("gzip, deflate, br, zstd", "br", "brotli"),
+        ("gzip", "gzip", "gzip!"),
+        ("zstd", "", "original"),
+        ("identity;q=1, *;q=0", "", "original"),
+    ] {
+        let answer = get("/app.js", accept).await;
+        assert_eq!((answer.header("content-encoding"), answer.text()), (encoding, body), "{accept}");
+        assert_eq!(answer.header("content-length"), body.len().to_string());
+        assert_eq!((answer.header("content-type"), answer.header("vary")), ("text/javascript", "Accept-Encoding"));
+        assert_eq!(answer.header("x-file"), "app.js");
+        let headers = [("Accept-Encoding", accept), ("If-None-Match", answer.header("etag"))];
+        let same = app.send("GET", "/app.js", &headers).await;
+        assert_eq!((same.status, same.header("vary"), same.header("etag")), (304, "Accept-Encoding", headers[1].1));
+        assert!(!same.headers.contains_key("content-encoding"));
+        let head = app.send("HEAD", "/app.js", &headers[..1]).await;
+        assert_eq!(
+            (head.header("content-encoding"), head.header("content-length")),
+            (encoding, &*body.len().to_string())
+        );
+        tags.push(answer.header("etag").to_owned());
+    }
+    assert_ne!(tags[0], tags[1]);
+    assert_ne!(tags[0], tags[2]);
+    assert_eq!(tags[2], tags[3]);
+    assert_eq!(app.get("/app.js").await.header("vary"), "Accept-Encoding");
+
+    // A range is of what is sent, and only of the same version.
+    let (br, original, date) = (&*tags[0], &*tags[2], app.get("/app.js").await.header("last-modified").to_owned());
+    for (condition, status, body) in [(br, 206, "ro"), (original, 200, "brotli"), (&*date, 200, "brotli")] {
+        let headers = [("Accept-Encoding", "br"), ("Range", "bytes=1-2"), ("If-Range", condition)];
+        let answer = app.send("GET", "/app.js", &headers).await;
+        assert_eq!((answer.status, answer.text(), answer.header("content-encoding")), (status, body, "br"));
+    }
+
+    let stale = get("/old.js", "br").await;
+    assert_eq!((stale.text(), stale.header("vary")), ("new", ""));
+    let directory = get("/index.html", "br").await;
+    assert_eq!((directory.text(), directory.header("vary")), ("<p>home", ""));
+    assert_eq!(get("/only.js", "br").await.status, 404);
+    assert_eq!(get("/app.js.br", "br").await.status, 404);
+}

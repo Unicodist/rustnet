@@ -74,6 +74,13 @@
 //!
 //! JWT bearer tokens are in `rustnet-aspnetcore-authentication-jwt-bearer`.
 //!
+//! ## Compression
+//!
+//! `app.use_response_compression()` is in
+//! `rustnet-aspnetcore-response-compression`. Files that were compressed in
+//! advance need no middleware: see
+//! [`StaticFileOptions::serve_precompressed_files`].
+//!
 //! ## Errors
 //!
 //! In the Development environment, failed requests show the

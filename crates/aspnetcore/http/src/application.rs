@@ -163,7 +163,8 @@ impl Run {
             result = CatchUnwind(Ok(start), self.context.clone()).await;
         }
         if result.is_ok() {
-            result = self.context.lock_response().check_length();
+            let mut response = self.context.lock_response();
+            result = response.check_length().and_then(|()| response.finish_filter());
         }
         if let Err(exception) = result {
             self.handle(&exception);
@@ -388,6 +389,9 @@ impl Future for ProcessRequest {
             state.server = Some(cx.waker().clone());
             return Poll::Pending;
         }
+        if !finished && state.flush_small().is_err() {
+            state.failed = true;
+        }
         if state.failed {
             state.discard_buffer();
             drop(state);
@@ -401,7 +405,7 @@ impl Future for ProcessRequest {
         // Copied, not taken: `Response.Headers` stays readable.
         *response.headers_mut() = state.headers.clone();
         let declared = state.headers.contains_key(CONTENT_LENGTH);
-        if head && !declared && state.allows_body() && state.written > 0 {
+        if head && !declared && !state.filtered && state.allows_body() && state.written > 0 {
             response.headers_mut().insert(CONTENT_LENGTH, HeaderValue::from(state.written));
         }
         drop(state);
@@ -473,6 +477,9 @@ impl Body for ResponseBody {
                 continue;
             }
             let mut state = context.lock_response();
+            if state.flush_small().is_err() {
+                return Poll::Ready(Some(Err(ResponseAborted)));
+            }
             if state.buffered() == 0 {
                 state.server = Some(cx.waker().clone());
                 return Poll::Pending;

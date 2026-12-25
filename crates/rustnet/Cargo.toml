@@ -155,6 +155,9 @@ aspnetcore = ["hosting", "json", "file-providers", "health-checks", "dep:rustnet
 ## `Microsoft.AspNetCore.Authentication.JwtBearer` and `Microsoft.IdentityModel`: `add_jwt_bearer()`,
 ## and creating and validating JSON Web Tokens; implies `aspnetcore`
 aspnetcore-jwt-bearer = ["aspnetcore", "dep:rustnet-aspnetcore-authentication-jwt-bearer"]
+## `Microsoft.AspNetCore.ResponseCompression`: `app.use_response_compression()` with Zstandard,
+## Brotli and gzip; implies `aspnetcore`. Compiles zstd, which needs a C compiler
+aspnetcore-response-compression = ["aspnetcore", "dep:rustnet-aspnetcore-response-compression"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -198,6 +201,7 @@ rustnet-extensions-diagnostics-health-checks = { workspace = true, optional = tr
 rustnet-entity-framework-core-postgresql = { workspace = true, optional = true }
 rustnet-aspnetcore = { workspace = true, optional = true }
 rustnet-aspnetcore-authentication-jwt-bearer = { workspace = true, optional = true }
+rustnet-aspnetcore-response-compression = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
@@ -364,6 +368,11 @@ required-features = ["aspnetcore-jwt-bearer"]
 name = "aspnetcore_auth"
 harness = false
 required-features = ["aspnetcore-jwt-bearer"]
+
+[[bench]]
+name = "aspnetcore_compression"
+harness = false
+required-features = ["aspnetcore-response-compression"]
 
 [[bench]]
 name = "aspnetcore"

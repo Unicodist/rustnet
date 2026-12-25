@@ -74,6 +74,7 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.AspNetCore.Routing", "aspnetcore"),
     ("Microsoft.AspNetCore.Server.Kestrel", "aspnetcore"),
     ("Microsoft.AspNetCore.StaticFiles", "aspnetcore"),
+    ("Microsoft.AspNetCore.ResponseCompression", "aspnetcore-response-compression"),
     ("Microsoft.AspNetCore.Diagnostics.HealthChecks", "aspnetcore"),
     ("Microsoft.AspNetCore.Authentication", "aspnetcore"),
     ("Microsoft.AspNetCore.Authorization", "aspnetcore"),
@@ -145,6 +146,7 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("health-checks", &["threading", "logging"]),
     ("aspnetcore", &["hosting", "json", "file-providers", "health-checks"]),
     ("aspnetcore-jwt-bearer", &["aspnetcore"]),
+    ("aspnetcore-response-compression", &["aspnetcore"]),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).

@@ -15,6 +15,7 @@
 //! | `TextReader`, `StreamReader`, `StringReader` | [`TextReader`], [`StreamReader`], [`StringReader`] |
 //! | `TextWriter`, `StreamWriter`, `StringWriter` | [`TextWriter`], [`StreamWriter`], [`StringWriter`] |
 //! | `BinaryReader`, `BinaryWriter` | [`BinaryReader`], [`BinaryWriter`] |
+//! | `System.IO.Compression`: `CompressionLevel`, `ZstandardCompressionOptions` | [`compression`] |
 //!
 //! Paths are `&str`, as .NET paths are strings.
 //!
@@ -45,6 +46,7 @@
 
 mod binary;
 mod buffered;
+pub mod compression;
 mod directory;
 mod enumeration;
 mod error;

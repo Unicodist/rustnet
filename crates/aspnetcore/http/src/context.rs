@@ -3,7 +3,7 @@
 use crate::headers::content_length;
 use crate::values::{self, ValueSource};
 use crate::{
-    Endpoint, HeaderDictionary, HostString, PathString, QueryCollection, QueryString, RequestBody,
+    Endpoint, HeaderDictionary, HostString, PathString, QueryCollection, QueryString, RequestBody, ResponseBodyFilter,
     RouteValueDictionary, StatusCodes,
 };
 use bytes::{Bytes, BytesMut};
@@ -30,6 +30,13 @@ use std::task::{Poll, Waker};
 /// Writes wait once this much response data is waiting to be sent
 /// (Kestrel's `MaxResponseBufferSize`).
 const MAX_BUFFERED: usize = 64 * 1024;
+
+/// How much a [`ResponseBodyFilter`] works on before other requests get a
+/// turn.
+const FILTER_PIECE: usize = 64 * 1024;
+
+/// Less than this (about a packet) isn't sent alone if a filter holds more.
+const WORTH_SENDING: usize = 1024;
 
 /// `HttpContext`: everything about one request. As in .NET it is a
 /// reference: clones share the same request, so middleware can keep one
@@ -99,6 +106,14 @@ pub(crate) struct ResponseState {
     /// Total body bytes written, and the `Content-Length` they must match.
     pub written: u64,
     declared_length: Option<u64>,
+    /// Rewrites what is written, until the body is complete.
+    filter: Option<Box<dyn ResponseBodyFilter>>,
+    /// The filter has had data since it was last flushed.
+    unflushed: bool,
+    /// There is or was a filter, so what is sent isn't what is written.
+    pub filtered: bool,
+    /// The response is starting because the pipeline ended without a write.
+    starting_empty: bool,
     /// Written but not sent yet. The first write is kept as is, so a
     /// response written in one go is never copied.
     first: Bytes,
@@ -119,6 +134,49 @@ impl ResponseState {
         self.first.len() + self.rest.len()
     }
 
+    /// Adds data to what will be sent. More than [`FILTER_PIECE`] takes long
+    /// if there is a filter.
+    fn write(&mut self, data: Bytes) -> Result<()> {
+        self.written += data.len() as u64;
+        if self.discard {
+            return Ok(());
+        }
+        if let Some(filter) = &mut self.filter {
+            self.unflushed = true;
+            return filter.write(&data, &mut self.rest);
+        }
+        if self.buffered() == 0 {
+            self.first = data;
+        } else {
+            self.rest.extend_from_slice(&data);
+        }
+        Ok(())
+    }
+
+    /// Gets everything out of the filter that was written to it.
+    pub fn flush_filter(&mut self) -> Result<()> {
+        match &mut self.filter {
+            Some(filter) if std::mem::take(&mut self.unflushed) => filter.flush(&mut self.rest),
+            _ => Ok(()),
+        }
+    }
+
+    /// The pipeline waits: what it has written must not. If there is enough
+    /// to send anyway, as while a large write is in progress, the filter can
+    /// keep the rest, as flushing costs some of the compression.
+    pub fn flush_small(&mut self) -> Result<()> {
+        if self.buffered() < WORTH_SENDING { self.flush_filter() } else { Ok(()) }
+    }
+
+    /// The body is complete.
+    pub fn finish_filter(&mut self) -> Result<()> {
+        let Some(mut filter) = self.filter.take() else { return Ok(()) };
+        let result = filter.finish(&mut self.rest);
+        // A task that still writes would add to a body that has ended.
+        self.discard = true;
+        result
+    }
+
     /// The next buffered data to send, if any. Wakes waiting writers.
     pub fn take_chunk(&mut self) -> Option<Bytes> {
         let chunk = if self.first.is_empty() { self.rest.split().freeze() } else { std::mem::take(&mut self.first) };
@@ -130,6 +188,7 @@ impl ResponseState {
         self.discard = true;
         self.first = Bytes::new();
         self.rest = BytesMut::new();
+        self.filter = None;
         self.wake_writers();
     }
 
@@ -153,7 +212,7 @@ impl ResponseState {
         if self.discard || !self.allows_body() {
             return Ok(());
         }
-        let length = if self.started { self.declared_length } else { content_length(&self.headers) };
+        let length = if self.started || self.filtered { self.declared_length } else { content_length(&self.headers) };
         match length.filter(|length| self.written < *length) {
             Some(length) => Err(Exception::invalid_operation(format!(
                 "Response Content-Length mismatch: too few bytes written ({} of {length}).",
@@ -172,6 +231,9 @@ impl ResponseState {
     pub fn reset(&mut self, status_code: u16) {
         self.status_code = status_code;
         self.headers.clear();
+        self.filter = None;
+        self.filtered = false;
+        self.declared_length = None;
     }
 }
 
@@ -291,6 +353,10 @@ impl HttpContext {
                     discard,
                     written: 0,
                     declared_length: None,
+                    filter: None,
+                    unflushed: false,
+                    filtered: false,
+                    starting_empty: false,
                     first: Bytes::new(),
                     rest: BytesMut::new(),
                     on_starting: Vec::new(),
@@ -824,6 +890,38 @@ impl HttpResponse {
         self.start(true).await
     }
 
+    /// For an `OnStarting` callback: whether the pipeline has ended without
+    /// writing a body.
+    #[doc(hidden)]
+    pub fn is_starting_empty(&self) -> bool {
+        self.context.lock_response().starting_empty
+    }
+
+    /// Rewrites the body from here on: what the application writes goes to
+    /// `filter`, and what that makes of it to the client. For middleware
+    /// that compresses responses, for example; call it in an
+    /// [`on_starting`](Self::on_starting) callback, when the headers are
+    /// known.
+    ///
+    /// `Content-Length` is removed, since the length changes, but the
+    /// application must still write as much as it declared. Fails with
+    /// `InvalidOperationException` once the response has started, or if it
+    /// has a filter.
+    pub fn set_body_filter(&self, filter: impl ResponseBodyFilter + 'static) -> Result<()> {
+        let mut response = self.context.lock_response();
+        response.throw_if_started("The response body cannot be replaced, the response has already started.")?;
+        if response.filtered {
+            return Err(Exception::invalid_operation("The response body already has a filter."));
+        }
+        response.declared_length = content_length(&response.headers);
+        response.headers.remove(http::header::CONTENT_LENGTH);
+        response.filtered = true;
+        if !response.discard {
+            response.filter = Some(Box::new(filter));
+        }
+        Ok(())
+    }
+
     async fn start(&self, empty: bool) -> Result<()> {
         loop {
             // The callbacks may register more, and must run unlocked.
@@ -832,6 +930,7 @@ impl HttpResponse {
                 if response.started {
                     return Ok(());
                 }
+                response.starting_empty = empty;
                 match response.on_starting.pop() {
                     Some(callback) => callback,
                     None => {
@@ -839,7 +938,9 @@ impl HttpResponse {
                             response.check_length()?;
                         }
                         response.started = true;
-                        response.declared_length = content_length(&response.headers);
+                        if !response.filtered {
+                            response.declared_length = content_length(&response.headers);
+                        }
                         return Ok(());
                     }
                 }
@@ -854,8 +955,12 @@ impl HttpResponse {
     /// what was written before long work that never waits.
     pub async fn flush_async(&self) -> Result<()> {
         self.start_async().await?;
-        if let Some(server) = self.context.lock_response().server.take() {
-            server.wake();
+        {
+            let mut response = self.context.lock_response();
+            response.flush_filter()?;
+            if let Some(server) = response.server.take() {
+                server.wake();
+            }
         }
         // The pipeline and the server take turns: this is the server's.
         let mut yielded = false;
@@ -880,53 +985,61 @@ impl HttpResponse {
     /// `Body.WriteAsync(buffer)`: like [`write_async`](Self::write_async),
     /// for bytes.
     pub async fn write_bytes_async(&self, data: impl Into<Bytes>) -> Result<()> {
-        let data = data.into();
+        let mut data = data.into();
         self.start_async().await?;
-        {
-            let mut response = self.context.lock_response();
+        loop {
+            {
+                let mut response = self.context.lock_response();
+                if data.is_empty() {
+                    return Ok(());
+                }
+                if !response.allows_body() {
+                    return Err(Exception::invalid_operation(format!(
+                        "Writing to the response body is invalid for responses with status code {}.",
+                        response.status_code
+                    )));
+                }
+                let written = response.written + data.len() as u64;
+                if let Some(length) = response.declared_length.filter(|length| written > *length) {
+                    return Err(Exception::invalid_operation(format!(
+                        "Response Content-Length mismatch: too many bytes written ({written} of {length})."
+                    )));
+                }
+                let piece = if response.filter.is_some() && data.len() > FILTER_PIECE {
+                    data.split_to(FILTER_PIECE)
+                } else {
+                    std::mem::take(&mut data)
+                };
+                response.write(piece)?;
+                // Set only while the server waits, so for a write from another task.
+                if let Some(server) = response.server.take() {
+                    server.wake();
+                }
+                if data.is_empty() && response.buffered() < MAX_BUFFERED {
+                    return Ok(());
+                }
+            }
+            self.wait_for_room().await;
             if data.is_empty() {
                 return Ok(());
             }
-            if !response.allows_body() {
-                return Err(Exception::invalid_operation(format!(
-                    "Writing to the response body is invalid for responses with status code {}.",
-                    response.status_code
-                )));
-            }
-            let written = response.written + data.len() as u64;
-            if let Some(length) = response.declared_length.filter(|length| written > *length) {
-                return Err(Exception::invalid_operation(format!(
-                    "Response Content-Length mismatch: too many bytes written ({written} of {length})."
-                )));
-            }
-            response.written = written;
-            if response.discard {
-                return Ok(());
-            }
-            if response.buffered() == 0 {
-                response.first = data;
-            } else {
-                response.rest.extend_from_slice(&data);
-            }
-            // Set only while the server waits, so for a write from another task.
-            if let Some(server) = response.server.take() {
-                server.wake();
-            }
-            if response.buffered() < MAX_BUFFERED {
-                return Ok(());
-            }
+            tokio::task::yield_now().await;
         }
+    }
+
+    /// Waits until less than [`MAX_BUFFERED`] is waiting to be sent.
+    async fn wait_for_room(&self) {
         poll_fn(|cx| {
             let mut response = self.context.lock_response();
             if response.discard || response.buffered() < MAX_BUFFERED {
-                return Poll::Ready(Ok(()));
+                return Poll::Ready(());
             }
             if !response.writers.iter().any(|waker| waker.will_wake(cx.waker())) {
                 response.writers.push(cx.waker().clone());
             }
             Poll::Pending
         })
-        .await
+        .await;
     }
 
     /// `WriteAsJsonAsync(value)`: writes `value` as the JSON body, with

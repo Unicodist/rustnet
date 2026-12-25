@@ -15,15 +15,25 @@ pub(crate) struct Validators {
     pub etag: String,
     /// In seconds since 1970: HTTP dates have no fractions.
     last_modified: u64,
+    /// The date alone doesn't tell which file it is: there are compressed
+    /// ones too, which may be as old.
+    is_date_ambiguous: bool,
 }
 
 impl Validators {
-    pub fn new(file: &dyn IFileInfo) -> Self {
+    /// Those of `file`, which has the content in `encoding`, if any.
+    pub fn new(file: &dyn IFileInfo, encoding: Option<&str>, is_date_ambiguous: bool) -> Self {
         // Before 1970 there are no HTTP dates (such files come from archives).
         let last_modified = file.last_modified().to_unix_time_seconds().clamp(0, MAX_HTTP_DATE) as u64;
         // `lastModified.ToFileTime() ^ length`
         let file_time = (last_modified + 11_644_473_600) * 10_000_000;
-        Self { etag: format!("\"{:x}\"", file_time ^ file.length()), last_modified }
+        let hash = file_time ^ file.length();
+        // Never the same as the original's: a client could combine parts.
+        let etag = match encoding {
+            Some(encoding) => format!("\"{hash:x}-{encoding}\""),
+            None => format!("\"{hash:x}\""),
+        };
+        Self { etag, last_modified, is_date_ambiguous }
     }
 
     /// The `Last-Modified` header.
@@ -143,7 +153,7 @@ fn is_current(condition: &str, file: &Validators) -> bool {
     if condition.starts_with('"') || condition.starts_with("W/") {
         condition == file.etag // a weak tag never matches
     } else {
-        parse_date(condition).is_some_and(|date| file.last_modified <= date)
+        !file.is_date_ambiguous && parse_date(condition).is_some_and(|date| file.last_modified <= date)
     }
 }
 
@@ -177,7 +187,7 @@ mod tests {
     const LATER: &str = "Tue, 14 Nov 2023 22:13:21 GMT";
 
     fn file() -> Validators {
-        Validators { etag: "\"abc\"".into(), last_modified: TIME }
+        Validators { etag: "\"abc\"".into(), last_modified: TIME, is_date_ambiguous: false }
     }
 
     fn headers(lines: &[(HeaderName, &'static str)]) -> HeaderMap {

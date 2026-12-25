@@ -9,6 +9,7 @@ use crate::{
 use http::Method;
 use rustnet_aspnetcore_http::{
     HttpContext, HttpResponse, HttpTask, IApplicationBuilder, PathString, RequestDelegate, StatusCodes,
+    select_encoding, vary_by_accept_encoding,
 };
 use rustnet_extensions_dependency_injection_abstractions::{IServiceProvider, ServiceProviderExt};
 use rustnet_extensions_file_providers::{IFileInfo, IFileProvider};
@@ -264,7 +265,43 @@ impl StaticFiles {
             return None;
         }
         let content_type = content_type.or_else(|| self.options.default_content_type.clone());
-        Some(StaticFile { info, subpath, content_type, head: method == Method::HEAD })
+        let mut file = StaticFile {
+            content: info.clone(),
+            info,
+            encoding: None,
+            has_encodings: false,
+            subpath,
+            content_type,
+            head: method == Method::HEAD,
+        };
+        if self.options.serve_precompressed_files {
+            self.find_precompressed(context, &mut file);
+        }
+        Some(file)
+    }
+
+    /// Replaces the content of `file` by a compressed one that the client
+    /// accepts, if there is one.
+    fn find_precompressed(&self, context: &HttpContext, file: &mut StaticFile) {
+        let last_modified = file.info.last_modified().to_unix_time_seconds();
+        let mut found = PRECOMPRESSED.map(|(encoding, extension)| {
+            let compressed = self.provider.get_file_info(&format!("{}{extension}", &*file.subpath));
+            let is_usable = compressed.exists()
+                && !compressed.is_directory()
+                && compressed.last_modified().to_unix_time_seconds() >= last_modified;
+            (encoding, is_usable.then_some(compressed))
+        });
+        file.has_encodings = found.iter().any(|(_, compressed)| compressed.is_some());
+        if !file.has_encodings {
+            return;
+        }
+        // An empty name matches nothing.
+        let names = found.each_ref().map(|(encoding, compressed)| if compressed.is_some() { *encoding } else { "" });
+        let selected = context.request().headers().with_map(|headers| select_encoding(headers, names));
+        if let Some((encoding, Some(compressed))) = selected.map(|index| (found[index].0, found[index].1.take())) {
+            file.content = compressed;
+            file.encoding = Some(encoding);
+        }
     }
 }
 
@@ -275,9 +312,20 @@ fn is_error_page(response: &HttpResponse) -> bool {
     response.status_code() != StatusCodes::STATUS_200_OK
 }
 
+/// The encodings of precompressed files and what is added to their names. The
+/// one that is usually smallest is first.
+const PRECOMPRESSED: [(&str, &str); 3] = [("br", ".br"), ("zstd", ".zst"), ("gzip", ".gz")];
+
 /// `StaticFileContext`: a file that exists, for one request.
 struct StaticFile {
+    /// The file that was asked for.
     info: Arc<dyn IFileInfo>,
+    /// The file to send: the same, or one that has it compressed.
+    content: Arc<dyn IFileInfo>,
+    /// The `Content-Encoding` of `content`.
+    encoding: Option<&'static str>,
+    /// Whether there are compressed files, so that others may get another.
+    has_encodings: bool,
     subpath: PathString,
     content_type: Option<String>,
     head: bool,
@@ -298,8 +346,8 @@ impl StaticFile {
         next: RequestDelegate,
         retry: bool,
     ) -> Result<()> {
-        let length = self.info.length();
-        let validators = Validators::new(&*self.info);
+        let length = self.content.length();
+        let validators = Validators::new(&*self.content, self.encoding, self.has_encodings);
         let response = context.response();
         let (condition, range) = if is_error_page(&response) {
             (Precondition::Unspecified, RangeRequest::Whole)
@@ -333,7 +381,7 @@ impl StaticFile {
                     response.set_content_length(Some(count))?;
                     return self.start(&files, &context, &validators, status_code).await;
                 }
-                let content = match FileContent::open(self.info.clone(), start, count).await {
+                let content = match FileContent::open(self.content.clone(), start, count).await {
                     // It was deleted since it was found.
                     Err(error) if error.is(&ExceptionKind::FileNotFoundException) => return next.invoke(context).await,
                     content => content?,
@@ -360,7 +408,7 @@ impl StaticFile {
                         event_id = 2,
                         "Sending file. Request path: '{VirtualPath}'. Physical path: '{PhysicalPath}'",
                         &*self.subpath,
-                        self.info.physical_path().map_or_else(|| "N/A".into(), |path| path.display().to_string())
+                        self.content.physical_path().map_or_else(|| "N/A".into(), |path| path.display().to_string())
                     );
                 }
                 response.set_content_length(Some(count))?;
@@ -378,6 +426,9 @@ impl StaticFile {
         validators: &Validators,
         status_code: u16,
     ) -> Result<()> {
+        if context.request().is_https() {
+            context.features().set(files.options.https_compression);
+        }
         let response = context.response();
         let is_error_page = is_error_page(&response);
         if !is_error_page {
@@ -387,6 +438,12 @@ impl StaticFile {
             let headers = response.headers();
             if let Some(content_type) = &self.content_type {
                 headers.set("Content-Type", content_type)?;
+            }
+            if self.has_encodings {
+                vary_by_accept_encoding(&response)?;
+            }
+            if let Some(encoding) = self.encoding.filter(|_| status_code < 300) {
+                headers.set("Content-Encoding", encoding)?;
             }
             if !is_error_page {
                 headers.set("Last-Modified", &validators.last_modified())?;

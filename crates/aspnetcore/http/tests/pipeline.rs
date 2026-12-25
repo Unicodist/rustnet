@@ -495,3 +495,131 @@ async fn writes_after_the_response_do_not_wait() {
     assert_eq!(app.get("/").await, "200");
     tokio::time::timeout(Duration::from_secs(5), receiver).await.unwrap().unwrap();
 }
+
+/// Holds everything back until it is flushed, in upper case and brackets.
+#[derive(Default)]
+struct Shout(Vec<u8>);
+
+impl ResponseBodyFilter for Shout {
+    fn write(&mut self, data: &[u8], _output: &mut bytes::BytesMut) -> Result<()> {
+        assert!(data.len() <= 64 * 1024);
+        self.0.extend(data.to_ascii_uppercase());
+        Ok(())
+    }
+    fn flush(&mut self, output: &mut bytes::BytesMut) -> Result<()> {
+        output.extend_from_slice(b"[");
+        output.extend_from_slice(&std::mem::take(&mut self.0));
+        output.extend_from_slice(b"]");
+        Ok(())
+    }
+    fn finish(&mut self, output: &mut bytes::BytesMut) -> Result<()> {
+        self.flush(output)?;
+        output.extend_from_slice(b"!");
+        Ok(())
+    }
+}
+
+fn shout(app: &ApplicationBuilder) {
+    app.use_(|context, next| async move {
+        let response = context.response();
+        response.on_starting(move || async move { context.response().set_body_filter(Shout::default()) })?;
+        next.invoke(response.http_context().clone()).await
+    });
+}
+
+#[tokio::test]
+async fn a_filter_rewrites_the_body() {
+    let app = start(|app| {
+        shout(app);
+        app.run_terminal(|context| async move {
+            let response = context.response();
+            match &*context.request().path() {
+                "/length" => response.set_content_length(Some(2))?,
+                "/short" => response.set_content_length(Some(9))?,
+                "/long" => response.set_content_length(Some(1))?,
+                "/none" => return Ok(()),
+                "/fail" => return Err(Exception::new("fails")),
+                _ => {}
+            }
+            response.write_async("a").await?;
+            response.write_async("b").await
+        });
+    });
+    for path in ["/", "/length"] {
+        let (parts, body) = app.send("GET", path).await;
+        assert_eq!((parts.status.as_u16(), &*body), (200, "[AB]!"), "{path}");
+        assert!(!parts.headers.contains_key("content-length"));
+        // Its length isn't known, as the body is not produced.
+        let (parts, body) = app.send("HEAD", path).await;
+        assert_eq!((parts.status.as_u16(), &*body), (200, ""));
+        assert!(!parts.headers.contains_key("content-length"));
+    }
+    assert_eq!(app.get("/none").await, "200 []!");
+    assert_eq!(app.get("/fail").await, "500");
+    // The declared length is that of what the application writes.
+    for path in ["/short", "/long"] {
+        assert!(app.process("GET", path).await.is_err(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_filter_is_flushed_when_the_pipeline_waits() {
+    let (sender, receiver) = oneshot::channel::<()>();
+    let receiver = Mutex::new(Some(receiver));
+    let app = start(|app| {
+        shout(app);
+        app.run_terminal(move |context| {
+            let receiver = receiver.lock().unwrap().take().unwrap();
+            async move {
+                let response = context.response();
+                response.write_async("a").await?;
+                response.write_async("b").await?;
+                receiver.await.unwrap();
+                response.write_async("c").await?;
+                response.flush_async().await?;
+                response.flush_async().await?;
+                response.write_async("d").await
+            }
+        });
+    });
+    let mut body = app.process("GET", "/").await.unwrap().into_body();
+    let mut chunk = async || body.frame().await.map(|frame| frame.unwrap().into_data().unwrap());
+    assert_eq!(chunk().await.unwrap(), "[AB]");
+    sender.send(()).unwrap();
+    let mut rest = Vec::new();
+    while let Some(data) = chunk().await {
+        rest.extend(data);
+    }
+    assert_eq!(rest, b"[C][D]!");
+}
+
+#[tokio::test]
+async fn a_filter_is_gone_after_an_error() {
+    let app = start(|app| {
+        app.use_(|context, next| async move {
+            let result = next.invoke(context.clone()).await;
+            assert!(result.is_err());
+            context.response().clear()?;
+            context.response().write_async("sorry").await
+        });
+        // Runs after the filter has been set.
+        app.use_(|context, next| async move {
+            context.response().on_starting(|| async { Err(Exception::new("no")) })?;
+            next.invoke(context).await
+        });
+        shout(app);
+        app.run_terminal(|context| async move { context.response().write_async("a").await });
+    });
+    assert_eq!(app.get("/").await, "200 sorry");
+}
+
+#[tokio::test]
+async fn a_large_write_goes_through_a_filter_in_pieces() {
+    let app = start(|app| {
+        shout(app);
+        app.run_terminal(|context| async move { context.response().write_async("a".repeat(1_000_000)).await });
+    });
+    let (_, body) = app.send("GET", "/").await;
+    assert_eq!(body.matches('A').count(), 1_000_000);
+    assert!(body.ends_with("]!"));
+}
