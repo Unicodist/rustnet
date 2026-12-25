@@ -144,6 +144,9 @@ efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-
 ## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing and minimal APIs
 ## (`app.map_get(...)`) on the Kestrel server; implies `hosting`
 aspnetcore = ["hosting", "json", "dep:rustnet-aspnetcore"]
+## `Microsoft.AspNetCore.Authentication.JwtBearer` and `Microsoft.IdentityModel`: `add_jwt_bearer()`,
+## and creating and validating JSON Web Tokens; implies `aspnetcore`
+aspnetcore-jwt-bearer = ["aspnetcore", "dep:rustnet-aspnetcore-authentication-jwt-bearer"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -183,6 +186,7 @@ rustnet-entity-framework-core = { workspace = true, optional = true }
 rustnet-entity-framework-core-in-memory = { workspace = true, optional = true }
 rustnet-entity-framework-core-sqlite = { workspace = true, optional = true }
 rustnet-aspnetcore = { workspace = true, optional = true }
+rustnet-aspnetcore-authentication-jwt-bearer = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
@@ -336,6 +340,19 @@ required-features = ["logging"]
 [[example]]
 name = "web_api"
 required-features = ["aspnetcore"]
+
+[[example]]
+name = "web_api_controllers"
+required-features = ["aspnetcore"]
+
+[[example]]
+name = "web_api_auth"
+required-features = ["aspnetcore-jwt-bearer"]
+
+[[bench]]
+name = "aspnetcore_auth"
+harness = false
+required-features = ["aspnetcore-jwt-bearer"]
 
 [[bench]]
 name = "aspnetcore"
