@@ -9,8 +9,8 @@
 //! use rustnet_aspnetcore::*;
 //! use rustnet_aspnetcore_mvc_testing::WebApplicationFactory;
 //!
-//! // src/main.rs
-//! fn main_() -> rustnet_system::Result<()> {
+//! // What `main` does, or `main` itself.
+//! fn run() -> rustnet_system::Result<()> {
 //!     let builder = WebApplication::create_builder_with_args(std::env::args().skip(1));
 //!     let app = builder.build()?;
 //!     app.map_get("/", || "Hello World!");
@@ -20,12 +20,12 @@
 //! // #[cfg(test)] mod tests
 //! # #[tokio::main(flavor = "current_thread")]
 //! async fn says_hello() -> rustnet_system::Result<()> {
-//!     let factory = WebApplicationFactory::new(main_);
+//!     let factory = WebApplicationFactory::new(run);
 //!     let client = factory.create_client()?;
 //!     assert_eq!(client.get_string_async("/").await?, "Hello World!");
 //!     Ok(())
 //! }
-//! # says_hello().unwrap();
+//! # fn main() { says_hello().unwrap() }
 //! ```
 //!
 //! ## Which function to pass
