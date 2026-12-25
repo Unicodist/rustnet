@@ -40,7 +40,8 @@ serde = [
     "rustnet-collections-concurrent?/serde",
 ]
 ## `System.Text.Json`: `JsonSerializer` with `JsonSerializerOptions`, over serde types (add
-## `serde` with its `derive` feature to your crate)
+## `serde` with its `derive` feature to your crate); with `threading`, also its asynchronous
+## stream members (`JsonSerializer::serialize_async`, `deserialize_async_enumerable`, ...)
 text-json = ["serde", "dep:rustnet-text-json"]
 ## `serde`, and `Decimal` as an exact number in `serde_json`; on with `http-json`
 ## and `aspnetcore`
@@ -68,7 +69,12 @@ linq-async = ["linq", "dep:rustnet-linq-async"]
 dependency-injection = ["dep:rustnet-extensions-dependency-injection"]
 ## `System.Threading`, `System.Threading.Tasks` and `System.Threading.Channels`:
 ## `Task`, `CancellationToken`, `SemaphoreSlim`, timers, `Channel` (pulls in Tokio).
-threading = ["dep:rustnet-threading", "rustnet-linq-async?/threading", "rustnet-io?/threading"]
+threading = [
+    "dep:rustnet-threading",
+    "rustnet-linq-async?/threading",
+    "rustnet-io?/threading",
+    "rustnet-text-json?/threading",
+]
 ## `Microsoft.Extensions.Primitives` (change tokens)
 primitives = ["dep:rustnet-extensions-primitives"]
 ## `Microsoft.Extensions.Options` (implies `dependency-injection` and `primitives`)
@@ -153,11 +159,23 @@ file-providers = ["dep:rustnet-extensions-file-providers"]
 health-checks = ["threading", "logging", "dep:rustnet-extensions-diagnostics-health-checks"]
 ## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing, minimal APIs
 ## (`app.map_get(...)`), static files and health check endpoints on the Kestrel server;
-## implies `hosting`, `file-providers` and `health-checks`
-aspnetcore = ["hosting", "json", "file-providers", "health-checks", "dep:rustnet-aspnetcore"]
+## implies `hosting`, `file-providers`, `health-checks` and `x509-certificates`
+aspnetcore = ["hosting", "json", "file-providers", "health-checks", "x509-certificates", "dep:rustnet-aspnetcore"]
+## `System.Security.Cryptography.X509Certificates`: `X509Certificate2`, `X509CertificateLoader`
+## (PEM and PKCS#12 files)
+x509-certificates = ["dep:rustnet-x509-certificates"]
 ## `Microsoft.AspNetCore.Authentication.JwtBearer` and `Microsoft.IdentityModel`: `add_jwt_bearer()`,
 ## and creating and validating JSON Web Tokens; implies `aspnetcore`
 aspnetcore-jwt-bearer = ["aspnetcore", "dep:rustnet-aspnetcore-authentication-jwt-bearer"]
+## `Microsoft.AspNetCore.DataProtection`: `add_data_protection()`, for data that only the application
+## can read and make, such as cookies; implies `aspnetcore`
+aspnetcore-data-protection = ["aspnetcore", "dep:rustnet-aspnetcore-data-protection"]
+## `Microsoft.AspNetCore.TestHost`: `TestServer`, which runs a web application in memory, for tests;
+## implies `aspnetcore` and `http-json`
+aspnetcore-test-host = ["aspnetcore", "http-json", "dep:rustnet-aspnetcore-test-host"]
+## `Microsoft.AspNetCore.Mvc.Testing`: `WebApplicationFactory`, which starts one from its `main`
+## function; implies `aspnetcore-test-host`. For `[dev-dependencies]`
+aspnetcore-mvc-testing = ["aspnetcore-test-host", "dep:rustnet-aspnetcore-mvc-testing"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -201,7 +219,11 @@ rustnet-extensions-file-providers = { workspace = true, optional = true }
 rustnet-extensions-diagnostics-health-checks = { workspace = true, optional = true }
 rustnet-entity-framework-core-postgresql = { workspace = true, optional = true }
 rustnet-aspnetcore = { workspace = true, optional = true }
+rustnet-x509-certificates = { workspace = true, optional = true }
 rustnet-aspnetcore-authentication-jwt-bearer = { workspace = true, optional = true }
+rustnet-aspnetcore-data-protection = { workspace = true, optional = true }
+rustnet-aspnetcore-mvc-testing = { workspace = true, optional = true }
+rustnet-aspnetcore-test-host = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
@@ -221,7 +243,7 @@ num-bigint = "0.4"
 rust_decimal = { version = "1.36", default-features = false, features = ["std"] }
 bytes = "1.7"
 http-body-util = "0.1.2"
-hyper = { version = "1.6", features = ["client", "server", "http1"] }
+hyper = { version = "1.6", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 
 [[bench]]
@@ -370,10 +392,24 @@ required-features = ["aspnetcore"]
 name = "web_api_auth"
 required-features = ["aspnetcore-jwt-bearer"]
 
+[[example]]
+name = "web_api_cookies"
+required-features = ["aspnetcore-data-protection"]
+
+[[example]]
+name = "web_api_testing"
+required-features = ["aspnetcore-mvc-testing"]
+test = true
+
 [[bench]]
 name = "aspnetcore_auth"
 harness = false
 required-features = ["aspnetcore-jwt-bearer"]
+
+[[bench]]
+name = "aspnetcore_cors"
+harness = false
+required-features = ["aspnetcore"]
 
 [[bench]]
 name = "aspnetcore"

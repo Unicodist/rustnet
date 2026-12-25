@@ -587,7 +587,8 @@ async fn a_generated_key_of_a_deleted_entity() -> Result<()> {
     assert_eq!(id, 2);
     let old = db.orders.attach(Order { id: 3, ..Default::default() })?;
     db.orders.remove(old.entity())?;
-    *recorder.next_key.lock().unwrap() = 1;
+    // Two deletions come first.
+    *recorder.next_key.lock().unwrap() = 0;
     db.save_changes_async_accepting(false).await?;
     assert_eq!(new.entity().read().id, 3);
     // After a rollback, it generates another one.
@@ -722,7 +723,8 @@ async fn changes_found_while_saving_without_detection() -> Result<()> {
     recorder.saved.lock().unwrap().clear();
     assert_eq!(db.save_changes_async().await?, 2);
     let modified: Vec<_> = recorder.saved.lock().unwrap().iter().map(|s| s.2.join(",")).collect();
-    assert_eq!(modified, ["customer", "number"]);
+    // In the order of their keys.
+    assert_eq!(modified, ["number", "customer"]);
     Ok(())
 }
 

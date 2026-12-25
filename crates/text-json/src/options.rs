@@ -144,6 +144,9 @@ pub struct JsonSerializerOptions {
     /// and writing. 0 stands for 64. A deeply nested value takes stack
     /// space, so don't raise it much for untrusted JSON.
     pub max_depth: usize,
+    /// `DefaultBufferSize`: about how many bytes are read from a stream and
+    /// written to it at a time, 16 KiB by default.
+    pub default_buffer_size: usize,
     /// `Encoder`: which characters are escaped in strings.
     pub encoder: JavaScriptEncoder,
 }
@@ -173,6 +176,7 @@ impl JsonSerializerOptions {
             allow_trailing_commas: false,
             allow_duplicate_properties: true,
             max_depth: 0,
+            default_buffer_size: 16 * 1024,
             encoder: JavaScriptEncoder::DEFAULT,
         }
     }
@@ -201,6 +205,30 @@ impl JsonSerializerOptions {
 
     pub(crate) fn effective_max_depth(&self) -> usize {
         if self.max_depth == 0 { 64 } else { self.max_depth }
+    }
+
+    /// .NET checks it when it is set.
+    pub(crate) fn check_buffer_size(&self) -> Result<()> {
+        if self.default_buffer_size == 0 {
+            return Err(Exception::argument_out_of_range(
+                "default_buffer_size",
+                "The value must be greater than zero.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks what matters for reading a stream, before anything is read.
+    pub(crate) fn check_for_reading(&self) -> Result<()> {
+        self.check_buffer_size()?;
+        self.check_comment_handling()
+    }
+
+    /// The size of a buffer for reading, which grows if it has to. A huge
+    /// `default_buffer_size` only makes sense for writing in one piece.
+    #[cfg(feature = "threading")]
+    pub(crate) fn first_buffer_size(&self) -> usize {
+        self.default_buffer_size.min(1024 * 1024)
     }
 
     /// .NET checks these when they are set.

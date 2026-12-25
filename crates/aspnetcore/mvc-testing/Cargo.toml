@@ -1,0 +1,24 @@
+[package]
+name = "rustnet-aspnetcore-mvc-testing"
+description = "Microsoft.AspNetCore.Mvc.Testing for rustnet: WebApplicationFactory, which starts a web application from its main function on an in-memory server, for integration tests."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-threading.workspace = true
+rustnet-uri.workspace = true
+rustnet-net-http.workspace = true
+rustnet-extensions-hosting.workspace = true
+rustnet-aspnetcore.workspace = true
+rustnet-aspnetcore-test-host.workspace = true
+parking_lot.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time"] }
+
+[dev-dependencies]
+rustnet-net-http-json.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }

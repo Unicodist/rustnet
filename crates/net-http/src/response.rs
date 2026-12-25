@@ -2,11 +2,12 @@
 
 use std::fmt;
 
+use http::header::{CONTENT_LENGTH, HeaderMap, HeaderName};
 use rustnet_system::{Result, Version};
 
 use crate::content::HttpContent;
 use crate::error::{HttpRequestError, http_request_exception};
-use crate::headers::HttpResponseHeaders;
+use crate::headers::{HttpContentHeaders, HttpResponseHeaders, is_content_header};
 use crate::request::write_headers;
 use crate::{HttpRequestMessage, HttpStatusCode, HttpVersion};
 
@@ -58,6 +59,52 @@ impl HttpResponseMessage {
             request_message: None,
             reason_phrase: None,
         }
+    }
+
+    /// A message for a response of the `http` crate, whose body is read
+    /// from `body` as it arrives.
+    pub fn from_http<B>(response: http::Response<B>) -> Self
+    where
+        B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let (mut parts, body) = response.into_parts();
+        let mut content_headers = HeaderMap::new();
+        let mut message = Self::from_parts(&mut parts, &mut content_headers);
+        message.content = HttpContent::from_body(body);
+        // The length of the body, unless the response says otherwise.
+        if let Some(length) = message.content.headers.as_header_map().get(CONTENT_LENGTH) {
+            content_headers.entry(CONTENT_LENGTH).or_insert(length.clone());
+        }
+        message.content.headers = HttpContentHeaders::from_map(content_headers);
+        message
+    }
+
+    /// The message without its content, whose headers go to `content_headers`.
+    pub(crate) fn from_parts(parts: &mut http::response::Parts, content_headers: &mut HeaderMap) -> Self {
+        let mut message = Self::with_status(HttpStatusCode::from(parts.status));
+        message.version = match parts.version {
+            http::Version::HTTP_09 => Version::from_major_minor(0, 9),
+            http::Version::HTTP_10 => HttpVersion::VERSION10,
+            http::Version::HTTP_2 => HttpVersion::VERSION20,
+            http::Version::HTTP_3 => HttpVersion::VERSION30,
+            _ => HttpVersion::VERSION11,
+        };
+        let mut headers = HeaderMap::with_capacity(parts.headers.len());
+        let mut current: Option<HeaderName> = None;
+        for (name, value) in std::mem::take(&mut parts.headers) {
+            if let Some(name) = name {
+                current = Some(name);
+            }
+            let name = current.clone().expect("the first entry has a name");
+            if is_content_header(name.as_str()) {
+                content_headers.append(name, value);
+            } else {
+                headers.append(name, value);
+            }
+        }
+        message.headers = HttpResponseHeaders::from_map(headers);
+        message
     }
 
     /// `ReasonPhrase`: the phrase the server sent, else the standard one.
@@ -121,5 +168,43 @@ impl fmt::Debug for HttpResponseMessage {
             .field("headers", &self.headers)
             .field("content", &self.content)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::Full;
+
+    #[test]
+    fn from_http_separates_the_headers_of_the_content() {
+        let response = http::Response::builder()
+            .status(201)
+            .version(http::Version::HTTP_2)
+            .header("content-type", "text/plain")
+            .header("set-cookie", "a=1")
+            .header("set-cookie", "b=2")
+            .body(Full::new(bytes::Bytes::from("hello")))
+            .unwrap();
+        let mut message = HttpResponseMessage::from_http(response);
+        assert_eq!(message.status_code, HttpStatusCode::CREATED);
+        assert_eq!(message.version, HttpVersion::VERSION20);
+        assert_eq!(message.headers.try_get_values("Set-Cookie").unwrap(), ["a=1", "b=2"]);
+        assert!(!message.headers.contains("Content-Type"));
+        assert_eq!(message.content.headers.content_type().unwrap().to_string(), "text/plain");
+        assert_eq!(message.content.headers.content_length(), Some(5));
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        assert_eq!(runtime.block_on(message.content.read_as_string_async()).unwrap(), "hello");
+    }
+
+    #[test]
+    fn the_header_map_of_a_request_is_what_is_sent() {
+        let mut request = HttpRequestMessage::with_uri(crate::HttpMethod::POST, "http://localhost/").unwrap();
+        request.headers.add("X-Many", "1").unwrap();
+        request.headers.add("X-Many", "2").unwrap();
+        request.content = Some(crate::StringContent::new("abc").into());
+        let headers = request.to_header_map();
+        assert_eq!(headers["x-many"], "1, 2");
+        assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
     }
 }

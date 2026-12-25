@@ -3,7 +3,7 @@
 use crate::template;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::{
@@ -58,6 +58,8 @@ struct RouteAttribute {
 struct Common {
     routes: Vec<RouteAttribute>,
     metadata: Vec<TokenStream>,
+    /// Expressions of the type `Filter`.
+    filters: Vec<TokenStream>,
     action_name: Option<LitStr>,
 }
 
@@ -84,6 +86,25 @@ impl Parse for Arguments {
         }
         Ok(arguments)
     }
+}
+
+/// `filter` or `filter, order = value`.
+fn filter<T: Parse + ToTokens>(attribute: &Attribute, krate: &TokenStream) -> Result<TokenStream> {
+    let make = attribute.path();
+    attribute.parse_args_with(|input: ParseStream<'_>| {
+        let filter: T = input.parse()?;
+        let mut arguments = Arguments { positional: Vec::new(), named: Vec::new() };
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+            arguments = input.parse()?;
+        }
+        let order = arguments.take::<Expr>("order")?;
+        arguments.finish("a filter and `order`")?;
+        let order = order.map(|order| quote!(, order = #order));
+        // For the error if it isn't a filter.
+        let span = Span::call_site().located_at(attribute.span());
+        Ok(quote_spanned!(span=> #krate::#make!(#filter #order)))
+    })
 }
 
 impl Arguments {
@@ -202,11 +223,37 @@ impl Common {
                 self.metadata.push(quote!(#krate::http::AllowAnonymousAttribute));
                 return Ok(true);
             }
+            "enable_cors" => {
+                let mut arguments = Arguments::of(attribute)?;
+                let mut policy = arguments.take::<Expr>("policy_name")?;
+                if policy.is_none() {
+                    policy = arguments.take_text().map(|policy| syn::parse_quote!(#policy));
+                }
+                arguments.finish("a policy or `policy_name`")?;
+                self.metadata.push(match policy {
+                    Some(policy) => quote!(#krate::http::EnableCorsAttribute::with_policy(#policy)),
+                    None => quote!(#krate::http::EnableCorsAttribute::new()),
+                });
+                return Ok(true);
+            }
+            "disable_cors" => {
+                no_arguments(attribute)?;
+                self.metadata.push(quote!(#krate::http::DisableCorsAttribute));
+                return Ok(true);
+            }
             "tags" => {
                 let mut arguments = Arguments::of(attribute)?;
                 let tags = std::mem::take(&mut arguments.positional);
                 arguments.finish("text")?;
                 self.metadata.push(quote!(#krate::TagsMetadata(::std::vec![#(::std::string::String::from(#tags)),*])));
+                return Ok(true);
+            }
+            "filter" => {
+                self.filters.push(filter::<Expr>(attribute, krate)?);
+                return Ok(true);
+            }
+            "type_filter" | "service_filter" => {
+                self.filters.push(filter::<Type>(attribute, krate)?);
                 return Ok(true);
             }
             "metadata" => {
@@ -353,6 +400,7 @@ fn generate(arguments: TokenStream, item: &mut ItemImpl) -> Result<TokenStream> 
     }
 
     let ty = &item.self_ty;
+    let filters = &controller.filters;
     let (generics, _, where_clause) = item.generics.split_for_impl();
     // Which types to use a generic controller with, only the program knows.
     let registration = item
@@ -376,6 +424,8 @@ fn generate(arguments: TokenStream, item: &mut ItemImpl) -> Result<TokenStream> 
                     EndpointConventionBuilderExtensions as _, ReturnsOption as _, ReturnsResult as _,
                     ReturnsTryOption as _, ReturnsTryResult as _, ReturnsTryValue as _, ReturnsValue as _, ViaBindable as _, ViaValue as _,
                 };
+                // One instance for all actions, as in .NET.
+                let controller_filters: ::std::vec::Vec<#krate::Filter> = ::std::vec![#(#filters),*];
                 #(#actions)*
             }
         }
@@ -399,6 +449,7 @@ fn action(
     if common.routes.is_empty() {
         let is_annotated = common.action_name.is_some()
             || !common.metadata.is_empty()
+            || !common.filters.is_empty()
             || parameters.iter().any(|parameter| parameter.is_annotated());
         if is_annotated && !has_errors {
             errors.add(Error::new_spanned(
@@ -470,6 +521,7 @@ fn action(
     let mut describe = Vec::new();
     let mut bind = Vec::new();
     let mut names = Vec::new();
+    let mut types = Vec::new();
     for (index, parameter) in parameters.iter().enumerate() {
         let ty = &parameter.ty;
         if matches!(ty, Type::Reference(_) | Type::ImplTrait(_)) {
@@ -495,13 +547,19 @@ fn action(
             Via::Type => quote!((&#krate::Parameter::<#ty>::NEW).via()),
         };
         let name = &parameter.name;
+        let own_name = &parameter.own_name;
         let default = option(parameter.default.as_ref().map(|default| quote!(|| -> #ty { #default })));
         let variable = format_ident!("argument_{index}");
-        describe.push(quote!(#via.describe::<#ty>(#name, #source)));
+        describe.push(quote!(#via.describe::<#ty>(#name, #own_name, #source)));
         bind.push(quote!(let #variable = #via.bind::<#ty>(&mut binding, #index, #default).await?;));
         names.push(variable);
+        types.push(ty);
     }
+    // `(first, (second, ()))`
+    let arguments = names.iter().rev().fold(quote!(()), |rest, name| quote!((#name, #rest)));
+    let argument_types = types.iter().rev().fold(quote!(()), |rest, ty| quote!((#ty, #rest)));
 
+    let filters = &common.filters;
     let metadata = controller.metadata.iter().chain(&common.metadata);
     let cfgs = function.attrs.iter().filter(|attribute| attribute.path().is_ident("cfg"));
     let function_name = &signature.ident;
@@ -519,27 +577,35 @@ fn action(
         ReturnType::Type(_, ty) => ty.span(),
         ReturnType::Default => signature.ident.span(),
     });
-    let send = quote_spanned!(output=> (&&&&&&#krate::Returned::by(&result)).via().send(result, context).await);
+    let into_result = quote_spanned!(output=> (&&&&&&#krate::Returned::by(&result)).via().into_result(result));
     Some(quote! {
         #(#cfgs)*
         routes.map_action(
             #krate::ActionDescriptor::new::<Self>(#action_name, #method, ::std::vec![#(#describe),*]),
             &[#(#routes),*],
+            {
+                #[allow(unused_mut)]
+                let mut filters = ::core::clone::Clone::clone(&controller_filters);
+                #(filters.push(#filters);)*
+                filters
+            },
             |endpoint| {
                 #(endpoint.with_metadata(#metadata);)*
             },
-            |arguments| async move {
+            |request| async move {
                 #[allow(unused_mut)]
-                let mut binding = arguments.binding();
+                let mut binding = request.binding();
                 #(#bind)*
-                let (#(::core::option::Option::Some(#names),)*) = (#(#names,)*) else {
-                    return binding.refuse().await;
-                };
-                ::core::mem::drop(binding);
-                let context = arguments.context;
+                ::core::result::Result::Ok(match (#(#names,)*) {
+                    (#(::core::option::Option::Some(#names),)*) => #krate::Bound::Arguments(#arguments),
+                    #[allow(unreachable_patterns)]
+                    _ => #krate::Bound::Refused(binding.refuse()?),
+                })
+            },
+            |context, #arguments: #argument_types| async move {
                 let controller = <Self as #krate::Injectable>::create(context.request_services())?;
                 #result
-                #send
+                #into_result
             },
         );
     })
@@ -556,6 +622,7 @@ fn option(value: Option<TokenStream>) -> TokenStream {
 struct Parameter {
     /// Its name in the request.
     name: String,
+    own_name: String,
     /// Whether an attribute gives the name.
     renamed: bool,
     ty: Type,
@@ -597,6 +664,7 @@ fn parameter(input: &mut FnArg, errors: &mut Errors) -> Option<Parameter> {
     };
     let mut parameter = Parameter {
         name: own_name.clone().unwrap_or_default(),
+        own_name: own_name.clone().unwrap_or_default(),
         renamed: false,
         ty: (*input.ty).clone(),
         source: None,
@@ -680,6 +748,8 @@ mod tests {
             "goes on an action",
         );
         fails(quote!(impl X { #[http_get] fn a(&self) {} }), "no route template");
+        fails(quote!(impl X { #[http_get("a")] #[enable_cors("a", "b")] fn a(&self) {} }), "expected a policy");
+        fails(quote!(impl X { #[http_get("a")] #[disable_cors("a")] fn a(&self) {} }), "unexpected token");
         fails(quote!(impl X { #[http_get("[area]")] fn a(&self) {} }), "unknown token");
         fails(quote!(impl X { #[http_get("a")] fn a() {} }), "takes `&self`");
         fails(quote!(impl X { #[http_get("a")] fn a(self) {} }), "takes `&self`");
@@ -687,6 +757,9 @@ mod tests {
         fails(quote!(impl X { #[http_get("a")] fn a(&self, b: &str) {} }), "owned values");
         fails(quote!(impl X { #[authorize] fn a(&self) {} }), "no route: add");
         fails(quote!(impl X { fn a(&self, #[from_body] b: B) {} }), "no route: add");
+        fails(quote!(impl X { #[filter(F)] fn a(&self) {} }), "no route: add");
+        fails(quote!(impl X { #[http_get("a")] #[filter(F, ordr = 1)] fn a(&self) {} }), "a filter and `order`");
+        fails(quote!(impl X { #[http_get("a")] #[type_filter(1)] fn a(&self) {} }), "expected");
         fails(quote!(impl X { #[http_get("a", nme = "x")] fn a(&self) {} }), "unexpected argument");
         fails(
             quote!(impl X { #[http_get("a")] fn a(&self, #[from_route(name = "id")] x: u32) {} }),

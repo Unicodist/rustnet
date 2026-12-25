@@ -251,6 +251,31 @@ fn numbers_of_arbitrary_precision() {
     assert_eq!(<JsonElement as Deserialize>::deserialize(map).unwrap().get_raw_text().unwrap(), object);
 }
 
+/// The text goes to the stream in pieces, also in the middle of an element.
+#[test]
+fn elements_in_streams() {
+    #[derive(Serialize)]
+    struct Holder {
+        skipped: JsonElement,
+        element: JsonElement,
+        last: JsonElement,
+    }
+    let json = r#"{"a":[1.50,{"b":"c"},null],"d":{}}"#;
+    let holder = Holder { skipped: JsonElement::default(), element: element(json), last: JsonElement::default() };
+    for size in 1..80 {
+        let options = JsonSerializerOptions {
+            default_ignore_condition: JsonIgnoreCondition::WhenWritingDefault,
+            default_buffer_size: size,
+            ..Default::default()
+        };
+        let mut stream = Vec::new();
+        JsonSerializer::serialize_to_stream_with_options(&mut stream, &holder, &options).unwrap();
+        assert_eq!(String::from_utf8(stream).unwrap(), format!(r#"{{"element":{json}}}"#));
+    }
+    let read: JsonElement = JsonSerializer::deserialize_stream(&mut json.as_bytes()).unwrap();
+    assert_eq!(read.get_raw_text().unwrap(), json);
+}
+
 #[test]
 fn elements_from_values_of_serde_json() {
     fn read<'de>(value: impl serde::Deserializer<'de, Error = serde_json::Error>) -> String {

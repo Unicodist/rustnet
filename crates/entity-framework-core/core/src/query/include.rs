@@ -1,0 +1,312 @@
+//! `Include` and `ThenInclude`: reading related entities with a query.
+
+use std::fmt;
+use std::marker::PhantomData;
+use std::ops::Deref;
+use std::sync::Arc;
+
+use hashbrown::{HashMap, HashSet};
+use rustnet_system::Result;
+use rustnet_threading::CancellationToken;
+
+use super::node::{BinaryOperator, ExpressionNode, NodeRef};
+use super::queryable::Queryable;
+use crate::change_tracking::state_manager::Key;
+use crate::context::ContextInner;
+use crate::entity::{Entity, Tracked, address_of};
+use crate::metadata::{EntityType, Navigation};
+use crate::navigation::{AnyTracked, NavigationExpression, NavigationField};
+use crate::storage::{Query, QueryOperator};
+use crate::value::DbValue;
+
+/// `IIncludableQueryable<T, P>`: a query after
+/// [`include`](Queryable::include), which has [`then_include`](Self::then_include)
+/// and everything that a [`Queryable`] has.
+#[must_use = "a query does nothing until one of its `_async` methods is called"]
+pub struct IncludableQueryable<T, R, P> {
+    query: Queryable<T, R>,
+    /// The navigations from the entities of the query to `P`.
+    path: Vec<usize>,
+    _target: PhantomData<fn() -> P>,
+}
+
+impl<T: Entity, R> Queryable<T, R> {
+    /// `Include(b => b.Posts)`: also reads the entities of a navigation.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # use rustnet_system::Result;
+    /// # #[derive(Entity, Default)]
+    /// # struct Blog { blog_id: i32, url: String, owner_id: Option<i32>, owner: Reference<Person>, posts: Collection<Post> }
+    /// # #[derive(Entity, Default)]
+    /// # struct Post { post_id: i32, title: String, blog_id: i32, author_id: Option<i32>, author: Reference<Person> }
+    /// # #[derive(Entity, Default)]
+    /// # struct Person { person_id: i32, name: String }
+    /// async fn print(blogs: &Queryable<Blog>) -> Result<()> {
+    ///     let blogs = blogs.include(|b| b.owner).include(|b| b.posts).then_include(|p| p.author);
+    ///     for blog in &blogs.to_list_async().await? {
+    ///         for post in &blog.read().posts {
+    ///             println!("{}", post.read().title);
+    ///         }
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// Each navigation is read with a query of its own, as with `AsSplitQuery()`
+    /// in .NET. If others can write to the database at the same time and the
+    /// results must fit together, use a
+    /// [transaction](crate::DatabaseFacade::begin_transaction_async).
+    ///
+    /// Without tracking, the entities that are included don't refer back: the
+    /// posts have no blog, unless that is included too.
+    pub fn include<N: NavigationField>(
+        &self,
+        navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, N>,
+    ) -> IncludableQueryable<T, R, N::Target> {
+        IncludableQueryable::new(self, vec![navigation(T::properties()).index()])
+    }
+}
+
+impl<T: Entity, R, P> IncludableQueryable<T, R, P> {
+    fn new(query: &Queryable<T, R>, path: Vec<usize>) -> Self {
+        let mut query = query.clone();
+        Include::add(&mut query.includes, &path);
+        Self { query, path, _target: PhantomData }
+    }
+}
+
+impl<T: Entity, R, P: Entity> IncludableQueryable<T, R, P> {
+    /// `ThenInclude(p => p.Author)`: also reads the entities of a navigation of
+    /// the included ones.
+    pub fn then_include<N: NavigationField>(
+        &self,
+        navigation: impl FnOnce(P::Properties) -> NavigationExpression<P, N>,
+    ) -> IncludableQueryable<T, R, N::Target> {
+        let mut path = self.path.clone();
+        path.push(navigation(P::properties()).index());
+        IncludableQueryable::new(&self.query, path)
+    }
+}
+
+impl<T, R, P> Deref for IncludableQueryable<T, R, P> {
+    type Target = Queryable<T, R>;
+
+    fn deref(&self) -> &Queryable<T, R> {
+        &self.query
+    }
+}
+
+impl<T, R, P> From<IncludableQueryable<T, R, P>> for Queryable<T, R> {
+    fn from(query: IncludableQueryable<T, R, P>) -> Self {
+        query.query
+    }
+}
+
+impl<T, R, P> Clone for IncludableQueryable<T, R, P> {
+    fn clone(&self) -> Self {
+        Self { query: self.query.clone(), path: self.path.clone(), _target: PhantomData }
+    }
+}
+
+impl<T, R, P> fmt::Debug for IncludableQueryable<T, R, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.query.fmt(f)
+    }
+}
+
+/// `IncludeTreeNode`: a navigation to read, and those of its entities.
+#[derive(Debug, Clone)]
+pub(crate) struct Include {
+    navigation: usize,
+    children: Vec<Include>,
+}
+
+impl Include {
+    fn add(mut includes: &mut Vec<Self>, path: &[usize]) {
+        for navigation in path {
+            let position = includes.iter().position(|i| i.navigation == *navigation).unwrap_or_else(|| {
+                includes.push(Self { navigation: *navigation, children: Vec::new() });
+                includes.len() - 1
+            });
+            includes = &mut includes[position].children;
+        }
+    }
+}
+
+/// The rows of a query, or those that belong to a navigation of them.
+pub(crate) struct RowSet {
+    pub(super) entity_type: Arc<EntityType>,
+    rows: Vec<Vec<DbValue>>,
+    /// The position of the rows that these belong to, and how.
+    parent: Option<(usize, Navigation)>,
+}
+
+/// How many keys one query asks for. More of them make the text of the SQL and
+/// the plan too large.
+const KEYS_PER_QUERY: usize = 1000;
+const COMPOSITE_KEYS_PER_QUERY: usize = 100;
+
+/// Reads the entities of navigations. The result starts with the rows that are
+/// passed; rows come after those that they belong to.
+///
+/// The caller has begun the operation.
+pub(crate) async fn load(
+    context: &ContextInner,
+    token: &CancellationToken,
+    entity_type: &Arc<EntityType>,
+    rows: Vec<Vec<DbValue>>,
+    includes: &[Include],
+) -> Result<Vec<RowSet>> {
+    let mut sets = vec![RowSet { entity_type: entity_type.clone(), rows, parent: None }];
+    let mut waiting = vec![(0, includes)];
+    while let Some((parent, includes)) = waiting.pop() {
+        for include in includes {
+            let RowSet { entity_type, rows, .. } = &sets[parent];
+            let navigation = entity_type.navigations[include.navigation].clone();
+            let target = context.model().entity_types()[navigation.target_entity_type()].clone();
+            let (local, remote) = sides(&navigation);
+            let all: Vec<Key> = rows.iter().filter_map(|row| key_of(row, local)).collect();
+            let mut known = HashSet::with_capacity(all.len());
+            let keys: Vec<&Key> = all.iter().filter(|key| known.insert(*key)).collect();
+            let size = if remote.len() == 1 { KEYS_PER_QUERY } else { COMPOSITE_KEYS_PER_QUERY };
+            let mut related = Vec::new();
+            for keys in keys.chunks(size) {
+                let mut query = Query::all(target.clone());
+                query.operators.push(QueryOperator::Where(has_key(&target, remote, keys)));
+                related.extend(context.execute_query(&query, token).await?);
+            }
+            sets.push(RowSet { entity_type: target, rows: related, parent: Some((parent, navigation)) });
+            waiting.push((sets.len() - 1, &include.children));
+        }
+    }
+    Ok(sets)
+}
+
+/// The properties that a navigation compares: those of its own type, and those
+/// of its target.
+pub(crate) fn sides(navigation: &Navigation) -> (&[usize], &[usize]) {
+    let foreign_key = &navigation.foreign_key;
+    if navigation.is_on_dependent {
+        (&foreign_key.properties, &foreign_key.principal_properties)
+    } else {
+        (&foreign_key.principal_properties, &foreign_key.properties)
+    }
+}
+
+fn key_of(row: &[DbValue], properties: &[usize]) -> Option<Key> {
+    let values: Vec<_> = properties.iter().map(|p| row[*p].clone()).collect();
+    values.iter().all(|v| !v.is_null()).then(|| Key::new(values))
+}
+
+/// The condition that properties have one of the keys.
+pub(crate) fn has_key(entity_type: &EntityType, properties: &[usize], keys: &[&Key]) -> ExpressionNode {
+    if let [property] = properties {
+        let values = keys.iter().flat_map(|key| key.values().iter().cloned()).collect();
+        return ExpressionNode::In(NodeRef::new(ExpressionNode::Property(*property)), values);
+    }
+    let conditions = keys.iter().map(|key| {
+        let parts = properties.iter().zip(key.values()).map(|(property, value)| {
+            let value = ExpressionNode::Constant(value.clone(), entity_type.properties[*property].db_type);
+            ExpressionNode::binary(BinaryOperator::Equal, ExpressionNode::Property(*property), value)
+        });
+        let all = parts.reduce(|a, b| ExpressionNode::binary(BinaryOperator::AndAlso, a, b));
+        all.expect("keys have properties")
+    });
+    conditions
+        .reduce(|a, b| ExpressionNode::binary(BinaryOperator::OrElse, a, b))
+        .unwrap_or_else(|| has_key(entity_type, &properties[..1], &[]))
+}
+
+/// The entities of rows, tracked by the context. They refer to each other.
+pub(crate) fn track<T: Entity>(context: &ContextInner, sets: Vec<RowSet>) -> Result<Vec<Tracked<T>>> {
+    let parents: Vec<_> = sets.iter().map(|s| s.parent.clone()).collect();
+    let mut entities = Vec::with_capacity(sets[0].rows.len());
+    // The entities whose navigations were read, and the key that they had.
+    let mut loaded = vec![Vec::new(); sets.len()];
+    let mut ids = Vec::new();
+    let mut state = context.state.lock();
+    let track = || -> Result<()> {
+        for (position, RowSet { entity_type, rows, .. }) in sets.into_iter().enumerate() {
+            let children: Vec<_> = parents
+                .iter()
+                .enumerate()
+                .filter_map(|(child, parent)| {
+                    parent.as_ref().filter(|(parent, _)| *parent == position).map(|(_, navigation)| (child, navigation))
+                })
+                .collect();
+            for row in rows {
+                let keys: Vec<_> = children
+                    .iter()
+                    .map(|(child, navigation)| {
+                        let key = navigation.is_on_dependent.then(|| key_of(&row, &navigation.foreign_key.properties));
+                        (*child, key.flatten())
+                    })
+                    .collect();
+                let cell =
+                    state.track_row(&entity_type, row, &mut ids, |values| Ok((entity_type.create)(values)?.0))?;
+                for (child, key) in keys {
+                    loaded[child].push((address_of(&cell), key));
+                }
+                if position == 0 {
+                    let entity = Tracked::from_cell(&cell);
+                    entities.push(entity.expect("the entity type determines the type of its entities"));
+                }
+            }
+        }
+        Ok(())
+    };
+    let tracked = track();
+    // Also those that were tracked before an error.
+    state.link_rows(&ids);
+    tracked?;
+    for ((_, navigation), loaded) in parents.iter().zip(loaded).filter_map(|(p, loaded)| Some((p.as_ref()?, loaded))) {
+        for (address, key) in loaded {
+            let Some(entry) = state.find_mut(address) else { continue };
+            // The application can have changed the foreign key.
+            if !navigation.is_on_dependent || entry.links.foreign_key(&navigation.foreign_key) == key.as_ref() {
+                entry.links.set_loaded(navigation.index, true);
+            }
+        }
+    }
+    Ok(entities)
+}
+
+/// The entities of rows, which the context doesn't track.
+pub(crate) fn create<T: Entity>(sets: Vec<RowSet>) -> Result<Vec<T>> {
+    /// The entities of a navigation, by the key of those that they belong to.
+    type Related = (Navigation, HashMap<Key, Vec<AnyTracked>>);
+    let mut related: Vec<Vec<Related>> = sets.iter().map(|_| Vec::new()).collect();
+    let mut entities = Vec::new();
+    // From the last navigations to the entities of the query.
+    for (position, RowSet { entity_type, rows, parent }) in sets.into_iter().enumerate().rev() {
+        let navigations = std::mem::take(&mut related[position]);
+        let targets = |row: &[DbValue], (navigation, related): &Related| {
+            let key = key_of(row, sides(navigation).0);
+            key.and_then(|key| related.get(&key)).cloned().unwrap_or_default()
+        };
+        let Some((parent, navigation)) = parent else {
+            entities.reserve(rows.len());
+            for row in &rows {
+                let mut entity = T::from_values(row)?;
+                for related in &navigations {
+                    entity.navigation_mut(related.0.index).set_entities(targets(row, related));
+                }
+                entities.push(entity);
+            }
+            continue;
+        };
+        let mut by_key: HashMap<Key, Vec<AnyTracked>> = HashMap::new();
+        for row in &rows {
+            let entity = (entity_type.create)(row)?;
+            for related in &navigations {
+                entity.0.set_navigation(related.0.index, targets(row, related))?;
+            }
+            if let Some(key) = key_of(row, sides(&navigation).1) {
+                by_key.entry(key).or_default().push(entity);
+            }
+        }
+        related[parent].push((navigation, by_key));
+    }
+    Ok(entities)
+}

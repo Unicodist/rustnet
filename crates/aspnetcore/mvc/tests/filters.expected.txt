@@ -1,0 +1,66 @@
+ok/5 => 200 {"id":5}
+early.a> | mid> | G.a> id=5 | C.a> id=5 | A.a> id=5 | ACT5 | A.a< {"id":5} | C.a< {"id":5} | G.a< {"id":5} | mid< | early.a< {"id":5} | early.r> {"id":5} | G.r> {"id":5} | C.r> {"id":5} | A.r> {"id":5} | A.r< | C.r< | G.r< | early.r<
+ok/x => 400 problem
+early.a> | mid> | mid< | early.a< 400 problem canceled | early.r> 400 problem | G.r> 400 problem | C.r> 400 problem | A.r> 400 problem | A.r< | C.r< | G.r< | early.r<
+notfound => 404 problem
+early.a> | mid> | G.a> | C.a> | C.a< 404 | G.a< 404 | mid< | early.a< 404 | early.r> 404 | G.r> 404 problem | C.r> 404 problem | C.r< | G.r< | early.r<
+void => 200
+early.a> | mid> | G.a> | C.a> | C.a< empty | G.a< empty | mid< | early.a< empty | early.r> empty | G.r> empty | C.r> empty | C.r< | G.r< | early.r<
+throw => 500
+early.a> | mid> | G.a> | C.a> | A.a> | A.a< null ex=boom | C.a< null ex=boom | G.a< null ex=boom | mid< | early.a< null | A.e boom r=null | C.e boom r=null | G.e boom r=null | THROWN boom
+exhandled => 200
+early.a> | mid> | G.a> | C.a> | A.a> | A.a< null ex=boom | C.a< null ex=boom | G.a< null ex=boom | mid< | early.a< null | Xhandled boom r=null | AR> empty | AR<
+exresult => 409 problem
+early.a> | mid> | G.a> | C.a> | A.a> | A.a< null ex=boom | C.a< null ex=boom | G.a< null ex=boom | mid< | early.a< null | Xresult boom r=null | A.e boom r=409 | C.e boom r=409 | G.e boom r=409 | AR> 409 problem | AR<
+exrethrow => 500
+early.a> | mid> | G.a> | C.a> | C.a< null ex=boom | G.a< null ex=boom | mid< | early.a< null | Xthrow boom r=null | C.e from-x r=null | G.e from-x r=null | THROWN from-x
+exnothrowhandled => 200 fine
+early.a> | mid> | G.a> | C.a> | C.a< fine | G.a< fine | mid< | early.a< fine | early.r> fine | G.r> fine | C.r> fine | C.r< | G.r< | early.r<
+short => 400 problem
+early.a> | mid> | G.a> | C.a> | S> | C.a< 400 canceled | G.a< 400 canceled | mid< | early.a< 400 canceled | early.r> 400 | G.r> 400 problem | C.r> 400 problem | A.r> 400 problem | AR> 400 problem | AR< | A.r< | C.r< | G.r< | early.r<
+shortasync => 409 problem
+early.a> | mid> | G.a> | C.a> | Fshort> | C.a< 409 canceled | G.a< 409 canceled | mid< | early.a< 409 canceled | early.r> 409 | G.r> 409 problem | C.r> 409 problem | A.r> 409 problem | A.r< | C.r< | G.r< | early.r<
+shortnone => 200
+early.a> | mid> | G.a> | C.a> | Fnone> | C.a< null canceled | G.a< null canceled | mid< | early.a< null canceled | early.r> empty | G.r> empty | C.r> empty | C.r< | G.r< | early.r<
+asyncok => 200 x
+early.a> | mid> | G.a> | C.a> | F> | F< x | C.a< x | G.a< x | mid< | early.a< x | early.r> x | G.r> x | C.r> x | C.r< | G.r< | early.r<
+throwexecuting => 500
+early.a> | mid> | G.a> | C.a> | Fthrow> | C.a< null ex=f-executing | G.a< null ex=f-executing | mid< | early.a< null | C.e f-executing r=null | G.e f-executing r=null | THROWN f-executing
+throwexecuted => 500
+early.a> | mid> | G.a> | C.a> | Fthrowafter> | Fthrowafter< x | C.a< null ex=f-executed | G.a< null ex=f-executed | mid< | early.a< null | C.e f-executed r=null | G.e f-executed r=null | THROWN f-executed
+actionhandled => 200 handled
+early.a> | mid> | G.a> | C.a> | Fhandle> | Fhandle< null ex=boom | C.a< handled ex=boom handled | G.a< handled ex=boom handled | mid< | early.a< handled | early.r> handled | G.r> handled | C.r> handled | C.r< | G.r< | early.r<
+actionhandlednoresult => 200
+early.a> | mid> | G.a> | C.a> | Fhandlenr> | Fhandlenr< null ex=boom | C.a< null ex=boom handled | G.a< null ex=boom handled | mid< | early.a< null | early.r> empty | G.r> empty | C.r> empty | C.r< | G.r< | early.r<
+cancel => 418
+early.a> | mid> | G.a> | C.a> | C.a< x | G.a< x | mid< | early.a< x | early.r> x | G.r> x | C.r> x | Rcancel> x | C.r< canceled | G.r< canceled | early.r< canceled
+canceltask => 200
+early.a> | mid> | G.a> | C.a> | C.a< x | G.a< x | mid< | early.a< x | early.r> x | G.r> x | C.r> x | Rnonext> x | C.r< canceled | G.r< canceled | early.r< canceled
+setboth => 500
+early.a> | mid> | G.a> | C.a> | C.a< x | G.a< x | mid< | early.a< x | early.r> x | G.r> x | C.r> x | Rboth> x | C.r< ex=misuse | G.r< ex=misuse | early.r< | THROWN misuse
+swapresult => 404
+early.a> | mid> | G.a> | C.a> | C.a< x | G.a< x | mid< | early.a< x | early.r> x | G.r> x | C.r> x | Rswap> x | Rswapnf> swapped | Rswapnf< | Rswap< | C.r< | G.r< | early.r<
+resultthrow => 500
+early.a> | mid> | G.a> | C.a> | C.a< empty | G.a< empty | mid< | early.a< empty | early.r> empty | G.r> empty | C.r> empty | C.r< ex=bad-result | G.r< ex=bad-result | early.r< | THROWN bad-result
+resultthrowhandled => 200
+early.a> | mid> | G.a> | C.a> | C.a< empty | G.a< empty | mid< | early.a< empty | early.r> empty | G.r> empty | C.r> empty | Rhandle> empty | Rhandle< ex=bad-result | C.r< ex=bad-result handled | G.r< ex=bad-result handled | early.r<
+always => 200 x
+early.a> | mid> | G.a> | C.a> | C.a< x | G.a< x | mid< | early.a< x | early.r> x | G.r> x | C.r> x | AR> x | AR< | C.r< | G.r< | early.r<
+ordered => 200 x
+early.a> | mid> | F0> | G.a> | C.a> | F1> | F2> | F2< x | F1< x | C.a< x | G.a< x | F0< x | mid< | early.a< x | early.r> x | G.r> x | C.r> x | C.r< | G.r< | early.r<
+mutate/5 => 200 id42
+early.a> | mid> | G.a> id=5 | C.a> id=5 | Fmutate> | Fmutate< id42 | C.a< id42 | G.a< id42 | mid< | early.a< id42 | early.r> id42 | G.r> id42 | C.r> id42 | C.r< | G.r< | early.r<
+wrap/5 => 200 {"data":{"id":5}}
+early.a> | mid> | G.a> id=5 | C.a> id=5 | Fwrap> | Fwrap< {"id":5} | C.a< {"data":{"id":5}} | G.a< {"data":{"id":5}} | mid< | early.a< {"data":{"id":5}} | early.r> {"data":{"id":5}} | G.r> {"data":{"id":5}} | C.r> {"data":{"id":5}} | C.r< | G.r< | early.r<
+throwresultexecuting => 500
+early.a> | mid> | G.a> | C.a> | C.a< x | G.a< x | mid< | early.a< x | early.r> x | G.r> x | C.r> x | Rthrow> x | C.r< ex=r-executing | G.r< ex=r-executing | early.r< | THROWN r-executing
+epf/3 => 200 {"id":3}
+early.a> | mid> | G.a> id=3 | C.a> id=3 | C.a< {"id":3} | G.a< {"id":3} | mid< | early.a< {"id":3} | early.r> {"id":3} | G.r> {"id":3} | C.r> {"id":3} | C.r< | G.r< | early.r<
+nextboth => 500
+early.a> | mid> | G.a> | C.a> | Fboth> | C.a< null ex=misuse | G.a< null ex=misuse | mid< | early.a< null | C.e misuse r=null | G.e misuse r=null | THROWN misuse
+exorder => 500
+early.a> | mid> | G.a> | C.a> | C.a< null ex=boom | G.a< null ex=boom | mid< | early.a< null | X2 boom r=null | X1 boom r=null | C.e boom r=null | G.e boom r=null | X0 boom r=null | THROWN boom
+body json => 400 problem
+early.a> | mid> | mid< | early.a< 400 problem canceled | early.r> 400 problem | G.r> 400 problem | C.r> 400 problem | C.r< | G.r< | early.r<
+body text => 415 problem
+early.a> | early.a< 415 canceled | early.r> 415 | G.r> 415 problem | C.r> 415 problem | C.r< | G.r< | early.r<

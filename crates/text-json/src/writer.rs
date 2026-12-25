@@ -7,9 +7,13 @@ use crate::scan::Syntax;
 use crate::ser::{self, Serializer};
 use crate::token::Containers;
 use crate::{JavaScriptEncoder, JsonEncodedText, JsonSerializerOptions, JsonTokenType, Utf8JsonReader};
+#[cfg(feature = "threading")]
+use rustnet_io::{IoFuture, Stream};
 use rustnet_system::{
     Convert, DateTime, DateTimeOffset, Decimal, Environment, Exception, ExceptionKind, Guid, IDisposable, Result,
 };
+#[cfg(feature = "threading")]
+use rustnet_system::{DisposeAsyncFuture, IAsyncDisposable};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::fmt;
@@ -1033,6 +1037,65 @@ const NULL: (&str, JsonTokenType) = ("null", JsonTokenType::Null);
 
 fn boolean(value: bool) -> (&'static str, JsonTokenType) {
     if value { ("true", JsonTokenType::True) } else { ("false", JsonTokenType::False) }
+}
+
+/// Members for the streams of `rustnet-io`. They need the feature `threading`.
+#[cfg(feature = "threading")]
+impl<W: Stream> Utf8JsonWriter<W> {
+    /// `FlushAsync()`: hands what was written so far to the stream and flushes
+    /// it, without blocking. For the overload with a `CancellationToken`, add
+    /// `.with_token(&token)`.
+    ///
+    /// If it fails or is canceled on the way, a part may have been written.
+    /// Nobody knows how much, so a later flush doesn't write any of it again.
+    ///
+    /// ```
+    /// use rustnet_io::MemoryStream;
+    /// use rustnet_text_json::Utf8JsonWriter;
+    ///
+    /// # rustnet_threading::Task::run(async {
+    /// let mut stream = MemoryStream::new();
+    /// let mut writer = Utf8JsonWriter::new(&mut stream);
+    /// writer.write_start_array()?;
+    /// for number in 1..=3 {
+    ///     writer.write_number_value(number)?;
+    ///     writer.flush_async().await?;
+    /// }
+    /// writer.write_end_array()?;
+    /// writer.flush_async().await?;
+    /// drop(writer);
+    /// assert_eq!(stream.to_array(), b"[1,2,3]");
+    /// # Ok(()) }).result().unwrap();
+    /// ```
+    pub fn flush_async(&mut self) -> IoFuture<'_, ()> {
+        IoFuture::new(async move {
+            let Some(output) = &mut self.output else { return Err(disposed()) };
+            let text = &mut self.text;
+            if text.flushed < text.buffer.len() {
+                let start = std::mem::replace(&mut text.flushed, text.buffer.len());
+                output.write_async(&text.buffer.as_bytes()[start..]).await?;
+                self.bytes_committed += (text.buffer.len() - start) as u64;
+            }
+            text.buffer.clear();
+            text.flushed = 0;
+            output.flush_async().await
+        })
+    }
+}
+
+/// Flushes without blocking, but can't report an error: call
+/// [`Utf8JsonWriter::flush_async`] first to see it.
+#[cfg(feature = "threading")]
+impl<W: Stream> IAsyncDisposable for Utf8JsonWriter<W> {
+    fn dispose_async(&mut self) -> DisposeAsyncFuture<'_> {
+        Box::pin(async move {
+            if self.output.is_some() {
+                let _ = self.flush_async().await;
+                self.output = None;
+                self.text.is_disposed = true;
+            }
+        })
+    }
 }
 
 /// Flushes, but can't report an error: call [`Utf8JsonWriter::flush`] first

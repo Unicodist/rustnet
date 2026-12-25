@@ -33,6 +33,7 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("System.Text.RegularExpressions", "regex"),
     ("System.Net.Http", "http"),
     ("System.Net.Http.Json", "http-json"),
+    ("System.Security.Cryptography.X509Certificates", "x509-certificates"),
     ("System.Threading", "threading"),
     ("System.Threading.Tasks", "threading"),
     ("System.Threading.Channels", "threading"),
@@ -74,11 +75,17 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.AspNetCore.Mvc", "aspnetcore"),
     ("Microsoft.AspNetCore.Routing", "aspnetcore"),
     ("Microsoft.AspNetCore.Server.Kestrel", "aspnetcore"),
+    ("Microsoft.AspNetCore.Cors", "aspnetcore"),
     ("Microsoft.AspNetCore.StaticFiles", "aspnetcore"),
     ("Microsoft.AspNetCore.Diagnostics.HealthChecks", "aspnetcore"),
     ("Microsoft.AspNetCore.Authentication", "aspnetcore"),
     ("Microsoft.AspNetCore.Authorization", "aspnetcore"),
     ("Microsoft.AspNetCore.Authentication.JwtBearer", "aspnetcore-jwt-bearer"),
+    ("Microsoft.AspNetCore.DataProtection", "aspnetcore-data-protection"),
+    ("Microsoft.AspNetCore.DataProtection.Abstractions", "aspnetcore-data-protection"),
+    ("Microsoft.AspNetCore.DataProtection.Extensions", "aspnetcore-data-protection"),
+    ("Microsoft.AspNetCore.TestHost", "aspnetcore-test-host"),
+    ("Microsoft.AspNetCore.Mvc.Testing", "aspnetcore-mvc-testing"),
     ("Microsoft.IdentityModel.Tokens", "aspnetcore-jwt-bearer"),
     ("Microsoft.IdentityModel.JsonWebTokens", "aspnetcore-jwt-bearer"),
 ];
@@ -145,8 +152,11 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
         ],
     ),
     ("health-checks", &["threading", "logging"]),
-    ("aspnetcore", &["hosting", "json", "file-providers", "health-checks"]),
+    ("aspnetcore", &["hosting", "json", "file-providers", "health-checks", "x509-certificates"]),
     ("aspnetcore-jwt-bearer", &["aspnetcore"]),
+    ("aspnetcore-data-protection", &["aspnetcore"]),
+    ("aspnetcore-test-host", &["aspnetcore", "http-json"]),
+    ("aspnetcore-mvc-testing", &["aspnetcore-test-host"]),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).

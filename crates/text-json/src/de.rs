@@ -30,6 +30,24 @@ impl<'de, 'o> Deserializer<'de, 'o> {
         Self { reader: Reader::new(json, options), options, names: Vec::new() }
     }
 
+    /// Goes on with `reader`.
+    #[cfg(feature = "threading")]
+    pub(crate) fn resume(reader: Reader<'de>, options: &'o JsonSerializerOptions) -> Self {
+        Self { reader, options, names: Vec::new() }
+    }
+
+    #[cfg(feature = "threading")]
+    pub(crate) fn reader(&mut self) -> &mut Reader<'de> {
+        &mut self.reader
+    }
+
+    /// The error for a value that is not the array of elements `T` it should
+    /// be.
+    #[cfg(feature = "threading")]
+    pub(crate) fn not_an_array<T>(&mut self) -> Error {
+        self.mismatch(shown_name::<Vec<T>>())
+    }
+
     /// Reads the whole text as one value.
     pub(crate) fn read_document<T: Deserialize<'de>>(&mut self) -> Result<T> {
         let value = T::deserialize(&mut *self).and_then(|value| self.reader.end_of_document().map(|()| value));

@@ -2,9 +2,14 @@
 
 use crate::exception::reader_exception;
 use crate::scan::{self, Syntax};
+use crate::serializer::BYTE_ORDER_MARK;
+#[cfg(feature = "threading")]
+use crate::serializer_async::read_to_end;
 use crate::{
     JsonCommentHandling, JsonElement, JsonReaderOptions, JsonTokenType, Utf8JsonReader, Utf8JsonWriter, error,
 };
+#[cfg(feature = "threading")]
+use rustnet_io::{IoFuture, Stream};
 use rustnet_system::{Exception, Result};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -26,6 +31,20 @@ pub struct JsonDocumentOptions {
     /// `MaxDepth`: how deep arrays and objects may be nested. 0 stands for
     /// 64.
     pub max_depth: usize,
+}
+
+impl JsonDocumentOptions {
+    /// .NET checks this when it is set.
+    fn check(&self) -> Result<()> {
+        if self.comment_handling == JsonCommentHandling::Allow {
+            return Err(Exception::argument_out_of_range(
+                "comment_handling",
+                "Comments cannot be stored in a JsonDocument, only the Skip and Disallow comment handling modes are \
+                 supported.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for JsonDocumentOptions {
@@ -124,6 +143,10 @@ pub(crate) struct Data {
     rows: Vec<Row>,
 }
 
+/// The first buffer for a stream, which grows.
+#[cfg(feature = "threading")]
+const READ_SIZE: usize = 4096;
+
 /// For text that is known to be valid.
 pub(crate) const VALID: JsonReaderOptions = JsonReaderOptions {
     comment_handling: JsonCommentHandling::Skip,
@@ -189,13 +212,7 @@ impl Data {
     }
 
     fn parse_utf8(json: Vec<u8>, options: &JsonDocumentOptions) -> Result<Self> {
-        if options.comment_handling == JsonCommentHandling::Allow {
-            return Err(Exception::argument_out_of_range(
-                "comment_handling",
-                "Comments cannot be stored in a JsonDocument, only the Skip and Disallow comment handling modes are \
-                 supported.",
-            ));
-        }
+        options.check()?;
         let json = String::from_utf8(json).map_err(|error| {
             let position = error.utf8_error().valid_up_to();
             let (line, byte) = error::line_and_byte(error.as_bytes(), position);
@@ -482,10 +499,48 @@ impl JsonDocument {
 
     /// `JsonDocument.Parse(stream, options)`
     pub fn parse_stream_with_options(mut utf8_json: impl Read, options: &JsonDocumentOptions) -> Result<Self> {
+        options.check()?;
         let mut json = Vec::new();
         utf8_json.read_to_end(&mut json)?;
-        if json.starts_with(b"\xef\xbb\xbf") {
-            json.drain(..3);
+        Self::parse_drained(json, options)
+    }
+
+    /// `JsonDocument.ParseAsync(utf8Json)`: reads all of a stream of
+    /// `rustnet-io`. Skips a byte order mark. Needs the feature `threading`.
+    /// For the overload with a `CancellationToken`, add `.with_token(&token)`.
+    ///
+    /// ```
+    /// use rustnet_io::MemoryStream;
+    /// use rustnet_text_json::JsonDocument;
+    ///
+    /// # rustnet_threading::Task::run(async {
+    /// let mut stream = MemoryStream::from(&br#"{"id":7}"#[..]);
+    /// let document = JsonDocument::parse_async(&mut stream).await?;
+    /// assert_eq!(document.root_element().get_property("id")?.get_int32()?, 7);
+    /// # Ok(()) }).result().unwrap();
+    /// ```
+    #[cfg(feature = "threading")]
+    pub fn parse_async(utf8_json: &mut (impl Stream + ?Sized)) -> IoFuture<'_, Self> {
+        Self::parse_async_with_options(utf8_json, &JsonDocumentOptions::default())
+    }
+
+    /// `JsonDocument.ParseAsync(utf8Json, options)`
+    #[cfg(feature = "threading")]
+    pub fn parse_async_with_options<'a>(
+        utf8_json: &'a mut (impl Stream + ?Sized),
+        options: &JsonDocumentOptions,
+    ) -> IoFuture<'a, Self> {
+        if let Err(error) = options.check() {
+            return IoFuture::from_exception(error);
+        }
+        let options = *options;
+        IoFuture::new(async move { Self::parse_drained(read_to_end(utf8_json, READ_SIZE).await?, &options) })
+    }
+
+    /// Text that was read from a stream.
+    fn parse_drained(mut json: Vec<u8>, options: &JsonDocumentOptions) -> Result<Self> {
+        if json.starts_with(BYTE_ORDER_MARK) {
+            json.drain(..BYTE_ORDER_MARK.len());
         }
         Self::parse_utf8_bytes_with_options(json, options)
     }

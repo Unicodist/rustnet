@@ -1,9 +1,12 @@
 //! Controllers, and how an application finds and maps them.
 
-use crate::action::{ActionArguments, ActionDescriptor};
-use rustnet_aspnetcore_http::RequestDelegate;
+use crate::action::{ActionDescriptor, ActionParameters, ActionRequest, Bound};
+use crate::filters::Filter;
+use crate::invoker;
+use rustnet_aspnetcore_http::{HttpContext, HttpResult};
 use rustnet_aspnetcore_routing::{
-    EndpointConventionBuilderExtensions, IEndpointRouteBuilder, RouteGroupBuilder, RouteHandlerBuilder,
+    EndpointConventionBuilderExtensions, IEndpointRouteBuilder, RequestDelegateFactory, RouteGroupBuilder,
+    RouteHandlerBuilder,
 };
 use rustnet_extensions_dependency_injection_abstractions::Injectable;
 use rustnet_system::{Exception, Result};
@@ -43,25 +46,35 @@ pub struct ActionRoute {
 
 impl ControllerRoutes<'_> {
     /// Maps `action` with each of `routes`. `configure` adds the metadata.
-    pub fn map_action<F, Fut>(
+    /// The controller's `filters` come before the action's.
+    pub fn map_action<A, Bind, BindFuture, Run, RunFuture>(
         &self,
         action: ActionDescriptor,
         routes: &[ActionRoute],
+        filters: Vec<Filter>,
         configure: impl Fn(&RouteHandlerBuilder),
-        run: F,
+        bind: Bind,
+        run: Run,
     ) where
-        F: Fn(ActionArguments) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        A: ActionParameters,
+        Bind: Fn(ActionRequest) -> BindFuture + Send + Sync + 'static,
+        BindFuture: Future<Output = Result<Bound<A>>> + Send + 'static,
+        Run: Fn(HttpContext, A) -> RunFuture + Send + Sync + 'static,
+        RunFuture: Future<Output = Result<HttpResult>> + Send + 'static,
     {
         let action = Arc::new(action);
-        let delegate = action.check().map(|()| {
-            let action = action.clone();
-            RequestDelegate::new(move |context| run(ActionArguments::new(context, action.clone())))
+        let delegate = action.check().map(|()| -> RequestDelegateFactory {
+            let (action, bind, run) = (action.clone(), Arc::new(bind), Arc::new(run));
+            Arc::new(move |build| invoker::request_delegate(build, action.clone(), &filters, bind.clone(), run.clone()))
         });
         for route in routes {
             let methods = route.methods.map(|methods| methods.iter().map(|&method| method.to_owned()).collect());
-            let endpoint =
-                self.0.routes().add_delegate(route.template, methods, route.order.unwrap_or(0), delegate.clone());
+            let endpoint = self.0.routes().add_delegate_factory(
+                route.template,
+                methods,
+                route.order.unwrap_or(0),
+                delegate.clone(),
+            );
             endpoint.with_display_name(action.display_name());
             endpoint.with_metadata(action.clone());
             configure(&endpoint);

@@ -9,6 +9,7 @@ use crate::{
 use rustnet_system::Convert;
 use serde::ser::{self, Impossible, Serialize};
 use std::any::type_name;
+use std::io::Write;
 use std::ops::Range;
 
 /// What was written last, for `default_ignore_condition`.
@@ -36,6 +37,9 @@ enum Text {
 
 pub(crate) struct Serializer<'o> {
     out: String,
+    /// Takes `out` whenever it is longer than `flush_at`.
+    sink: Option<&'o mut dyn Write>,
+    flush_at: usize,
     options: &'o JsonSerializerOptions,
     depth: usize,
     max_depth: usize,
@@ -142,22 +146,55 @@ impl<'o> Serializer<'o> {
 
     /// Appends to `out`, inside of `depth` arrays and objects.
     pub(crate) fn resume(out: String, depth: usize, options: &'o JsonSerializerOptions) -> Self {
+        Self::resume_with_names(out, NameCache::new(), depth, options)
+    }
+
+    fn resume_with_names(out: String, names: NameCache, depth: usize, options: &'o JsonSerializerOptions) -> Self {
         Self {
             out,
+            sink: None,
+            flush_at: usize::MAX,
             options,
             depth,
             max_depth: options.effective_max_depth(),
             last: Last::Other,
             text: Text::String,
-            names: NameCache::new(),
+            names,
             keeps_names: false,
             in_element: false,
             is_field: false,
         }
     }
 
+    /// Writes to `sink` in pieces of about `default_buffer_size`. Has to be
+    /// ended with [`finish`](Self::finish).
+    pub(crate) fn with_sink(options: &'o JsonSerializerOptions, sink: &'o mut dyn Write) -> Self {
+        Self { sink: Some(sink), flush_at: options.default_buffer_size, ..Self::new(options) }
+    }
+
     pub(crate) fn into_json(self) -> String {
         self.out
+    }
+
+    /// Writes the last piece to the sink.
+    pub(crate) fn finish(mut self) -> Result<()> {
+        self.write_out()
+    }
+
+    /// Called after a value that stays: `Compound::field` takes only values
+    /// back that are written in one go, such as `null`.
+    #[inline]
+    fn flush_if_full(&mut self) -> Result<()> {
+        if self.out.len() >= self.flush_at { self.write_out() } else { Ok(()) }
+    }
+
+    #[cold]
+    fn write_out(&mut self) -> Result<()> {
+        if let Some(sink) = &mut self.sink {
+            sink.write_all(self.out.as_bytes()).map_err(|error| Error::new(Code::Stream(error.into())))?;
+            self.out.clear();
+        }
+        Ok(())
     }
 
     #[inline]
@@ -528,6 +565,63 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
     }
 }
 
+/// An array whose elements come one at a time, with waiting in between. It
+/// keeps only what can be moved to another thread meanwhile.
+#[cfg(feature = "threading")]
+pub(crate) struct ArrayWriter {
+    out: String,
+    names: NameCache,
+    is_first: bool,
+}
+
+#[cfg(feature = "threading")]
+impl ArrayWriter {
+    /// Begins the array.
+    pub(crate) fn new() -> Self {
+        Self { out: "[".to_owned(), names: NameCache::new(), is_first: true }
+    }
+
+    /// What was written since the last [`clear`](Self::clear).
+    pub(crate) fn text(&self) -> &str {
+        &self.out
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.out.clear();
+    }
+
+    pub(crate) fn element<T: Serialize + ?Sized>(&mut self, value: &T, options: &JsonSerializerOptions) -> Result<()> {
+        let mut is_first = self.is_first;
+        self.write(options, |serializer| {
+            serializer.separate(&mut is_first);
+            value.serialize(serializer)
+        })?;
+        self.is_first = false;
+        Ok(())
+    }
+
+    pub(crate) fn end(&mut self, options: &JsonSerializerOptions) -> Result<()> {
+        let is_empty = self.is_first;
+        self.write(options, |serializer| {
+            serializer.end(is_empty, ']');
+            Ok(())
+        })
+    }
+
+    fn write(
+        &mut self,
+        options: &JsonSerializerOptions,
+        write: impl FnOnce(&mut Serializer<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let names = std::mem::replace(&mut self.names, NameCache::new());
+        let mut serializer = Serializer::resume_with_names(std::mem::take(&mut self.out), names, 1, options);
+        let result = write(&mut serializer);
+        self.out = serializer.out;
+        self.names = serializer.names;
+        result
+    }
+}
+
 /// What the keys of a map are.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Names {
@@ -557,7 +651,8 @@ pub(crate) struct Compound<'a, 'o> {
 impl Compound<'_, '_> {
     fn element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
         self.serializer.separate(&mut self.is_first);
-        value.serialize(&mut *self.serializer)
+        value.serialize(&mut *self.serializer)?;
+        self.serializer.flush_if_full()
     }
 
     /// Writes a property, unless `default_ignore_condition` leaves it out.
@@ -586,7 +681,7 @@ impl Compound<'_, '_> {
             self.serializer.out.truncate(start);
             self.is_first = was_first;
         }
-        Ok(())
+        self.serializer.flush_if_full()
     }
 
     #[inline]
@@ -712,7 +807,8 @@ impl ser::SerializeMap for Compound<'_, '_> {
 
     #[inline]
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-        value.serialize(&mut *self.serializer)
+        value.serialize(&mut *self.serializer)?;
+        self.serializer.flush_if_full()
     }
 
     fn end(self) -> Result<()> {

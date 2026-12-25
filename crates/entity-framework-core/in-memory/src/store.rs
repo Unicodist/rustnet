@@ -7,8 +7,8 @@ use std::sync::{Arc, LazyLock};
 use parking_lot::Mutex;
 use rustnet_entity_framework_core::metadata::{EntityType, Property};
 use rustnet_entity_framework_core::storage::{
-    GeneratedValues, Query, SaveResult, UpdateEntry, db_update_concurrency_exception, db_update_exception,
-    format_properties, format_values,
+    GeneratedValues, KeyPropagator, Query, SaveResult, UpdateEntry, db_update_concurrency_exception,
+    db_update_exception, format_properties, format_values,
 };
 use rustnet_entity_framework_core::{DbType, DbValue, EntityState};
 use rustnet_system::{Exception, Guid, Result};
@@ -133,26 +133,26 @@ impl Store {
         self.is_created = true;
         let mut undo = Vec::new();
         let mut generated_values = Vec::new();
-        // Deletions first: an added entity can take over a unique key.
-        for deletions in [true, false] {
-            for (position, entry) in entries.iter().enumerate() {
-                if (entry.entity_state() == EntityState::Deleted) != deletions {
-                    continue;
+        let mut keys = KeyPropagator::new(entries);
+        for (position, entry) in entries.iter().enumerate() {
+            let result = keys.current_values(position).and_then(|current| {
+                let values = self.generate_values(entry)?;
+                let mut undo = |change| undo.push((entry, change));
+                self.table(entry.entity_type()).apply(entry, &current, &values, options, &mut undo)?;
+                Ok(values)
+            });
+            match result {
+                Ok(values) if values.is_empty() => {}
+                Ok(values) => {
+                    let values = GeneratedValues { entry: position, values };
+                    keys.add_generated(&values);
+                    generated_values.push(values);
                 }
-                let result = self.generate_values(entry).and_then(|values| {
-                    self.table(entry.entity_type())
-                        .apply(entry, &values, options, |change| undo.push((entry, change)))
-                        .map(|()| values)
-                });
-                match result {
-                    Ok(values) if values.is_empty() => {}
-                    Ok(values) => generated_values.push(GeneratedValues { entry: position, values }),
-                    Err(error) => {
-                        for (entry, change) in undo.into_iter().rev() {
-                            self.table(entry.entity_type()).undo(entry.entity_type(), change);
-                        }
-                        return Err(error);
+                Err(error) => {
+                    for (entry, change) in undo.into_iter().rev() {
+                        self.table(entry.entity_type()).undo(entry.entity_type(), change);
                     }
+                    return Err(error);
                 }
             }
         }
@@ -196,9 +196,10 @@ impl Table {
     fn apply(
         &mut self,
         entry: &UpdateEntry,
+        current: &[DbValue],
         generated: &[(usize, DbValue)],
         options: SaveOptions,
-        mut undo: impl FnMut(Undo),
+        undo: &mut dyn FnMut(Undo),
     ) -> Result<()> {
         match entry.entity_state() {
             EntityState::Added => {
@@ -206,10 +207,10 @@ impl Table {
                     let (id, row) = self.delete(entry, replaced, options)?;
                     undo(Undo::Restore(id, row));
                 }
-                undo(Undo::Insert(self.insert(entry, generated, options)?));
+                undo(Undo::Insert(self.insert(entry, current, generated, options)?));
             }
             EntityState::Modified => {
-                let (id, row) = self.update(entry, generated, options)?;
+                let (id, row) = self.update(entry, current, generated, options)?;
                 undo(Undo::Restore(id, row));
             }
             EntityState::Deleted => {
@@ -236,8 +237,14 @@ impl Table {
         }
     }
 
-    fn insert(&mut self, entry: &UpdateEntry, generated: &[(usize, DbValue)], options: SaveOptions) -> Result<u64> {
-        let mut row = entry.current_values().to_vec();
+    fn insert(
+        &mut self,
+        entry: &UpdateEntry,
+        current: &[DbValue],
+        generated: &[(usize, DbValue)],
+        options: SaveOptions,
+    ) -> Result<u64> {
+        let mut row = current.to_vec();
         set_values(&mut row, generated);
         check_nulls(entry, &row, options)?;
         let key = entry.entity_type().key_values(&row);
@@ -273,6 +280,7 @@ impl Table {
     fn update(
         &mut self,
         entry: &UpdateEntry,
+        current: &[DbValue],
         generated: &[(usize, DbValue)],
         options: SaveOptions,
     ) -> Result<(u64, Row)> {
@@ -280,7 +288,7 @@ impl Table {
         let stored = self.rows.get_mut(&id).expect("by_key refers to rows");
         let mut row = stored.clone();
         for property in entry.entity_type().properties().iter().filter(|p| entry.is_modified(p)) {
-            row[property.index()].clone_from(&entry.current_values()[property.index()]);
+            row[property.index()].clone_from(&current[property.index()]);
         }
         set_values(&mut row, generated);
         check_nulls(entry, &row, options)?;

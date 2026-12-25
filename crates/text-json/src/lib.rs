@@ -35,15 +35,23 @@
 //! | `JsonSerializer.SerializeToUtf8Bytes(value)` | [`JsonSerializer::serialize_to_utf8_bytes`] |
 //! | `JsonSerializer.Deserialize<T>(string)`, `Deserialize<T>(string, options)` | [`JsonSerializer::deserialize`], [`deserialize_with_options`](JsonSerializer::deserialize_with_options) |
 //! | `JsonSerializer.Deserialize<T>(ReadOnlySpan<byte>)` | [`JsonSerializer::deserialize_utf8_bytes`] |
+//! | `JsonSerializer.Serialize(stream, value)`, `Deserialize<T>(stream)` | [`JsonSerializer::serialize_to_stream`], [`deserialize_stream`](JsonSerializer::deserialize_stream) |
+//! | `JsonSerializer.SerializeAsync(stream, value)`, `DeserializeAsync<T>(stream)` | `JsonSerializer::serialize_async`, `deserialize_async` |
+//! | `JsonSerializer.SerializeAsync(stream, asyncEnumerable)` | `JsonSerializer::serialize_async_enumerable` |
+//! | `JsonSerializer.DeserializeAsyncEnumerable<T>(stream)` | `JsonSerializer::deserialize_async_enumerable` |
 //! | `new JsonSerializerOptions { WriteIndented = true }` | `JsonSerializerOptions { write_indented: true, ..Default::default() }` |
 //! | `JsonSerializerOptions.Web`, `.Strict` | [`JsonSerializerOptions::web`], [`strict`](JsonSerializerOptions::strict) |
 //! | `JsonNamingPolicy.CamelCase` | [`JsonNamingPolicy::CamelCase`] |
 //! | `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` | [`JavaScriptEncoder::UNSAFE_RELAXED_JSON_ESCAPING`] |
 //! | `JsonDocument.Parse(json)`, `JsonElement` | [`JsonDocument::parse`], [`JsonElement`] |
 //! | `new Utf8JsonReader(utf8Json)`, `new Utf8JsonWriter(stream)` | [`Utf8JsonReader::new`], [`Utf8JsonWriter::new`] |
+//! | `JsonDocument.ParseAsync(stream)`, `Utf8JsonWriter.FlushAsync()` | `JsonDocument::parse_async`, `Utf8JsonWriter::flush_async` |
 //! | `JsonSerializer.Serialize(writer, value)`, `Deserialize<T>(ref reader)` | [`JsonSerializer::serialize_to_writer`], [`deserialize_reader`](JsonSerializer::deserialize_reader) |
 //! | `JsonSerializer.SerializeToElement(value)`, `Deserialize<T>(element)` | [`JsonSerializer::serialize_to_element`], [`JsonElement::deserialize`] |
 //! | `JsonException.Path`, `.LineNumber`, `.BytePositionInLine` | [`JsonExceptionExt`] |
+//!
+//! The `Async` members are on the streams of `rustnet-io` and need the
+//! `threading` feature.
 //!
 //! ## Property names
 //!
@@ -98,11 +106,20 @@
 //! - `JsonElement::default()` is `Undefined`, and can't be written, but
 //!   [`JsonIgnoreCondition::WhenWritingDefault`] leaves it out. A struct with a
 //!   flattened field needs `#[serde(skip_serializing_if = "...")]` for that.
+//! - Reading a whole value from a stream holds its text in memory, and
+//!   `serialize_async` writes the text to memory first. The other stream
+//!   members and the ones for `IAsyncEnumerable` work piece by piece.
+//! - An error of `deserialize_async_enumerable` has the index of its element
+//!   from the start of the stream, and comes after all elements before it.
+//!   .NET counts from the last piece it read, and loses the elements in it.
 //! - Options are plain data and are never locked.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "threading")]
+mod async_enumerable;
 mod de;
 mod document;
 mod dom_serialization;
@@ -127,6 +144,13 @@ mod writer;
 pub use document::{JsonDocument, JsonDocumentOptions};
 pub use element::{ArrayEnumerator, JsonElement, JsonProperty, ObjectEnumerator};
 pub use encoded_text::JsonEncodedText;
+#[cfg(feature = "threading")]
+mod serializer_async;
+#[cfg(feature = "threading")]
+mod value_scanner;
+
+#[cfg(feature = "threading")]
+pub use async_enumerable::DeserializeAsyncEnumerable;
 pub use encoder::JavaScriptEncoder;
 pub use exception::JsonExceptionExt;
 pub use naming::JsonNamingPolicy;

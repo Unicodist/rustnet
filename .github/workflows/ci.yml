@@ -40,6 +40,8 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features json -- -D warnings
           cargo test -p rustnet-system --lib --features serde serialization
           cargo clippy -p rustnet --no-default-features --features text-json -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features text-json,threading -- -D warnings
+          cargo clippy -p rustnet-text-json --all-targets -- -D warnings
           cargo test -p rustnet-collections -p rustnet-collections-immutable -p rustnet-collections-concurrent --lib --features serde serialization
           cargo clippy -p rustnet --no-default-features --features collections -- -D warnings
           cargo clippy -p rustnet --no-default-features --features io -- -D warnings
@@ -74,7 +76,11 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features file-providers -- -D warnings
           cargo clippy -p rustnet --no-default-features --features health-checks -- -D warnings
           cargo clippy -p rustnet --no-default-features --features aspnetcore -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features x509-certificates -- -D warnings
           cargo clippy -p rustnet --no-default-features --features aspnetcore-jwt-bearer -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features aspnetcore-data-protection -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features aspnetcore-test-host -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features aspnetcore-mvc-testing -- -D warnings
           cargo clippy -p rustnet-extensions-logging-console --features configuration -- -D warnings
           cargo clippy -p rustnet-extensions-logging-abstractions --no-default-features -- -D warnings
           cargo clippy -p rustnet-extensions-logging-abstractions --features max_level_warning -- -D warnings
@@ -108,7 +114,9 @@ jobs:
           docker exec postgres pg_isready --host localhost || { docker logs postgres; exit 1; }
           docker cp postgres:/tmp/server/certificates "$RUNNER_TEMP/certificates"
       - name: Test the PostgreSQL provider
-        run: cargo test -p rustnet-entity-framework-core-postgresql
+        run: |
+          cargo test -p rustnet-entity-framework-core-postgresql
+          cargo test -p rustnet-entity-framework-core-sqlite --test relationships
         env:
           RUSTNET_TEST_POSTGRES: Host=localhost;Username=postgres;Password=postgres
           RUSTNET_TEST_POSTGRES_CERTIFICATES: ${{ runner.temp }}/certificates
