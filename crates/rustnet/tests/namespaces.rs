@@ -166,6 +166,17 @@ fn big_integers() -> rustnet::system::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "regex")]
+#[test]
+fn regular_expressions() -> rustnet::system::Result<()> {
+    use rustnet::system::text::regular_expressions::{Regex, RegexOptions};
+    let regex = Regex::with_options(r"(?<key>\w+)\s*=\s*(?<value>.*)", RegexOptions::IGNORE_CASE)?;
+    let m = regex.match_("Name = rustnet")?;
+    assert_eq!(m.groups()["value"].value(), "rustnet");
+    assert_eq!(regex.replace("a=1", "${value}=${key}")?, "1=a");
+    Ok(())
+}
+
 #[cfg(feature = "uri")]
 #[test]
 fn uri() -> rustnet::system::Result<()> {
