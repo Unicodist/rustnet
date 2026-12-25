@@ -3,7 +3,7 @@
 use crate::Key;
 use crate::encryptor::{Encryptor, random};
 use crate::errors::no_default_key;
-use crate::key_manager::{Clock, XmlKeyManager, braced};
+use crate::key_manager::{CLOCK_SKEW, Clock, XmlKeyManager, braced};
 use parking_lot::{Mutex, RwLock};
 use rustnet_extensions_logging_abstractions::{ILogger, log_debug, log_error, log_warning};
 use rustnet_system::{DateTimeOffset, Guid, Result, TimeSpan};
@@ -17,8 +17,6 @@ const PROPAGATION: TimeSpan = TimeSpan::from_dhms(2, 0, 0, 0);
 /// `KeyRingRefreshPeriod`: how often the stored keys are read again, at most.
 /// Less than the time above, so that no server misses a key.
 const REFRESH_PERIOD: TimeSpan = TimeSpan::from_dhms(1, 0, 0, 0);
-/// `MaxServerClockSkew`: how much the clocks of servers can differ.
-const CLOCK_SKEW: TimeSpan = TimeSpan::from_dhms(0, 0, 5, 0);
 /// How long to go on with the keys in memory when they can't be read again.
 const RETRY_PERIOD: TimeSpan = TimeSpan::from_dhms(0, 0, 2, 0);
 /// The same while no key can protect: it should end soon, but not every
@@ -567,41 +565,40 @@ mod tests {
     }
 
     #[test]
-    fn revoking_all_keys_before_a_date_keeps_the_later_ones() {
+    fn revoking_all_keys_covers_dates_that_are_not_exact() {
         let world = Arc::new(World::default());
         let server = world.server();
+        let is_revoked = |id| server.manager.get_all_keys().unwrap().iter().any(|key| key.id == id && key.revoked);
         default_of(&server);
+        // The replacement was made at 0, though it says 240.
         server.manager.revoke_all_keys(at(240), None).unwrap();
         let replacement = default_of(&server);
-        world.wait(100);
-        let ahead = world.server_ahead(true, 180).manager.create_new_key(at(100), at(5000)).unwrap();
-        let is_revoked = |id| server.manager.get_all_keys().unwrap().iter().any(|key| key.id == id && key.revoked);
-        assert!(is_revoked(ahead.id), "240 is still ahead");
-
-        // The replacement was made at 0, though it says 240.
-        server.manager.revoke_all_keys(at(0), None).unwrap();
-        assert!(!is_revoked(replacement));
-        world.wait(200);
+        world.wait(300);
         server.manager.revoke_all_keys(at(50), None).unwrap();
         assert!(is_revoked(replacement));
 
-        // One of a clock that is ahead.
+        // A key of a server whose clock is three minutes ahead.
         let key = world.server_ahead(true, 180).manager.create_new_key(at(300), at(5000)).unwrap();
         server.manager.revoke_all_keys(at(299), None).unwrap();
-        assert!(!is_revoked(key.id));
+        assert!(!is_revoked(key.id), "it is certainly newer");
+        world.seconds.store(1, Ordering::SeqCst);
         server.manager.revoke_all_keys(at(300), None).unwrap();
         assert!(is_revoked(key.id));
+        let next = default_of(&server);
+        assert!(!is_revoked(next));
     }
 
     #[test]
-    fn revoking_all_keys_does_nothing_if_they_cannot_be_read() {
+    fn revoking_all_keys_when_they_cannot_be_read() {
         let world = Arc::new(World::default());
         let server = world.server();
-        default_of(&server);
+        let first = default_of(&server);
+        world.wait(1);
         world.broken.store(true, Ordering::SeqCst);
         assert!(server.manager.revoke_all_keys(at(1), None).is_err());
         world.broken.store(false, Ordering::SeqCst);
-        assert!(!server.manager.get_all_keys().unwrap()[0].revoked);
+        assert!(server.current().unwrap().find(&first).unwrap().1, "what can be revoked is");
+        server.manager.revoke_all_keys(at(1), None).unwrap();
     }
 
     #[test]

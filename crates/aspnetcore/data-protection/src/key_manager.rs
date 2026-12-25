@@ -62,6 +62,9 @@ impl fmt::Debug for KeyManagementOptions {
     }
 }
 
+/// `MaxServerClockSkew`: how much the clocks of servers can differ.
+pub(crate) const CLOCK_SKEW: TimeSpan = TimeSpan::from_dhms(0, 0, 5, 0);
+
 /// The current time, which tests replace.
 pub(crate) type Clock = Arc<dyn Fn() -> DateTimeOffset + Send + Sync>;
 
@@ -197,11 +200,16 @@ impl XmlKeyManager {
     }
 
     /// `RevokeAllKeys(revocationDate, reason)`: revokes every key created
-    /// before `revocation_date`, for example after a break-in. With a date
-    /// that is ahead, the key that replaces them is still good. If this
-    /// fails, some keys may be revoked already: call it again.
+    /// before `revocation_date`, for example after a break-in.
+    ///
+    /// Also revokes existing keys that may have been, although their date
+    /// says otherwise: those created up to five minutes later, because the
+    /// clocks of servers differ, and one that replaced others after a
+    /// revocation with a date that was ahead. If this fails, some keys may
+    /// be revoked already: call it again with the same date.
     pub fn revoke_all_keys(&self, revocation_date: DateTimeOffset, reason: Option<&str>) -> Result<()> {
-        let dated_ahead = self.dated_ahead(revocation_date)?;
+        // Read first: a key made after the revocation is good.
+        let uncertain = self.keys_perhaps_before(revocation_date);
         log_information!(
             self.logger,
             event_id = 22,
@@ -213,26 +221,23 @@ impl XmlKeyManager {
         let time = revocation_date.to_universal_time().to_string_format("yyyyMMddTHHmmssfffffffZ")?;
         self.store_revocation(&element, &format!("revocation-{time}"))?;
         // Try all, whatever happens to one.
-        let results: Vec<_> = dated_ahead.into_iter().map(|id| self.revoke_key(id, reason)).collect();
+        let results: Vec<_> = uncertain?.into_iter().map(|id| self.revoke_key(id, reason)).collect();
         results.into_iter().collect()
     }
 
-    /// The keys that were made before `revocation_date` although their
-    /// creation date is not before it.
-    fn dated_ahead(&self, revocation_date: DateTimeOffset) -> Result<Vec<Guid>> {
+    /// The keys that a revocation of those created before `date` doesn't
+    /// cover, but that may have been made before it.
+    fn keys_perhaps_before(&self, date: DateTimeOffset) -> Result<Vec<Guid>> {
         let (keys, revoked_before) = self.read_keys()?;
-        let now = (self.clock)();
-        let is_dated_ahead = |key: &&Key| {
-            // The key ring gives a key that replaces others after a
-            // revocation with a date that is ahead that creation date.
-            let replacement = revoked_before == Some(key.creation_date);
+        let latest = date.add(CLOCK_SKEW).unwrap_or(DateTimeOffset::MAX_VALUE);
+        let uncertain = keys.iter().filter(|key| {
             !key.revoked
-                && key.creation_date >= revocation_date
-                && (replacement && key.activation_date < revocation_date
-                    // Whatever its date says, it exists now.
-                    || key.creation_date > now && revocation_date >= now)
-        };
-        Ok(keys.iter().filter(is_dated_ahead).map(|key| key.id).collect())
+                && key.creation_date >= date
+                // The key ring gives a replacement the date of the
+                // revocation if that is ahead.
+                && (key.creation_date <= latest || revoked_before == Some(key.creation_date))
+        });
+        Ok(uncertain.map(|key| key.id).collect())
     }
 
     fn store_revocation(&self, element: &str, friendly_name: &str) -> Result<()> {
