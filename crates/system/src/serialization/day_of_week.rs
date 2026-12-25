@@ -1,7 +1,7 @@
 //! `DayOfWeek` as `EnumConverter` treats an enum: a number in JSON, its
 //! name everywhere else.
 
-use super::{conversion_error, is_json, is_json_key};
+use super::{ENUM, conversion_error, is_json, is_json_key, is_text_json};
 use crate::{DayOfWeek, Result};
 use serde::de::{self, Deserialize, Deserializer, EnumAccess, VariantAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
@@ -16,9 +16,13 @@ const NAMES: &[&str] = &["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
 impl Serialize for DayOfWeek {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let index = *self as u32;
-        if is_json::<S::Error>() && !is_json_key::<S>() {
+        let (is_text_json, is_key) = (is_text_json::<S::Error>(), is_json_key::<S>());
+        if is_text_json && !is_key {
+            serializer.serialize_newtype_struct(ENUM, &index)
+        } else if is_json::<S::Error>() && !is_key {
             serializer.serialize_u32(index)
-        } else if serializer.is_human_readable() {
+        } else if serializer.is_human_readable() && !is_text_json {
+            // As a key of a dictionary, only a variant gets the key policy.
             serializer.serialize_str(NAMES[index as usize])
         } else {
             serializer.serialize_unit_variant("DayOfWeek", index, NAMES[index as usize])

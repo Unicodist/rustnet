@@ -13,7 +13,8 @@ use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
 use rustnet_entity_framework_core_relational::SqlExpression;
 use rustnet_entity_framework_core_relational::metadata::{RelationalModel, Table};
 use rustnet_entity_framework_core_relational::storage::{
-    BatchKind, DbBatch, DbCommand, DbConnection, IRelationalProvider, ISqlGenerationHelper, TransactionId,
+    BatchKind, DbBatch, DbCommand, DbConnection, IRelationalProvider, ISqlGenerationHelper, MethodArgument,
+    TransactionId,
 };
 use rustnet_extensions_logging_abstractions::log_warning;
 use rustnet_system::{Exception, ExceptionKind, Result};
@@ -100,7 +101,7 @@ impl IRelationalProvider for SqliteProvider {
         }
     }
 
-    fn translate_method(&self, method: Method, arguments: &[(DbType, SqlExpression)]) -> Option<SqlExpression> {
+    fn translate_method(&self, method: Method, arguments: &[MethodArgument<'_>]) -> Option<SqlExpression> {
         translate_method(method, arguments)
     }
 
@@ -122,7 +123,7 @@ impl IRelationalProvider for SqliteProvider {
     /// the texts of these don't sort like the values, and a large `u64` is
     /// stored as a negative number.
     fn is_ordered(&self, db_type: DbType) -> bool {
-        !matches!(db_type, DbType::DateTimeOffset | DbType::TimeSpan | DbType::UInt64)
+        !matches!(db_type, DbType::Decimal | DbType::DateTimeOffset | DbType::TimeSpan | DbType::UInt64)
     }
 
     /// `SQLITE_MAX_VARIABLE_NUMBER`
@@ -201,6 +202,7 @@ impl IRelationalProvider for SqliteProvider {
     fn exists<'a>(
         &'a self,
         connection: &'a dyn DbConnection,
+        _timeout: Duration,
         _token: &'a CancellationToken,
     ) -> DatabaseFuture<'a, bool> {
         Box::pin(async move {
@@ -232,8 +234,13 @@ impl IRelationalProvider for SqliteProvider {
     }
 
     /// Opening the connection has created the file.
-    fn create<'a>(&'a self, _: &'a dyn DbConnection, _: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    fn create<'a>(
+        &'a self,
+        _: &'a dyn DbConnection,
+        _: Duration,
+        _: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, bool> {
+        Box::pin(async { Ok(true) })
     }
 
     fn initialize<'a>(
