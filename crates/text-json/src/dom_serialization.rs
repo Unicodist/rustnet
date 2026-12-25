@@ -21,10 +21,21 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-/// The keys that `serde_json` gives the text of a raw value and, with its
-/// feature `arbitrary_precision`, of a number.
-const SERDE_JSON_RAW_VALUE_NAME: &str = "\"$serde_json::private::RawValue\"";
-const SERDE_JSON_NUMBER_NAME: &str = "\"$serde_json::private::Number\"";
+/// The number in the entries of an object, if `serde_json` made the object for
+/// one, which it does with its feature `arbitrary_precision`. Other formats may
+/// have passed it on.
+fn serde_json_number(entries: &str) -> Option<&str> {
+    let text = entries.strip_prefix("\"$serde_json::private::Number\":\"")?.strip_suffix('"')?;
+    let is_number = text.starts_with(|first: char| first == '-' || first.is_ascii_digit())
+        && scan::number(text.as_bytes(), 0).is_ok_and(|number| number.end == text.len());
+    is_number.then_some(text)
+}
+
+/// Whether the entries `A` are the text of a raw value of `serde_json`. The key
+/// alone doesn't tell, because it could come from the JSON that is read.
+fn is_serde_json_raw_value<A>() -> bool {
+    type_name::<A>().starts_with("serde_json::raw::")
+}
 
 /// How deep `serde_json` reads.
 const SERDE_JSON_MAX_DEPTH: usize = 128;
@@ -299,21 +310,20 @@ impl<'de> Visitor<'de> for Builder<'_> {
             let name = self.json.len();
             if entries.next_key_seed(Builder { json: self.json })?.is_none() {
                 self.json.truncate(end);
+                if let Some(number) = serde_json_number(&self.json[start..]).filter(|_| !is_own::<A::Error>()) {
+                    let number = number.to_owned();
+                    self.json.truncate(start - 1);
+                    self.json.push_str(&number);
+                    return Ok(());
+                }
                 self.json.push('}');
                 return Ok(());
             }
-            if name == start && is_serde_json::<A::Error>() {
-                let is_number = self.json[name..] == *SERDE_JSON_NUMBER_NAME;
-                if is_number || start == 1 && self.json[name..] == *SERDE_JSON_RAW_VALUE_NAME {
-                    let text: Cow<'_, str> = entries.next_value()?;
-                    // A raw value is the whole text, which is checked later.
-                    if is_number && !scan::number(text.as_bytes(), 0).is_ok_and(|number| number.end == text.len()) {
-                        return Err(de::Error::custom("the JSON number is invalid"));
-                    }
-                    self.json.truncate(start - 1);
-                    self.json.push_str(&text);
-                    return Ok(());
-                }
+            if is_serde_json_raw_value::<A>() {
+                let text: Cow<'_, str> = entries.next_value()?;
+                self.json.truncate(start - 1);
+                self.json.push_str(&text);
+                return Ok(());
             }
             match self.json.as_bytes()[name] {
                 b'"' => {}

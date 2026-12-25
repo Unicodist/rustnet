@@ -221,8 +221,13 @@ fn numbers_of_arbitrary_precision() {
     };
     const NUMBER: &str = "$serde_json::private::Number";
     assert_eq!(read(NUMBER, "1.50").unwrap().get_raw_text().unwrap(), "1.50");
-    assert!(read(NUMBER, "1,2").is_err());
-    assert!(read(NUMBER, "").is_err());
+    for text in ["1,2", "", "01", ".5", "-", "1\",\"b\":\"2"] {
+        assert_eq!(read(NUMBER, text).unwrap().value_kind(), JsonValueKind::Object, "{text}");
+    }
+    // Another format may have passed it on, with its own error.
+    let entries: MapDeserializer<'_, _, serde::de::value::Error> = MapDeserializer::new([(NUMBER, "1.50")].into_iter());
+    let number = <JsonElement as Deserialize>::deserialize(entries).unwrap();
+    assert_eq!(number.get_raw_text().unwrap(), "1.50");
     assert_eq!(read("a", "1").unwrap(), element(r#"{"a":"1"}"#));
     // JSON that happens to use the name is left as it is.
     #[derive(Deserialize)]
@@ -233,6 +238,13 @@ fn numbers_of_arbitrary_precision() {
     let json = r#"{"value":{"$serde_json::private::Number":"1"}}"#;
     let Untagged::Value { value } = JsonSerializer::deserialize(json).unwrap();
     assert_eq!(value.value_kind(), JsonValueKind::Object);
+    // The JSON in a string never takes the place of an object.
+    let object = r#"{"$serde_json::private::RawValue":"[1]"}"#;
+    let Untagged::Value { value } = serde_json::from_str(&format!(r#"{{"value":{object}}}"#)).unwrap();
+    assert_eq!(value.get_raw_text().unwrap(), object);
+    let map: serde_json::Map<String, serde_json::Value> =
+        [("$serde_json::private::RawValue".to_owned(), "[1]".into())].into_iter().collect();
+    assert_eq!(<JsonElement as Deserialize>::deserialize(map).unwrap().get_raw_text().unwrap(), object);
 }
 
 #[test]
