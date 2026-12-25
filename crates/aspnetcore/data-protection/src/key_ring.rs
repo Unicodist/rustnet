@@ -567,6 +567,44 @@ mod tests {
     }
 
     #[test]
+    fn revoking_all_keys_before_a_date_keeps_the_later_ones() {
+        let world = Arc::new(World::default());
+        let server = world.server();
+        default_of(&server);
+        server.manager.revoke_all_keys(at(240), None).unwrap();
+        let replacement = default_of(&server);
+        world.wait(100);
+        let ahead = world.server_ahead(true, 180).manager.create_new_key(at(100), at(5000)).unwrap();
+        let is_revoked = |id| server.manager.get_all_keys().unwrap().iter().any(|key| key.id == id && key.revoked);
+        assert!(is_revoked(ahead.id), "240 is still ahead");
+
+        // The replacement was made at 0, though it says 240.
+        server.manager.revoke_all_keys(at(0), None).unwrap();
+        assert!(!is_revoked(replacement));
+        world.wait(200);
+        server.manager.revoke_all_keys(at(50), None).unwrap();
+        assert!(is_revoked(replacement));
+
+        // One of a clock that is ahead.
+        let key = world.server_ahead(true, 180).manager.create_new_key(at(300), at(5000)).unwrap();
+        server.manager.revoke_all_keys(at(299), None).unwrap();
+        assert!(!is_revoked(key.id));
+        server.manager.revoke_all_keys(at(300), None).unwrap();
+        assert!(is_revoked(key.id));
+    }
+
+    #[test]
+    fn revoking_all_keys_does_nothing_if_they_cannot_be_read() {
+        let world = Arc::new(World::default());
+        let server = world.server();
+        default_of(&server);
+        world.broken.store(true, Ordering::SeqCst);
+        assert!(server.manager.revoke_all_keys(at(1), None).is_err());
+        world.broken.store(false, Ordering::SeqCst);
+        assert!(!server.manager.get_all_keys().unwrap()[0].revoked);
+    }
+
+    #[test]
     fn a_revoked_key_of_a_server_whose_clock_is_ahead() {
         let world = Arc::new(World::default());
         // An old key, which must not come back.

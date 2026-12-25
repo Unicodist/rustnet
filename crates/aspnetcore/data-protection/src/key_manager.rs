@@ -198,8 +198,10 @@ impl XmlKeyManager {
 
     /// `RevokeAllKeys(revocationDate, reason)`: revokes every key created
     /// before `revocation_date`, for example after a break-in. With a date
-    /// that is ahead, the key that replaces them is still good.
+    /// that is ahead, the key that replaces them is still good. If this
+    /// fails, some keys may be revoked already: call it again.
     pub fn revoke_all_keys(&self, revocation_date: DateTimeOffset, reason: Option<&str>) -> Result<()> {
+        let dated_ahead = self.dated_ahead(revocation_date)?;
         log_information!(
             self.logger,
             event_id = 22,
@@ -210,13 +212,27 @@ impl XmlKeyManager {
         let element = write_revocation(revocation_date, &Revoked::CreatedBefore(revocation_date), reason)?;
         let time = revocation_date.to_universal_time().to_string_format("yyyyMMddTHHmmssfffffffZ")?;
         self.store_revocation(&element, &format!("revocation-{time}"))?;
-        // A key that replaced others after a revocation with a date that is
-        // ahead has that creation date, so the date above may not cover it.
+        // Try all, whatever happens to one.
+        let results: Vec<_> = dated_ahead.into_iter().map(|id| self.revoke_key(id, reason)).collect();
+        results.into_iter().collect()
+    }
+
+    /// The keys that were made before `revocation_date` although their
+    /// creation date is not before it.
+    fn dated_ahead(&self, revocation_date: DateTimeOffset) -> Result<Vec<Guid>> {
+        let (keys, revoked_before) = self.read_keys()?;
         let now = (self.clock)();
-        for key in self.get_all_keys()?.iter().filter(|key| !key.revoked && key.creation_date > now) {
-            self.revoke_key(key.id, reason)?;
-        }
-        Ok(())
+        let is_dated_ahead = |key: &&Key| {
+            // The key ring gives a key that replaces others after a
+            // revocation with a date that is ahead that creation date.
+            let replacement = revoked_before == Some(key.creation_date);
+            !key.revoked
+                && key.creation_date >= revocation_date
+                && (replacement && key.activation_date < revocation_date
+                    // Whatever its date says, it exists now.
+                    || key.creation_date > now && revocation_date >= now)
+        };
+        Ok(keys.iter().filter(is_dated_ahead).map(|key| key.id).collect())
     }
 
     fn store_revocation(&self, element: &str, friendly_name: &str) -> Result<()> {
