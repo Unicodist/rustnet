@@ -60,12 +60,16 @@ pub mod system {
     pub mod text {
         pub use rustnet_system::{CompositeFormat, Decoder, Encoding, StringBuilder};
 
-        /// `System.Text.Json`: `JsonSerializer` and its options.
+        /// `System.Text.Json`: `JsonSerializer`, `JsonDocument`,
+        /// `Utf8JsonReader` and `Utf8JsonWriter`.
         #[cfg(feature = "text-json")]
         pub mod json {
             pub use rustnet_text_json::{
-                JsonCommentHandling, JsonExceptionExt, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling,
-                JsonSerializer, JsonSerializerOptions, JsonUnmappedMemberHandling,
+                ArrayEnumerator, JsonCommentHandling, JsonDocument, JsonDocumentOptions, JsonElement, JsonEncodedText,
+                JsonExceptionExt, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling, JsonNumberValue,
+                JsonProperty, JsonPropertyName, JsonReaderOptions, JsonReaderState, JsonSerializer,
+                JsonSerializerOptions, JsonStringValue, JsonTokenType, JsonUnmappedMemberHandling, JsonValueKind,
+                JsonWriterOptions, ObjectEnumerator, Utf8JsonReader, Utf8JsonWriter,
             };
         }
 

@@ -4,6 +4,9 @@
 //! implements serde's `Serialize` and `Deserialize` into JSON and back, with
 //! .NET's [`JsonSerializerOptions`] applied at run time.
 //!
+//! [`JsonDocument`] is for JSON without a type for it, and [`Utf8JsonReader`]
+//! and [`Utf8JsonWriter`] go token by token.
+//!
 //! ```
 //! use rustnet_text_json::{JsonSerializer, JsonSerializerOptions};
 //! use serde::{Deserialize, Serialize};
@@ -36,6 +39,10 @@
 //! | `JsonSerializerOptions.Web`, `.Strict` | [`JsonSerializerOptions::web`], [`strict`](JsonSerializerOptions::strict) |
 //! | `JsonNamingPolicy.CamelCase` | [`JsonNamingPolicy::CamelCase`] |
 //! | `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` | [`JavaScriptEncoder::UNSAFE_RELAXED_JSON_ESCAPING`] |
+//! | `JsonDocument.Parse(json)`, `JsonElement` | [`JsonDocument::parse`], [`JsonElement`] |
+//! | `new Utf8JsonReader(utf8Json)`, `new Utf8JsonWriter(stream)` | [`Utf8JsonReader::new`], [`Utf8JsonWriter::new`] |
+//! | `JsonSerializer.Serialize(writer, value)`, `Deserialize<T>(ref reader)` | [`JsonSerializer::serialize_to_writer`], [`deserialize_reader`](JsonSerializer::deserialize_reader) |
+//! | `JsonSerializer.SerializeToElement(value)`, `Deserialize<T>(element)` | [`JsonSerializer::serialize_to_element`], [`JsonElement::deserialize`] |
 //! | `JsonException.Path`, `.LineNumber`, `.BytePositionInLine` | [`JsonExceptionExt`] |
 //!
 //! ## Property names
@@ -88,6 +95,8 @@
 //! - A `Vec<u8>` is an array of numbers, as serde has it. Types that
 //!   serialize as bytes (`serde_bytes::ByteBuf`) are Base64 strings, like
 //!   .NET's `byte[]`.
+//! - `JsonElement::default()` is `Undefined`, and can't be written, but
+//!   [`JsonIgnoreCondition::WhenWritingDefault`] leaves it out.
 //! - Options are plain data and are never locked.
 
 #![forbid(unsafe_code)]

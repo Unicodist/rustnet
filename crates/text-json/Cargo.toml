@@ -1,6 +1,6 @@
 [package]
 name = "rustnet-text-json"
-description = "System.Text.Json for rustnet: JsonSerializer and JsonSerializerOptions (naming policies, indentation, number handling, comments), over serde."
+description = "System.Text.Json for rustnet: JsonSerializer and JsonSerializerOptions (naming policies, indentation, number handling, comments) over serde, JsonDocument, Utf8JsonReader and Utf8JsonWriter."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
