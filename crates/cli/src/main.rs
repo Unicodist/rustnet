@@ -3,6 +3,7 @@
 //! first use when the machine has none.
 
 mod commands;
+mod dev_certs;
 mod error;
 mod metadata;
 mod new;
@@ -15,6 +16,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::commands::{BuildArgs, FormatArgs, PackArgs, PublishArgs, RunArgs, TestArgs};
+use crate::dev_certs::DevCertsCommand;
 use crate::error::{CliError, CliResult};
 use crate::new::NewArgs;
 use crate::packages::{
@@ -76,6 +78,9 @@ enum Command {
     /// Add, remove or list project references (same as add/remove/list reference).
     #[command(subcommand)]
     Reference(ReferenceCommand),
+    /// Create and trust the certificate web apps use for HTTPS during development.
+    #[command(subcommand)]
+    DevCerts(DevCertsCommand),
     /// Manage the Rust toolchain rustnet uses.
     #[command(subcommand)]
     Sdk(SdkCommand),
@@ -171,6 +176,7 @@ fn dispatch(command: Command) -> CliResult {
         Command::List(ListCommand::Reference(args)) => packages::list_references(&args),
         Command::Package(command) => packages::run_package(&command),
         Command::Reference(command) => packages::run_reference(&command),
+        Command::DevCerts(DevCertsCommand::Https(args)) => dev_certs::https(&args),
         Command::Sdk(command) => sdk(command),
     }
 }
@@ -337,6 +343,9 @@ mod tests {
             &["rustnet", "add", "reference", "../Lib"],
             &["rustnet", "format", "--verify-no-changes"],
             &["rustnet", "pack", "-o", "nupkgs"],
+            &["rustnet", "dev-certs", "https", "-t"],
+            &["rustnet", "dev-certs", "https", "--check", "--trust", "-q"],
+            &["rustnet", "dev-certs", "https", "--export-path", "cert.pem", "--no-password"],
             &["rustnet", "sdk", "check"],
             &["rustnet", "sdk", "env"],
             &["rustnet", "--info"],

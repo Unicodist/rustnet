@@ -2,26 +2,29 @@
 
 // Most of this is for what the macro writes, and hidden from the docs.
 #![allow(missing_docs)]
-// `bind` has to say that its future is `Send`; see `AsResult::send`.
+// `bind` has to say that its future is `Send`, because the compiler can't tell
+// in the caller's `async` block that one is if a type in it has a lifetime, as
+// `&'static str` does (rust-lang/rust#110338).
 #![allow(clippy::manual_async_fn)]
 
 use crate::ApiBehaviorOptions;
 use crate::shape::{Kind, Shape, shape_of};
 use rustnet_aspnetcore_http::values::{BindFailure, ValueSource, from_fields, from_values};
 use rustnet_aspnetcore_http::{
-    BadHttpRequestExceptionExt, HttpContext, HttpTask, HttpValidationProblemDetails, IResult, ProblemDetails,
+    BadHttpRequestExceptionExt, HttpContext, HttpResult, HttpValidationProblemDetails, IResult, ProblemDetails,
     QueryCollection, Results, StatusCodes, object_result,
 };
-use rustnet_aspnetcore_routing::{IBindableFromHttpContext, ParameterBinder};
+use rustnet_aspnetcore_routing::{
+    ArgumentValues, EndpointArguments, EndpointParameter, IBindableFromHttpContext, ParameterBinder,
+};
 use rustnet_extensions_dependency_injection_abstractions::{FromServiceProvider, ServiceProviderExt};
 use rustnet_extensions_logging_abstractions::{ILoggerFactory, log_debug};
 use rustnet_extensions_options::IOptions;
 use rustnet_system::{Exception, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::future::{Future, ready};
+use std::future::Future;
 use std::marker::PhantomData;
-use std::pin::Pin;
 use std::sync::Arc;
 
 /// `BindingSource`: where the value of a parameter comes from.
@@ -50,6 +53,9 @@ pub struct ParameterDescriptor {
     /// The name in the request, which `BindingInfo.BinderModelName` or the
     /// parameter's own name gives.
     pub name: &'static str,
+    /// `Name`: the parameter's own name, which is its key in
+    /// [`ActionArguments`](crate::ActionArguments). Empty for a pattern.
+    pub argument_name: &'static str,
     /// `BindingInfo.BindingSource`
     pub binding_source: BindingSource,
     /// Whether the request may leave it out.
@@ -160,10 +166,12 @@ impl Bindable {
     pub fn describe<T: IBindableFromHttpContext>(
         self,
         name: &'static str,
+        argument_name: &'static str,
         _source: Option<BindingSource>,
     ) -> ParameterDescriptor {
         ParameterDescriptor {
             name,
+            argument_name,
             binding_source: BindingSource::Custom,
             is_optional: false,
             reads_body: T::READS_BODY,
@@ -196,7 +204,12 @@ impl Bindable {
 
 impl Value {
     /// `source` is where an attribute or the route says it comes from.
-    pub fn describe<T: ActionValue>(self, name: &'static str, source: Option<BindingSource>) -> ParameterDescriptor {
+    pub fn describe<T: ActionValue>(
+        self,
+        name: &'static str,
+        argument_name: &'static str,
+        source: Option<BindingSource>,
+    ) -> ParameterDescriptor {
         let Shape { kind, optional } = shape_of::<T>();
         let binding_source = source.unwrap_or(match kind {
             Kind::Simple => BindingSource::Query,
@@ -204,6 +217,7 @@ impl Value {
         });
         ParameterDescriptor {
             name,
+            argument_name,
             binding_source,
             is_optional: optional,
             reads_body: binding_source == BindingSource::Body,
@@ -232,10 +246,12 @@ impl Service {
     pub fn describe<T: FromServiceProvider>(
         self,
         name: &'static str,
+        argument_name: &'static str,
         _source: Option<BindingSource>,
     ) -> ParameterDescriptor {
         ParameterDescriptor {
             name,
+            argument_name,
             binding_source: BindingSource::Services,
             is_optional: false,
             reads_body: false,
@@ -253,14 +269,14 @@ impl Service {
     }
 }
 
-/// A request for an action.
+/// A request for an action, whose parameters are to be bound.
 #[derive(Debug)]
-pub struct ActionArguments {
+pub struct ActionRequest {
     pub context: HttpContext,
     action: Arc<ActionDescriptor>,
 }
 
-impl ActionArguments {
+impl ActionRequest {
     pub(crate) fn new(context: HttpContext, action: Arc<ActionDescriptor>) -> Self {
         Self { context, action }
     }
@@ -394,11 +410,7 @@ impl<'a> Binding<'a> {
     }
 
     /// Answers instead of the action, because parameters didn't bind.
-    pub fn refuse(self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
-        Box::pin(self.refuse_async())
-    }
-
-    async fn refuse_async(self) -> Result<()> {
+    pub fn refuse(self) -> Result<Refusal> {
         let context = self.context;
         if let Some(loggers) = context.request_services().get_service::<dyn ILoggerFactory>()? {
             let logger = loggers.create_logger("Microsoft.AspNetCore.Mvc.Infrastructure.ModelStateInvalidFilter");
@@ -416,7 +428,7 @@ impl<'a> Binding<'a> {
         }
         if self.unsupported_media_type {
             let result = Results::status_code(StatusCodes::STATUS_415_UNSUPPORTED_MEDIA_TYPE);
-            return respond(context.clone(), result).await;
+            return Ok(Refusal { result, order: Refusal::UNSUPPORTED_CONTENT_TYPE });
         }
         let errors = self.errors.into_iter().map(|(name, message)| (name, [message]));
         let mut problem = HttpValidationProblemDetails::new(errors);
@@ -425,7 +437,80 @@ impl<'a> Binding<'a> {
             Some(factory) => factory(context, problem),
             None => Results::validation_problem_with(problem),
         };
-        result.execute_async(context.clone()).await
+        Ok(Refusal { result, order: Refusal::MODEL_STATE_INVALID })
+    }
+}
+
+/// The answer to a request whose parameters didn't bind.
+#[derive(Debug)]
+pub struct Refusal {
+    pub(crate) result: HttpResult,
+    /// The order of the filter that answers in .NET.
+    pub(crate) order: i32,
+}
+
+impl Refusal {
+    /// `UnsupportedContentTypeFilter.Order`
+    const UNSUPPORTED_CONTENT_TYPE: i32 = -3000;
+    /// `ModelStateInvalidFilter.FilterOrder`
+    const MODEL_STATE_INVALID: i32 = -2000;
+}
+
+/// What came of binding the parameters of an action.
+#[derive(Debug)]
+pub enum Bound<A> {
+    Arguments(A),
+    Refused(Refusal),
+}
+
+/// The arguments of an action: `(first, (second, ()))`.
+pub trait ActionParameters: Sized + Send + 'static {
+    const COUNT: usize;
+
+    fn add_to(self, arguments: &mut EndpointArguments);
+    fn from_arguments(arguments: &mut ArgumentValues) -> Result<Self>;
+    fn add_descriptions(parameters: &mut Vec<EndpointParameter>);
+
+    fn into_arguments(self) -> EndpointArguments {
+        let mut arguments = EndpointArguments::with_capacity(Self::COUNT);
+        self.add_to(&mut arguments);
+        arguments
+    }
+
+    fn describe() -> Vec<EndpointParameter> {
+        let mut parameters = Vec::with_capacity(Self::COUNT);
+        Self::add_descriptions(&mut parameters);
+        parameters
+    }
+}
+
+impl ActionParameters for () {
+    const COUNT: usize = 0;
+
+    fn add_to(self, _: &mut EndpointArguments) {}
+
+    fn from_arguments(_: &mut ArgumentValues) -> Result<Self> {
+        Ok(())
+    }
+
+    fn add_descriptions(_: &mut Vec<EndpointParameter>) {}
+}
+
+impl<T: Send + 'static, Rest: ActionParameters> ActionParameters for (T, Rest) {
+    const COUNT: usize = 1 + Rest::COUNT;
+
+    fn add_to(self, arguments: &mut EndpointArguments) {
+        arguments.push(self.0);
+        self.1.add_to(arguments);
+    }
+
+    fn from_arguments(arguments: &mut ArgumentValues) -> Result<Self> {
+        Ok((arguments.next()?, Rest::from_arguments(arguments)?))
+    }
+
+    fn add_descriptions(parameters: &mut Vec<EndpointParameter>) {
+        parameters.push(EndpointParameter::of::<T>());
+        Rest::add_descriptions(parameters);
     }
 }
 
@@ -536,71 +621,58 @@ impl<T: Serialize + 'static> ReturnValue for T {}
 pub trait Thrown: Into<Exception> {}
 impl<E: Into<Exception>> Thrown for E {}
 
-// `send` returns a boxed future, and `bind` one that says it is `Send`, because
-// the compiler can't tell in the caller's `async` block that a future is
-// `Send` if a type in it has a lifetime, as `&'static str` does
-// (rust-lang/rust#110338).
-
 impl AsResult {
-    pub fn send<R: IResult + 'static>(self, result: R, context: HttpContext) -> HttpTask {
-        Box::pin(respond(context, result))
+    pub fn into_result<R: IResult + 'static>(self, result: R) -> Result<HttpResult> {
+        result.into_http_result()
     }
 }
 
 impl AsOption {
-    pub fn send<R: IResult + 'static>(self, result: Option<R>, context: HttpContext) -> HttpTask {
+    pub fn into_result<R: IResult + 'static>(self, result: Option<R>) -> Result<HttpResult> {
         match result {
-            Some(result) => AsResult.send(result, context),
-            None => AsValue.send((), context),
+            Some(result) => result.into_http_result(),
+            None => AsValue.into_result(()),
         }
     }
 }
 
-fn throw(error: impl Thrown) -> HttpTask {
-    Box::pin(ready(Err(error.into())))
-}
-
 impl AsTryOption {
-    pub fn send<R: IResult + 'static, E: Thrown>(self, result: Result<Option<R>, E>, context: HttpContext) -> HttpTask {
-        match result {
-            Ok(result) => AsOption.send(result, context),
-            Err(error) => throw(error),
-        }
+    pub fn into_result<R: IResult + 'static, E: Thrown>(self, result: Result<Option<R>, E>) -> Result<HttpResult> {
+        AsOption.into_result(result.map_err(Into::into)?)
     }
 }
 
 impl AsTryResult {
-    pub fn send<R: IResult + 'static, E: Thrown>(self, result: Result<R, E>, context: HttpContext) -> HttpTask {
-        match result {
-            Ok(result) => AsResult.send(result, context),
-            Err(error) => throw(error),
-        }
+    pub fn into_result<R: IResult + 'static, E: Thrown>(self, result: Result<R, E>) -> Result<HttpResult> {
+        result.map_err(Into::into)?.into_http_result()
     }
 }
 
 impl AsTryValue {
-    pub fn send<T: ReturnValue, E: Thrown>(self, value: Result<T, E>, context: HttpContext) -> HttpTask {
-        match value {
-            Ok(value) => AsValue.send(value, context),
-            Err(error) => throw(error),
-        }
+    pub fn into_result<T: ReturnValue, E: Thrown>(self, value: Result<T, E>) -> Result<HttpResult> {
+        AsValue.into_result(value.map_err(Into::into)?)
     }
 }
 
 impl AsValue {
-    pub fn send<T: ReturnValue>(self, value: T, context: HttpContext) -> HttpTask {
-        Box::pin(object_result(value).execute_async(context))
+    pub fn into_result<T: ReturnValue>(self, value: T) -> Result<HttpResult> {
+        Ok(object_result(value))
     }
 }
 
-/// Sends a result. `ClientErrorResultFilter`: an error status without
-/// anything else becomes `ProblemDetails`.
-async fn respond<R: IResult>(context: HttpContext, result: R) -> Result<()> {
-    let Some(status_code) = result.client_error_status_code() else { return result.execute_async(context).await };
-    if api_behavior(&context)?.suppress_map_client_errors {
-        return result.execute_async(context).await;
+/// `ClientErrorResultFilter`: an error status without anything else becomes
+/// `ProblemDetails`.
+pub(crate) fn map_client_error(context: &HttpContext, result: HttpResult) -> Result<HttpResult> {
+    let Some(status_code) = result.client_error_status_code() else { return Ok(result) };
+    if api_behavior(context)?.suppress_map_client_errors {
+        return Ok(result);
     }
     let mut problem = ProblemDetails::new().with_status(status_code);
     problem.extensions.set("traceId", context.trace_identifier());
-    Results::problem_with(problem).execute_async(context).await
+    Ok(Results::problem_with(problem))
+}
+
+/// Sends the result of an action without filters.
+pub(crate) async fn respond(context: HttpContext, result: HttpResult) -> Result<()> {
+    map_client_error(&context, result)?.execute_async(context).await
 }

@@ -1,0 +1,6 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<revocation version="1">
+  <revocationDate>2026-12-24T19:12:28.7453351Z</revocationDate>
+  <key id="3ffe0cf9-5b5c-45f9-8f5b-cafa896e0f7f" />
+  <reason>test &lt;reason&gt;</reason>
+</revocation>

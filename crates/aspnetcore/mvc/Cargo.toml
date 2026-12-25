@@ -22,5 +22,6 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 [dev-dependencies]
 rustnet-extensions-dependency-injection.workspace = true
 http = "1.1"
+parking_lot.workspace = true
 http-body-util = "0.1.2"
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }

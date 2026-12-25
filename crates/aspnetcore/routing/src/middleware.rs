@@ -40,7 +40,7 @@ pub trait EndpointRoutingApplicationBuilderExtensions: IApplicationBuilder {
                 Some(options) => options.value()?,
                 None => Arc::default(),
             };
-            let matcher = Arc::new(source.matcher(&options)?);
+            let matcher = Arc::new(source.matcher(&options, services)?);
             let logger = logger(services, "Microsoft.AspNetCore.Routing.EndpointRoutingMiddleware")?;
             Ok(RequestDelegate::from_boxed(move |context| match select(&matcher, &*logger, &context) {
                 Ok(()) => next.invoke(context),

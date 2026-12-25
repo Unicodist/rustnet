@@ -19,13 +19,24 @@ rustnet-aspnetcore-mvc.workspace = true
 rustnet-aspnetcore-routing.workspace = true
 rustnet-aspnetcore-server-kestrel.workspace = true
 rustnet-aspnetcore-cors.workspace = true
+rustnet-aspnetcore-static-files.workspace = true
+rustnet-aspnetcore-health-checks.workspace = true
 rustnet-aspnetcore-authentication.workspace = true
 rustnet-aspnetcore-authorization.workspace = true
 rustnet-extensions-logging-abstractions.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
+rustnet-aspnetcore-data-protection.workspace = true
+tempfile = "3"
 rustnet-aspnetcore-authentication-jwt-bearer.workspace = true
+rustnet-x509-certificates.workspace = true
+bytes = "1.7"
+h2 = "0.4"
+http = "1.1"
+rcgen = "0.13"
+rustls = { version = "0.23.20", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 rustnet-net-http.workspace = true
 rustnet-net-http-json.workspace = true
 serde = { workspace = true }

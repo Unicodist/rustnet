@@ -10,6 +10,7 @@
 //! | `HttpContext`, `HttpRequest`, `HttpResponse`, `ConnectionInfo` | [`HttpContext`], [`HttpRequest`], [`HttpResponse`], [`ConnectionInfo`] |
 //! | `RequestDelegate`, `IApplicationBuilder`, `ApplicationBuilder`, `IMiddleware` | [`RequestDelegate`], [`IApplicationBuilder`], [`ApplicationBuilder`], [`IMiddleware`] |
 //! | `IHeaderDictionary`, `IQueryCollection`, `RouteValueDictionary` | [`HeaderDictionary`], [`QueryCollection`], [`RouteValueDictionary`] |
+//! | `Request.Cookies`, `Response.Cookies`, `CookieOptions` | [`HttpRequest::cookies`], [`HttpResponse::cookies`], [`CookieOptions`] |
 //! | `PathString`, `QueryString`, `HostString` | [`PathString`], [`QueryString`], [`HostString`] |
 //! | `HttpRequest.Body` | [`RequestBody`] |
 //! | `Endpoint`, `EndpointMetadataCollection` | [`Endpoint`], [`EndpointMetadataCollection`] |
@@ -31,6 +32,8 @@
 //!   a server hands over a request.
 //! - A header, query or route value is a `String`; repeated ones are read
 //!   with `get_values` instead of `StringValues`.
+//! - A cookie's `domain` and `path` can't contain `;`, which in .NET adds
+//!   attributes to the cookie.
 //! - A problem's `traceId` is the request's `TraceIdentifier`: there is no
 //!   `System.Diagnostics.Activity` to take a W3C trace id from.
 //! - The names in JSON come from `serde` attributes
@@ -46,6 +49,7 @@ mod body;
 mod builder;
 mod collections;
 mod context;
+mod cookies;
 mod endpoint;
 mod error;
 mod headers;
@@ -65,6 +69,7 @@ pub use collections::{QueryCollection, RouteValueDictionary};
 pub use context::{
     ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary, RequestServicesScope,
 };
+pub use cookies::{CookieOptions, RequestCookieCollection, ResponseCookies, SameSiteMode};
 pub use endpoint::{
     AllowAnonymousAttribute, AuthorizeAttribute, DisableCorsAttribute, EnableCorsAttribute, Endpoint,
     EndpointMetadataCollection,
