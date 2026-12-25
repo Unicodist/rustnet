@@ -22,6 +22,22 @@ struct Message {
     message: String,
 }
 
+#[derive(Injectable)]
+struct ItemsController;
+
+#[api_controller]
+#[route("[controller]")]
+impl ItemsController {
+    #[http_get("{id}")]
+    fn get(&self, id: u32) -> Message {
+        Message { id, message: "hello".into() }
+    }
+    #[http_post]
+    async fn echo(&self, message: Message) -> Message {
+        message
+    }
+}
+
 const GET: &str = "GET /plaintext HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nUser-Agent: bench\r\n\r\n";
 /// 4 KiB, served from the web root (the other server has it in memory).
 const FILE: &str = "GET /file.txt HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nUser-Agent: bench\r\n\r\n";
@@ -76,7 +92,7 @@ async fn start_hyper() -> SocketAddr {
     address
 }
 
-async fn start_rustnet() -> (WebApplication, SocketAddr) {
+async fn start_rustnet(controllers: bool) -> (WebApplication, SocketAddr) {
     let web_root = std::env::temp_dir().join(format!("rustnet-bench-{}", std::process::id()));
     std::fs::create_dir_all(&web_root).unwrap();
     std::fs::write(web_root.join("file.txt"), file()).unwrap();
@@ -89,8 +105,12 @@ async fn start_rustnet() -> (WebApplication, SocketAddr) {
     let app = builder.build().unwrap();
     app.use_static_files();
     app.map_get("/plaintext", || "Hello, World!");
-    app.map_get("/items/{id}", |FromRoute(id): FromRoute<u32>| Json(Message { id, message: "hello".into() }));
-    app.map_post("/items", async |FromBody(message): FromBody<Message>| Json(message));
+    if controllers {
+        app.map_controllers();
+    } else {
+        app.map_get("/items/{id}", |FromRoute(id): FromRoute<u32>| Json(Message { id, message: "hello".into() }));
+        app.map_post("/items", async |FromBody(message): FromBody<Message>| Json(message));
+    }
     app.start_async().await.unwrap();
     let address = app.urls().to_vec()[0].strip_prefix("http://").unwrap().parse().unwrap();
     (app, address)
@@ -115,12 +135,13 @@ async fn response_size(address: SocketAddr, request: &str) -> usize {
 fn servers(c: &mut Criterion) {
     let runtime = Runtime::new().unwrap();
     let hyper = runtime.block_on(start_hyper());
-    let (_app, rustnet) = runtime.block_on(start_rustnet());
+    let (_app, rustnet) = runtime.block_on(start_rustnet(false));
+    let (_controllers_app, controllers) = runtime.block_on(start_rustnet(true));
     for (name, request) in [("plaintext", GET), ("route_and_json", JSON), ("post_json", POST), ("static_file", FILE)] {
         for pipelined in [1, 16] {
             let mut group = c.benchmark_group(format!("web/{name}/{pipelined}"));
             group.throughput(Throughput::Elements(pipelined as u64));
-            for (server, address) in [("hyper", hyper), ("rustnet", rustnet)] {
+            for (server, address) in [("hyper", hyper), ("rustnet", rustnet), ("controllers", controllers)] {
                 let size = runtime.block_on(response_size(address, request));
                 let requests = request.repeat(pipelined);
                 let mut responses = vec![0; size * pipelined];

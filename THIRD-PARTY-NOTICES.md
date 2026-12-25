@@ -31,10 +31,17 @@ behavior, log messages and event ids of its default factory and handlers.
 Modeled on in `crates/aspnetcore`: `HttpContext`, the middleware pipeline,
 route template parsing and precedence, minimal-API parameter binding,
 `WebApplication`, error handling (`Microsoft.AspNetCore.Diagnostics`,
-`ProblemDetails`), Kestrel, the static file middleware (with its table of
-content types) and health checks (also in
-`crates/extensions/diagnostics-health-checks`), for their behavior, defaults,
-log messages and event ids. The same license applies.
+`ProblemDetails`), Kestrel, authentication, JWT bearer tokens,
+authorization, the static file middleware (with its table of content types)
+and health checks (also in `crates/extensions/diagnostics-health-checks`), for
+their behavior, defaults, log messages and event ids. The same license applies.
+
+## Microsoft.IdentityModel (https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet)
+
+Modeled on in `crates/identity-model`: the behavior, defaults, claim type map
+and error messages of `Microsoft.IdentityModel.Tokens` and
+`Microsoft.IdentityModel.JsonWebTokens`. Copyright (c) Microsoft Corporation,
+under the MIT license; the same terms apply.
 
 ```
 The MIT License (MIT)

@@ -162,6 +162,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
 dependencies = [
  "aws-lc-sys",
+ "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -963,6 +964,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inventory"
+version = "0.3.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e1441be27a32db5bbd5cc938e6f105fb6b3b89a00b89640c85faed43d1287fe"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1414,7 +1424,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -1507,7 +1517,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -1527,6 +1537,7 @@ dependencies = [
  "num-bigint",
  "rust_decimal",
  "rustnet-aspnetcore",
+ "rustnet-aspnetcore-authentication-jwt-bearer",
  "rustnet-collections",
  "rustnet-collections-concurrent",
  "rustnet-collections-immutable",
@@ -1575,9 +1586,13 @@ name = "rustnet-aspnetcore"
 version = "0.1.0"
 dependencies = [
  "parking_lot",
+ "rustnet-aspnetcore-authentication",
+ "rustnet-aspnetcore-authentication-jwt-bearer",
+ "rustnet-aspnetcore-authorization",
  "rustnet-aspnetcore-diagnostics",
  "rustnet-aspnetcore-health-checks",
  "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-mvc",
  "rustnet-aspnetcore-routing",
  "rustnet-aspnetcore-server-kestrel",
  "rustnet-aspnetcore-static-files",
@@ -1591,6 +1606,68 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-authentication"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "parking_lot",
+ "rustnet-aspnetcore-http",
+ "rustnet-extensions-configuration-abstractions",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-security-claims",
+ "rustnet-system",
+ "rustnet-threading",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-authentication-jwt-bearer"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "http",
+ "http-body-util",
+ "parking_lot",
+ "rustnet-aspnetcore-authentication",
+ "rustnet-aspnetcore-authorization",
+ "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-routing",
+ "rustnet-extensions-configuration",
+ "rustnet-extensions-configuration-abstractions",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-extensions-primitives",
+ "rustnet-identity-model",
+ "rustnet-security-claims",
+ "rustnet-system",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-authorization"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "http-body-util",
+ "parking_lot",
+ "rustnet-aspnetcore-authentication",
+ "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-routing",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-security-claims",
+ "rustnet-system",
  "tokio",
 ]
 
@@ -1644,6 +1721,7 @@ dependencies = [
  "rustnet-extensions-dependency-injection-abstractions",
  "rustnet-extensions-logging-abstractions",
  "rustnet-extensions-options",
+ "rustnet-security-claims",
  "rustnet-system",
  "rustnet-threading",
  "rustnet-uri",
@@ -1651,6 +1729,36 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-mvc"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "http-body-util",
+ "inventory",
+ "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-mvc-macros",
+ "rustnet-aspnetcore-routing",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-system",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-mvc-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2126,6 +2234,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-identity-model"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "criterion",
+ "pem",
+ "rustnet-security-claims",
+ "rustnet-system",
+ "serde_json",
+]
+
+[[package]]
 name = "rustnet-io"
 version = "0.1.0"
 dependencies = [
@@ -2209,6 +2330,10 @@ version = "0.1.0"
 dependencies = [
  "rustnet-system",
 ]
+
+[[package]]
+name = "rustnet-security-claims"
+version = "0.1.0"
 
 [[package]]
 name = "rustnet-system"
@@ -2756,6 +2881,12 @@ checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
 dependencies = [
  "tinyvec",
 ]
+
+[[package]]
+name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
 
 [[package]]
 name = "untrusted"

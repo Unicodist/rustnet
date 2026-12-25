@@ -37,6 +37,9 @@
 //! | `app.MapGet`, `app.MapGroup`, ... | [`IEndpointRouteBuilder`] |
 //! | `app.UseStaticFiles()`, `app.MapFallbackToFile(...)` | [`StaticFilesApplicationBuilderExtensions`], [`StaticFilesEndpointRouteBuilderExtensions`] |
 //! | `services.AddHealthChecks()`, `app.MapHealthChecks(...)` | [`HealthCheckServiceCollectionExtensions`], [`HealthCheckEndpointRouteBuilderExtensions`] |
+//! | `builder.Services.AddControllers()`, `app.MapControllers()`, `[ApiController]` | [`MvcServiceCollectionExtensions`], [`ControllerEndpointRouteBuilderExtensions`], [`#[api_controller]`](api_controller) |
+//! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
+//! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
 //!
 //! ## Addresses
@@ -54,6 +57,22 @@
 //! directory by default), or the `webroot` setting (`--webroot`,
 //! `ASPNETCORE_WEBROOT`). A directory named by the setting is created if it
 //! doesn't exist.
+//!
+//! ## Who may use an endpoint
+//!
+//! ```
+//! use rustnet_aspnetcore::*;
+//!
+//! # fn main() -> rustnet_system::Result<()> {
+//! let mut builder = WebApplication::create_builder();
+//! builder.authentication(); // and its schemes, such as `.add_jwt_bearer()`
+//! builder.services.add_authorization();
+//! let app = builder.build()?;
+//! app.map_get("/me", |user: ClaimsPrincipal| async move { user.name().unwrap_or("?").to_owned() }).require_authorization();
+//! # Ok(()) }
+//! ```
+//!
+//! JWT bearer tokens are in `rustnet-aspnetcore-authentication-jwt-bearer`.
 //!
 //! ## Errors
 //!
@@ -93,9 +112,14 @@ mod web_host_service;
 
 pub use application::{ServerAddresses, WebApplication};
 pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplicationOptions};
+pub use rustnet_aspnetcore_authentication::*;
+pub use rustnet_aspnetcore_authorization::*;
 pub use rustnet_aspnetcore_diagnostics::*;
 pub use rustnet_aspnetcore_health_checks::*;
 pub use rustnet_aspnetcore_http::*;
+#[doc(hidden)]
+pub use rustnet_aspnetcore_mvc::__mvc;
+pub use rustnet_aspnetcore_mvc::*;
 pub use rustnet_aspnetcore_routing::*;
 pub use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
 pub use rustnet_aspnetcore_static_files::*;

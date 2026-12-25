@@ -3,6 +3,10 @@
 use crate::web_host_service::Pipeline;
 use crate::{WebApplicationBuilder, WebApplicationOptions};
 use parking_lot::Mutex;
+use rustnet_aspnetcore_authentication::{AuthAppBuilderExtensions, AuthenticationAdded, AuthenticationSchemeProvider};
+use rustnet_aspnetcore_authorization::{
+    AuthorizationAdded, AuthorizationAppBuilderExtensions, IAuthorizationPolicyProvider,
+};
 use rustnet_aspnetcore_diagnostics::DeveloperExceptionPageExtensions;
 use rustnet_aspnetcore_http::{ApplicationBuilder, IApplicationBuilder, RequestDelegate};
 use rustnet_aspnetcore_routing::{
@@ -12,7 +16,7 @@ use rustnet_aspnetcore_routing::{
 use rustnet_aspnetcore_static_files::IWebHostEnvironment;
 use rustnet_extensions_hosting::{
     Host, HostEnvironmentEnvExtensions, HostingAbstractionsHostExtensions, HostingFuture, IConfiguration, IHost,
-    IHostApplicationLifetime, ILogger, IServiceProvider, ServiceProvider,
+    IHostApplicationLifetime, ILogger, IServiceProvider, ServiceProvider, ServiceProviderExt,
 };
 use rustnet_system::Result;
 use rustnet_threading::{CancellationToken, Task};
@@ -38,8 +42,11 @@ use std::sync::Arc;
 /// ```
 ///
 /// Routing runs before the middleware and endpoints run after it, unless
-/// `use_routing` is called to place it. In the Development environment, the
-/// developer exception page comes before both. Dropping the application is its
+/// `use_routing` is called to place it. After routing come authentication and
+/// authorization, if `add_authentication` and `add_authorization` were called
+/// on the services. An application that calls `use_routing` must also call
+/// `use_authentication` and `use_authorization` after it. In the Development
+/// environment, the developer exception page comes first. Dropping the application is its
 /// `Dispose`.
 pub struct WebApplication {
     // Dropped before the host: the pipeline holds services.
@@ -212,16 +219,37 @@ impl WebApplication {
             outer.use_developer_exception_page();
         }
         if self.routes.data_source().count() == 0 {
-            return outer.build_with(services, self.builder.build(services)?);
+            self.use_auth(&outer, services)?;
+            let inner = self.builder.build(services)?;
+            return outer.build_with(services, inner);
         }
         if self.builder.property::<RoutingAdded>().is_none() {
             outer.use_routing();
         }
+        self.use_auth(&outer, services)?;
         // The builder's own components, between routing and endpoints.
         let end = ApplicationBuilder::new();
         end.use_endpoints();
         let inner = self.builder.build_with(services, end.build(services)?)?;
         outer.build_with(services, inner)
+    }
+
+    /// Adds authentication and authorization to `outer` if the application
+    /// has their services and doesn't place them itself.
+    fn use_auth(&self, outer: &ApplicationBuilder, services: &dyn IServiceProvider) -> Result<()> {
+        let authorize = self.builder.property::<AuthorizationAdded>().is_none()
+            && services.get_service::<dyn IAuthorizationPolicyProvider>()?.is_some();
+        // Authorization needs to know the user, so authentication also goes
+        // before one added here; a second one costs nothing.
+        if services.get_service::<AuthenticationSchemeProvider>()?.is_some()
+            && (authorize || self.builder.property::<AuthenticationAdded>().is_none())
+        {
+            outer.use_authentication();
+        }
+        if authorize {
+            outer.use_authorization();
+        }
+        Ok(())
     }
 }
 
