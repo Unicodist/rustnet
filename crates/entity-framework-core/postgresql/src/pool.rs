@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use rustnet_system::{Exception, ExceptionKind, Result};
 use rustnet_threading::CancellationToken;
 use tokio::runtime::{Handle, Id};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use crate::connection_string::NpgsqlConnectionStringBuilder;
 use crate::connector::Target;
@@ -32,8 +32,9 @@ struct Idle {
     /// Counts how often the pool was cleared. A connection that is older
     /// doesn't come back.
     generation: u64,
-    /// Has read the certificates, which can be replaced later.
-    target: Option<Arc<Target>>,
+    /// Has read the certificates, once for all connections. A new cell reads
+    /// them again, because they can be replaced.
+    target: Arc<OnceCell<Arc<Target>>>,
 }
 
 pub(crate) struct Pool {
@@ -127,7 +128,7 @@ impl Pool {
             None => permit.await,
         };
         let permit = permit.map_err(|e| Exception::invalid_operation(e.to_string()))?;
-        let (generation, target) = {
+        let (generation, cell) = {
             let mut idle = self.idle.lock();
             while let Some(session) = idle.sessions.pop() {
                 if !self.is_too_old(&session) && session.unpark() {
@@ -138,21 +139,15 @@ impl Pool {
             (idle.generation, idle.target.clone())
         };
         let open = async {
-            let target = match target {
-                Some(target) => target,
-                None => {
-                    let target = Target::new(self.settings.clone()).await?;
-                    let mut idle = self.idle.lock();
-                    if idle.generation == generation {
-                        idle.target = Some(target.clone());
-                    }
-                    target
-                }
-            };
+            let target = cell.get_or_try_init(|| Target::new(self.settings.clone())).await?.clone();
             let connector = target.open().await.inspect_err(|_| {
                 // Perhaps a certificate has expired, and there is a new one.
                 if self.settings.root_certificate.is_some() || self.settings.ssl_certificate.is_some() {
-                    self.idle.lock().target = None;
+                    // Unless another connection has noticed it before.
+                    let mut idle = self.idle.lock();
+                    if Arc::ptr_eq(&idle.target, &cell) {
+                        idle.target = Arc::default();
+                    }
                 }
             })?;
             Ok::<_, Exception>((target, connector))
@@ -185,7 +180,7 @@ impl Pool {
         let mut idle = self.idle.lock();
         idle.generation += 1;
         idle.sessions.clear();
-        idle.target = None;
+        idle.target = Arc::default();
     }
 
     /// `ClearPool`: closes the connections that aren't used. Those that are
