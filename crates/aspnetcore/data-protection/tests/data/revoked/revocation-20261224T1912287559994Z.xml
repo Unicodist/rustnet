@@ -1,0 +1,7 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<revocation version="1">
+  <revocationDate>2026-12-24T19:12:28.7559994Z</revocationDate>
+  <!-- All keys created before the revocation date are revoked. -->
+  <key id="*" />
+  <reason>all</reason>
+</revocation>

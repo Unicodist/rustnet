@@ -4,7 +4,7 @@ use crate::headers::content_length;
 use crate::values::{self, ValueSource};
 use crate::{
     Endpoint, HeaderDictionary, HostString, PathString, QueryCollection, QueryString, RequestBody,
-    RouteValueDictionary, StatusCodes,
+    RequestCookieCollection, ResponseCookies, RouteValueDictionary, StatusCodes,
 };
 use bytes::{Bytes, BytesMut};
 use http::header::{CONTENT_TYPE, HOST, HeaderMap, HeaderValue, LOCATION};
@@ -589,6 +589,11 @@ impl HttpRequest {
         HeaderDictionary { context: self.context.clone(), response: false }
     }
 
+    /// `Cookies`: the parsed `Cookie` headers.
+    pub fn cookies(&self) -> RequestCookieCollection {
+        self.headers().with_map(RequestCookieCollection::from_headers)
+    }
+
     /// `ContentType`
     pub fn content_type(&self) -> Option<String> {
         self.headers().get(CONTENT_TYPE.as_str())
@@ -729,6 +734,11 @@ impl HttpResponse {
     /// `Headers`
     pub fn headers(&self) -> HeaderDictionary {
         HeaderDictionary { context: self.context.clone(), response: true }
+    }
+
+    /// `Cookies`: sets and deletes cookies in the client.
+    pub fn cookies(&self) -> ResponseCookies {
+        ResponseCookies { context: self.context.clone() }
     }
 
     /// `ContentType`
