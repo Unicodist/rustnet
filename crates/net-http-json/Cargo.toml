@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 rustnet-system = { workspace = true, features = ["json"] }
+rustnet-text-json.workspace = true
 rustnet-threading.workspace = true
 rustnet-net-http.workspace = true
 rustnet-uri = { workspace = true, features = ["serde"] }

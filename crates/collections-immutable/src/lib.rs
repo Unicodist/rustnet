@@ -38,6 +38,8 @@ mod array;
 mod dictionary;
 mod errors;
 mod list;
+#[cfg(feature = "serde")]
+mod serialization;
 mod set;
 mod stack_queue;
 

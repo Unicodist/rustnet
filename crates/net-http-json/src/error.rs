@@ -9,54 +9,6 @@ const PATH: &str = "Path";
 const LINE: &str = "LineNumber";
 const BYTE: &str = "BytePositionInLine";
 
-/// The properties of a `JsonException`, on any [`Exception`]: where in the
-/// JSON text reading it failed. All are `None` on other exceptions.
-///
-/// ```
-/// use rustnet_net_http::{HttpContent, StringContent};
-/// use rustnet_net_http_json::{HttpContentJsonExtensions, JsonExceptionExt};
-/// use rustnet_system::ExceptionKind;
-///
-/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-/// let mut content: HttpContent = StringContent::new("[1, 2, \"x\"]").into();
-/// let ex = content.read_from_json_async::<Vec<i32>>().await.unwrap_err();
-/// assert_eq!(ex.kind(), &ExceptionKind::JsonException);
-/// assert_eq!(ex.path(), Some("$[2]"));
-/// assert_eq!((ex.line_number(), ex.byte_position_in_line()), (Some(0), Some(10)));
-/// # });
-/// ```
-pub trait JsonExceptionExt {
-    /// `Path`: the value that failed, such as `$.items[3].name`.
-    fn path(&self) -> Option<&str>;
-
-    /// `LineNumber`, from 0.
-    fn line_number(&self) -> Option<u64>;
-
-    /// `BytePositionInLine`, from 0: how much of the line had been read.
-    fn byte_position_in_line(&self) -> Option<u64>;
-}
-
-fn data<'a>(ex: &'a Exception, key: &str) -> Option<&'a str> {
-    if ex.kind() != &ExceptionKind::JsonException {
-        return None;
-    }
-    ex.data().iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
-}
-
-impl JsonExceptionExt for Exception {
-    fn path(&self) -> Option<&str> {
-        data(self, PATH)
-    }
-
-    fn line_number(&self) -> Option<u64> {
-        data(self, LINE)?.parse().ok()
-    }
-
-    fn byte_position_in_line(&self) -> Option<u64> {
-        data(self, BYTE)?.parse().ok()
-    }
-}
-
 /// A place in JSON text, from 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Position {

@@ -1,0 +1,24 @@
+[package]
+name = "rustnet-text-json"
+description = "System.Text.Json for rustnet: JsonSerializer and JsonSerializerOptions (naming policies, indentation, number handling, comments), over serde."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system = { workspace = true, features = ["serde"] }
+serde.workspace = true
+# The shortest digits of a float and the digits of an integer.
+itoa = "1"
+zmij = "1"
+
+[dev-dependencies]
+rustnet-collections = { workspace = true, features = ["serde"] }
+rustnet-collections-concurrent = { workspace = true, features = ["serde"] }
+rustnet-collections-immutable = { workspace = true, features = ["serde"] }
+rustnet-uri = { workspace = true, features = ["serde"] }
+# raw_value: serde_json's own types work in rustnet's serializer too.
+serde_json = { version = "1", features = ["raw_value"] }
+serde_bytes = "0.11"

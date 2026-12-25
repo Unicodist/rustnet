@@ -39,6 +39,8 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features serde -- -D warnings
           cargo clippy -p rustnet --no-default-features --features json -- -D warnings
           cargo test -p rustnet-system --lib --features serde serialization
+          cargo clippy -p rustnet --no-default-features --features text-json -- -D warnings
+          cargo test -p rustnet-collections -p rustnet-collections-immutable -p rustnet-collections-concurrent --lib --features serde serialization
           cargo clippy -p rustnet --no-default-features --features collections -- -D warnings
           cargo clippy -p rustnet --no-default-features --features io -- -D warnings
           cargo clippy -p rustnet --no-default-features --features uri -- -D warnings
@@ -53,6 +55,7 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features efcore -- -D warnings
           cargo clippy -p rustnet --no-default-features --features efcore-in-memory -- -D warnings
           cargo clippy -p rustnet --no-default-features --features efcore-sqlite -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features efcore-postgresql -- -D warnings
           cargo clippy -p rustnet --no-default-features --features dependency-injection -- -D warnings
           cargo clippy -p rustnet --no-default-features --features primitives -- -D warnings
           cargo clippy -p rustnet --no-default-features --features options -- -D warnings
@@ -79,6 +82,41 @@ jobs:
       - run: cargo doc --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+
+  # The oldest and the newest version that is supported.
+  postgresql:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [14, 18]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start PostgreSQL ${{ matrix.version }}
+        run: |
+          docker run --detach --name postgres --publish 5432:5432 --user postgres \
+            --volume "$PWD/crates/entity-framework-core/postgresql/tests/start-server.sh:/start-server.sh:ro" \
+            postgres:${{ matrix.version }} bash /start-server.sh /tmp/server
+          for _ in $(seq 60); do
+            if docker exec postgres pg_isready --host localhost --quiet; then break; fi
+            sleep 1
+          done
+          docker exec postgres pg_isready --host localhost || { docker logs postgres; exit 1; }
+          docker cp postgres:/tmp/server/certificates "$RUNNER_TEMP/certificates"
+      - name: Test the PostgreSQL provider
+        run: cargo test -p rustnet-entity-framework-core-postgresql
+        env:
+          RUSTNET_TEST_POSTGRES: Host=localhost;Username=postgres;Password=postgres
+          RUSTNET_TEST_POSTGRES_CERTIFICATES: ${{ runner.temp }}/certificates
+      - name: The example
+        run: cargo run -p rustnet --example entity_framework_core_postgresql --features efcore-postgresql,logging-console
+        env:
+          CONNECTION_STRING: Host=localhost;Database=blogs;Username=postgres;Password=postgres
+      - name: The server's log
+        if: failure()
+        run: docker logs --tail 200 postgres
 
   wasm:
     runs-on: ubuntu-latest
