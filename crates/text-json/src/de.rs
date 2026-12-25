@@ -1,9 +1,12 @@
 //! Reads JSON with the options.
 
+use crate::document::{Data, duplicate_message};
 use crate::error::{Code, Error, Result, Segment};
 use crate::naming::upper;
 use crate::reader::{RawString, Reader};
-use crate::{JsonNumberHandling, JsonSerializerOptions, JsonUnmappedMemberHandling, NUMBER, SERDE_JSON_RAW_VALUE};
+use crate::{
+    ELEMENT, JsonNumberHandling, JsonSerializerOptions, JsonUnmappedMemberHandling, NUMBER, SERDE_JSON_RAW_VALUE,
+};
 use rustnet_system::Convert;
 use serde::Deserialize;
 use serde::de::value::{BorrowedStrDeserializer, StrDeserializer};
@@ -25,6 +28,24 @@ pub(crate) struct Deserializer<'de, 'o> {
 impl<'de, 'o> Deserializer<'de, 'o> {
     pub(crate) fn new(json: &'de str, options: &'o JsonSerializerOptions) -> Self {
         Self { reader: Reader::new(json, options), options, names: Vec::new() }
+    }
+
+    /// Goes on with `reader`.
+    #[cfg(feature = "threading")]
+    pub(crate) fn resume(reader: Reader<'de>, options: &'o JsonSerializerOptions) -> Self {
+        Self { reader, options, names: Vec::new() }
+    }
+
+    #[cfg(feature = "threading")]
+    pub(crate) fn reader(&mut self) -> &mut Reader<'de> {
+        &mut self.reader
+    }
+
+    /// The error for a value that is not the array of elements `T` it should
+    /// be.
+    #[cfg(feature = "threading")]
+    pub(crate) fn not_an_array<T>(&mut self) -> Error {
+        self.mismatch(shown_name::<Vec<T>>())
     }
 
     /// Reads the whole text as one value.
@@ -165,6 +186,18 @@ impl<'de, 'o> Deserializer<'de, 'o> {
     fn raw_value<V: Visitor<'de>>(&mut self, visitor: V) -> Result<V::Value> {
         let text = self.reader.skip_value()?;
         visitor.visit_map(RawValue { text: Some(self.reader.clean(text)) })
+    }
+
+    /// Hands the text of the next value to a `JsonElement`.
+    fn element<V: Visitor<'de>>(&mut self, visitor: V) -> Result<V::Value> {
+        let json = self.reader.skip_value()?;
+        if !self.options.allow_duplicate_properties {
+            let data = Data::parse_valid(json.to_owned()).map_err(de::Error::custom)?;
+            if let Some(name) = data.duplicate() {
+                return Err(de::Error::custom(duplicate_message(&name)));
+            }
+        }
+        visitor.visit_borrowed_str(json)
     }
 
     /// Reads the text of a number for a `Decimal`.
@@ -371,6 +404,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de, '_> {
     fn deserialize_newtype_struct<V: Visitor<'de>>(self, name: &'static str, visitor: V) -> Result<V::Value> {
         match name {
             NUMBER => self.number_text(visitor),
+            ELEMENT => self.element(visitor),
             SERDE_JSON_RAW_VALUE => self.raw_value(visitor),
             _ => visitor.visit_newtype_struct(self),
         }

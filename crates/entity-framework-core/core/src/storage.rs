@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use hashbrown::HashMap;
 use rustnet_system::{Exception, Guid, Result};
 use rustnet_threading::CancellationToken;
 
@@ -52,6 +53,10 @@ pub trait IDatabase: Send + Sync {
     }
 
     /// Writes the entries: all of them, or none if one fails.
+    ///
+    /// Write them in the order of the list: every foreign key then refers to a
+    /// row that exists. If the database generates keys, a [`KeyPropagator`]
+    /// passes them on to the entries that refer to them.
     ///
     /// Report an entry that doesn't match its row with
     /// [`db_update_concurrency_exception`], and one the database rejects with
@@ -317,6 +322,21 @@ pub struct UpdateEntry {
     pub(crate) modified: PropertySet,
     pub(crate) temporary: PropertySet,
     pub(crate) replaced: Option<Vec<DbValue>>,
+    pub(crate) principals: Vec<PrincipalValue>,
+}
+
+/// A value that an entry gets from another one that is written before it: a
+/// foreign key to a row whose key the database generates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PrincipalValue {
+    /// The index of the property that gets the value.
+    pub property: usize,
+    /// The position of the other entry in the list passed to
+    /// [`IDatabase::save_changes`].
+    pub entry: usize,
+    /// The index of the property of the other entry that is generated.
+    pub principal_property: usize,
 }
 
 impl UpdateEntry {
@@ -332,6 +352,8 @@ impl UpdateEntry {
 
     /// `GetCurrentValue(property)` for all properties, by index. Of an added
     /// entity, ignore the ones that are [generated](Self::is_store_generated).
+    /// A [`KeyPropagator`] replaces those that come from
+    /// [other entries](Self::principal_values).
     pub fn current_values(&self) -> &[DbValue] {
         &self.current
     }
@@ -363,6 +385,9 @@ impl UpdateEntry {
     /// `IsStoreGenerated(property)`: whether the database must generate the
     /// value and return it in the [`SaveResult`].
     pub fn is_store_generated(&self, property: &Property) -> bool {
+        if self.principals.iter().any(|v| v.property == property.index) {
+            return false;
+        }
         match self.state {
             EntityState::Added => {
                 self.has_temporary_value(property)
@@ -372,6 +397,13 @@ impl UpdateEntry {
             EntityState::Modified => property.value_generated.for_update(),
             _ => false,
         }
+    }
+
+    /// The values that the database generates for entries before this one. The
+    /// [current values](Self::current_values) only have placeholders for them,
+    /// which a [`KeyPropagator`] replaces.
+    pub fn principal_values(&self) -> &[PrincipalValue] {
+        &self.principals
     }
 
     /// `SharedIdentityEntry`: the original values of a deleted entity with
@@ -398,4 +430,63 @@ pub struct GeneratedValues {
     pub entry: usize,
     /// The values, each with the index of its property.
     pub values: Vec<(usize, DbValue)>,
+}
+
+/// Passes the keys that the database generates in a save on to the foreign
+/// keys that refer to them.
+#[derive(Debug)]
+pub struct KeyPropagator<'a> {
+    entries: &'a [UpdateEntry],
+    /// By entry and property.
+    generated: HashMap<(usize, usize), DbValue>,
+}
+
+impl<'a> KeyPropagator<'a> {
+    /// For the entries of one save.
+    pub fn new(entries: &'a [UpdateEntry]) -> Self {
+        Self { entries, generated: HashMap::new() }
+    }
+
+    /// Call this with the values that the database has generated for an entry,
+    /// before the values of the entries after it are needed.
+    pub fn add_generated(&mut self, generated: &GeneratedValues) {
+        let entity_type = &self.entries[generated.entry].entity_type;
+        if entity_type.referencing_foreign_keys.is_empty() {
+            return;
+        }
+        // The others are not needed again.
+        let key = &entity_type.key_set;
+        let values = generated.values.iter().filter(|(property, _)| key.contains(*property));
+        self.generated.extend(values.map(|(property, value)| ((generated.entry, *property), value.clone())));
+    }
+
+    /// The [current values](UpdateEntry::current_values) of an entry, with
+    /// those that come from other entries.
+    pub fn current_values(&self, entry: usize) -> Result<Cow<'a, [DbValue]>> {
+        let update = &self.entries[entry];
+        if update.principals.is_empty() {
+            return Ok(Cow::Borrowed(&update.current));
+        }
+        let mut values = update.current.clone();
+        for value in &update.principals {
+            values[value.property] = self.principal_value(update, value)?;
+        }
+        Ok(Cow::Owned(values))
+    }
+
+    pub(crate) fn principal_value(&self, entry: &UpdateEntry, value: &PrincipalValue) -> Result<DbValue> {
+        let Some(generated) = self.generated.get(&(value.entry, value.principal_property)) else {
+            return Err(not_returned(&self.entries[value.entry].entity_type, value.principal_property));
+        };
+        let mut generated = generated.clone();
+        entry.entity_type.normalize(value.property, &mut generated)?;
+        Ok(generated)
+    }
+}
+
+pub(crate) fn not_returned(entity_type: &EntityType, property: usize) -> Exception {
+    Exception::invalid_operation(format!(
+        "The database didn't return the value it generated for the property '{}.{}'.",
+        entity_type.name, entity_type.properties[property].name
+    ))
 }

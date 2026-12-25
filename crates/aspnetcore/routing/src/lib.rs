@@ -9,6 +9,7 @@
 //! | `app.MapGet("/orders/{id}", handler)` and the other `Map*` methods | [`IEndpointRouteBuilder`] |
 //! | `MapGroup`, `RouteGroupBuilder` | [`IEndpointRouteBuilder::map_group`], [`RouteGroupBuilder`] |
 //! | `WithName`, `WithTags`, `WithMetadata`, `WithOrder` | [`EndpointConventionBuilderExtensions`] |
+//! | `AddEndpointFilter`, `AddEndpointFilterFactory`, `IEndpointFilter` | [`EndpointFilterExtensions`], [`IEndpointFilter`] |
 //! | `[FromRoute]`, `[FromQuery]`, `[FromHeader]`, `[FromBody]`, `[FromServices]` | [`FromRoute`], [`FromQuery`], [`FromHeader`], [`FromBody`], [`FromServices`] |
 //! | `IBindableFromHttpContext<TSelf>` | [`IBindableFromHttpContext`] |
 //! | `RouteHandlerOptions.ThrowOnBadRequest` | [`RouteHandlerOptions`] |
@@ -28,6 +29,15 @@
 //!
 //! `regex` uses the `regex` crate, which has no look-around or
 //! back-references.
+//!
+//! ## Differences from .NET
+//!
+//! - Endpoint filters run once the parameters have bound. .NET also runs them
+//!   for some requests whose parameters don't bind, with 0 or `null` in their
+//!   place.
+//! - What a filter sees as the result of a handler is an
+//!   [`HttpResult`](rustnet_aspnetcore_http::HttpResult), and its
+//!   [`value`](rustnet_aspnetcore_http::HttpResult::value) is JSON already.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -35,6 +45,7 @@
 mod binding;
 mod constraints;
 mod endpoints;
+mod filters;
 mod matcher;
 mod middleware;
 mod pattern;
@@ -48,6 +59,12 @@ pub use endpoints::{
     Conventions, EndpointConventionBuilderExtensions, EndpointDataSource, EndpointNameMetadata, EndpointRoutes,
     HttpMethodMetadata, IEndpointConventionBuilder, IEndpointRouteBuilder, RouteGroupBuilder, RouteHandlerBuilder,
     TagsMetadata,
+};
+#[doc(hidden)]
+pub use filters::{ArgumentValues, EndpointBuild, RequestDelegateFactory};
+pub use filters::{
+    EndpointArguments, EndpointFilterDelegate, EndpointFilterExtensions, EndpointFilterFactoryContext,
+    EndpointFilterInvocationContext, EndpointFilterTask, EndpointParameter, IEndpointFilter,
 };
 pub use middleware::{EndpointRoutingApplicationBuilderExtensions, RoutingAdded};
 pub use pattern::RoutePattern;

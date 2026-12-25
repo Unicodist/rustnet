@@ -28,6 +28,7 @@ import { containerAttach } from "../core/lldb";
 import type { RustSupport } from "../core/lldb";
 import { containerPathFor, mountRoot, PathMapper } from "../core/paths";
 import { capture, captureOk, ProcessFailedError, run, SpawnError } from "../core/proc";
+import { describeRunArgs } from "../core/redact";
 import type { Services } from "../services";
 import { UserError } from "../services";
 import * as settings from "../settings";
@@ -179,7 +180,7 @@ export class ContainerToolchain implements Toolchain {
       },
       this.host,
     );
-    this.services.output.info(`Starting debug container: ${this.engine()} ${args.join(" ")}`);
+    this.services.output.info(`Starting debug container: ${this.engine()} ${describeRunArgs(args)}`);
     const terminal = vscode.window.createTerminal({
       name: `rustnet: ${request.name}`,
       shellPath: this.engine(),

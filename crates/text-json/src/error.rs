@@ -13,6 +13,10 @@ use std::fmt;
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
+pub(crate) const NON_FINITE_FLOAT: &str = ".NET number values such as positive and negative infinity cannot be written \
+                                           as valid JSON. To make it work when using 'JsonSerializer', consider \
+                                           specifying 'JsonNumberHandling::ALLOW_NAMED_FLOATING_POINT_LITERALS'.";
+
 /// Boxed, so that results stay small.
 #[derive(Debug)]
 pub(crate) struct Error(Box<Inner>);
@@ -42,6 +46,10 @@ pub(crate) enum Code {
     WriteDepth,
     NotSupported(Cow<'static, str>),
     NonFiniteFloat,
+    /// A `JsonElement` without a value.
+    Undefined,
+    /// The stream that is written to failed.
+    Stream(Exception),
     /// The naming policy gives two fields the same name.
     NameCollision(&'static str),
 }
@@ -122,6 +130,7 @@ impl Error {
                 format!("Duplicate property '{}' encountered during deserialization{}.", member(name), of_type(" of"))
             }
             Code::DuplicateKey => "Duplicate properties not allowed during deserialization.".to_owned(),
+            Code::Stream(ex) => ex.message().to_owned(),
             Code::WriteDepth => format!(
                 "A possible object cycle was detected. This can either be due to a cycle or if the object depth is \
                  larger than the maximum allowed depth of {}.",
@@ -130,14 +139,22 @@ impl Error {
             Code::NameCollision(name) => {
                 format!("The JSON property name for '{name}' collides with another property.")
             }
-            Code::NonFiniteFloat => ".NET number values such as positive and negative infinity cannot be written as \
-                 valid JSON. To make it work when using 'JsonSerializer', consider specifying \
-                 'JsonNumberHandling::ALLOW_NAMED_FLOATING_POINT_LITERALS'."
-                .to_owned(),
+            Code::Undefined => "Operation is not valid due to the current state of the object.".to_owned(),
+            Code::NonFiniteFloat => NON_FINITE_FLOAT.to_owned(),
         }
     }
 
     pub(crate) fn into_read_exception(self, json: &str, options: &JsonSerializerOptions) -> Exception {
+        self.into_read_exception_after((0, 0), json.as_bytes(), options)
+    }
+
+    /// `start`: the line and byte at which `json` begins.
+    pub(crate) fn into_read_exception_after(
+        self,
+        start: (usize, usize),
+        json: &[u8],
+        options: &JsonSerializerOptions,
+    ) -> Exception {
         let mut path = "$".to_owned();
         for segment in self.0.path.iter().rev() {
             match segment {
@@ -149,15 +166,16 @@ impl Error {
                 }
             }
         }
-        let (line, byte) = line_and_byte(json.as_bytes(), self.0.position.unwrap_or(0));
+        let (line, byte) = line_and_byte_after(start, json, self.0.position.unwrap_or(0));
         json_exception(&self.message(Some(options)), &path, line, byte)
     }
 
     pub(crate) fn into_write_exception(self, options: &JsonSerializerOptions) -> Exception {
         let kind = match self.0.code {
+            Code::Stream(ex) => return ex,
             Code::WriteDepth => ExceptionKind::JsonException,
             Code::NonFiniteFloat => ExceptionKind::ArgumentException,
-            Code::NameCollision(_) => ExceptionKind::InvalidOperationException,
+            Code::NameCollision(_) | Code::Undefined => ExceptionKind::InvalidOperationException,
             _ => ExceptionKind::NotSupportedException,
         };
         Exception::of_kind(kind, self.message(Some(options)))
@@ -194,6 +212,14 @@ pub(crate) fn line_and_byte(json: &[u8], position: usize) -> (usize, usize) {
     let line = before.iter().filter(|b| **b == b'\n').count();
     let start = before.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     (line, before.len() - start)
+}
+
+/// The same for a text that begins at `start`.
+pub(crate) fn line_and_byte_after(start: (usize, usize), json: &[u8], position: usize) -> (usize, usize) {
+    match line_and_byte(json, position) {
+        (0, byte) => (start.0, start.1 + byte),
+        (line, byte) => (start.0 + line, byte),
+    }
 }
 
 impl fmt::Display for Error {

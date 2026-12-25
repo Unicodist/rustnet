@@ -3,6 +3,7 @@
 use crate::WebApplication;
 use crate::application::Parts;
 use crate::environment::{WEB_ROOT_KEY, WebHostEnvironment, WebRoot};
+use crate::host_factory;
 use crate::web_host_service::{GenericWebHostService, Pipeline};
 use rustnet_aspnetcore_authentication::{AuthenticationBuilder, AuthenticationServiceCollectionExtensions};
 use rustnet_aspnetcore_http::IServer;
@@ -45,7 +46,7 @@ pub struct WebApplicationOptions {
 /// `builder.services`, `builder.configuration`, `builder.environment` and
 /// `builder.logging()`. The defaults are that builder's, plus configuration
 /// from `ASPNETCORE_` environment variables (below the `DOTNET_` ones), the
-/// web root and the Kestrel server.
+/// web root and the Kestrel server, which reads the `Kestrel` section.
 ///
 /// ```
 /// use rustnet_aspnetcore::*;
@@ -68,6 +69,7 @@ impl WebApplicationBuilder {
     pub(crate) fn new(options: WebApplicationOptions) -> Self {
         let WebApplicationOptions { args, environment_name, application_name, content_root_path, web_root_path } =
             options;
+        let args = host_factory::arguments(args);
         let mut configuration = ConfigurationManager::new();
         configuration.add_environment_variables_with_prefix("ASPNETCORE_");
         let mut host = HostApplicationBuilder::with_settings(HostApplicationBuilderSettings {
@@ -84,7 +86,11 @@ impl WebApplicationBuilder {
         if host.environment.is_development() {
             host.services.configure::<RouteHandlerOptions>(|options| options.throw_on_bad_request = true);
         }
-        host.services.add_options::<KestrelServerOptions>();
+        host.services.add_options::<KestrelServerOptions>().configure_with_services::<Arc<dyn IConfiguration>, _>(
+            |options, configuration| {
+                options.configure(configuration.get_section("Kestrel"));
+            },
+        );
         host.services.add_singleton_factory::<dyn IServer, _>(|sp| Ok(Arc::new(KestrelServer::from_services(sp)?)));
         Self { host }
     }
@@ -108,7 +114,15 @@ impl WebApplicationBuilder {
 
     /// `Build()`: builds the application. Fails if a configuration source
     /// failed to load or, in Development, if a service can't be created.
-    pub fn build(self) -> Result<WebApplication> {
+    pub fn build(mut self) -> Result<WebApplication> {
+        let Some(interceptor) = host_factory::take() else { return self.build_application() };
+        (interceptor.building)(&mut self)?;
+        let application = self.build_application()?;
+        (interceptor.built)(&application);
+        Ok(application)
+    }
+
+    fn build_application(self) -> Result<WebApplication> {
         let mut host = self.host;
         let pipeline = Arc::new(Pipeline::default());
         let configuration = host.configuration.as_configuration();
@@ -189,7 +203,8 @@ impl ConfigureWebHostBuilder<'_> {
         self
     }
 
-    /// `ConfigureKestrel(options => ...)`
+    /// `ConfigureKestrel(options => ...)`: endpoints, HTTPS and limits. It
+    /// runs after the `Kestrel` configuration section has been set.
     pub fn configure_kestrel<F>(self, configure: F) -> Self
     where
         F: Fn(&mut KestrelServerOptions) + Send + Sync + 'static,
