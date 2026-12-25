@@ -94,6 +94,10 @@
 #![warn(missing_docs)]
 
 mod de;
+mod document;
+mod dom_serialization;
+mod element;
+mod encoded_text;
 mod encoder;
 mod error;
 mod exception;
@@ -102,9 +106,17 @@ mod number;
 mod options;
 mod reader;
 mod relaxed_ranges;
+mod scan;
 mod ser;
 mod serializer;
+mod token;
+mod utf8_reader;
+mod value;
+mod writer;
 
+pub use document::{JsonDocument, JsonDocumentOptions};
+pub use element::{ArrayEnumerator, JsonElement, JsonProperty, ObjectEnumerator};
+pub use encoded_text::JsonEncodedText;
 pub use encoder::JavaScriptEncoder;
 pub use exception::JsonExceptionExt;
 pub use naming::JsonNamingPolicy;
@@ -112,6 +124,9 @@ pub use options::{
     JsonCommentHandling, JsonIgnoreCondition, JsonNumberHandling, JsonSerializerOptions, JsonUnmappedMemberHandling,
 };
 pub use serializer::JsonSerializer;
+pub use token::{JsonTokenType, JsonValueKind};
+pub use utf8_reader::{JsonReaderOptions, JsonReaderState, Utf8JsonReader};
+pub use writer::{JsonNumberValue, JsonPropertyName, JsonStringValue, JsonWriterOptions, Utf8JsonWriter};
 
 /// The name under which `rustnet-system` hands over a `Decimal`: a newtype
 /// struct around the text of a JSON number. Has to be the same as there.
@@ -121,6 +136,11 @@ const NUMBER: &str = "$rustnet::json::Number";
 const VALUE: &str = "$rustnet::json::Value";
 const DEFAULT_VALUE: &str = "$rustnet::json::DefaultValue";
 const ENUM: &str = "$rustnet::json::Enum";
+/// The names under which a `JsonElement` hands itself over: for a value, for
+/// none, and for the text of a number in it.
+const ELEMENT: &str = "$rustnet::json::Element";
+const UNDEFINED: &str = "$rustnet::json::Undefined";
+const RAW: &str = "$rustnet::json::Raw";
 /// The names `serde_json` uses for a `RawValue` and, with its
 /// `arbitrary_precision` feature, a `Number`.
 const SERDE_JSON_RAW_VALUE: &str = "$serde_json::private::RawValue";

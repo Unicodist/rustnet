@@ -2,6 +2,7 @@
 //! `Utf8JsonReader`.
 
 use crate::error::{Code, Error, Result};
+use crate::scan::{self, ScanError, Syntax};
 use crate::{JsonCommentHandling, JsonSerializerOptions};
 use std::borrow::Cow;
 
@@ -23,29 +24,6 @@ pub(crate) struct RawString<'de> {
 pub(crate) struct Number<'de> {
     pub(crate) text: &'de str,
     pub(crate) is_integer: bool,
-}
-
-const OPEN_DEPTH: &str = "Expected depth to be zero at the end of the JSON payload. \
-     There is an open JSON object or array that should be closed.";
-
-/// A byte as .NET shows it in a message.
-fn show(byte: u8) -> String {
-    if (0x20..0x7f).contains(&byte) { char::from(byte).to_string() } else { format!("0x{byte:02X}") }
-}
-
-/// How many of 8 bytes are plain characters in a string, before a quote, a
-/// backslash or a control character.
-#[inline]
-fn plain_bytes(bytes: [u8; 8]) -> usize {
-    const ONES: u64 = u64::from_ne_bytes([1; 8]);
-    const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
-    // Subtracting borrows only from later bytes, so the first hit is right.
-    let word = u64::from_le_bytes(bytes);
-    let zero = |x: u64| x.wrapping_sub(ONES) & !x;
-    let quote = zero(word ^ (ONES * b'"' as u64));
-    let backslash = zero(word ^ (ONES * b'\\' as u64));
-    let control = word.wrapping_sub(ONES * 0x20) & !word;
-    ((quote | backslash | control) & HIGH).trailing_zeros() as usize / 8
 }
 
 impl<'de> Reader<'de> {
@@ -70,8 +48,14 @@ impl<'de> Reader<'de> {
     }
 
     #[cold]
-    fn error(&self, message: impl Into<Cow<'static, str>>) -> Error {
-        Error::at(Code::Message(message.into()), self.position)
+    fn error(&self, syntax: Syntax) -> Error {
+        Error::at(Code::Message(syntax.to_string().into()), self.position)
+    }
+
+    #[cold]
+    fn scan_error(&mut self, error: ScanError) -> Error {
+        self.position = error.position;
+        self.error(error.syntax)
     }
 
     #[inline]
@@ -96,27 +80,20 @@ impl<'de> Reader<'de> {
     }
 
     fn comment(&mut self) -> Result<()> {
-        let text = &self.json[self.position + 1..];
-        if let Some(comment) = text.strip_prefix('/') {
-            let comment = comment.split(['\n', '\r']).next().unwrap_or_default();
-            if comment.contains(['\u{2028}', '\u{2029}']) {
-                return Err(self.error("Found invalid line or paragraph separator character while reading a comment."));
+        let comment = scan::comment(self.json.as_bytes(), self.position).map_err(|mut error| {
+            // As in .NET, where comments aren't tokens.
+            if let Syntax::CommentStart(_) | Syntax::EndAtCommentStart = error.syntax {
+                error.syntax = Syntax::InvalidStart(b'/');
             }
-            self.position += 2 + comment.len();
-        } else if let Some(comment) = text.strip_prefix('*') {
-            let Some(len) = comment.find("*/") else {
-                return Err(self.error("Expected end of comment, but instead reached end of data."));
-            };
-            self.position += 4 + len;
-        } else {
-            return Err(self.invalid_start(b'/'));
-        }
+            self.scan_error(error)
+        })?;
+        self.position = comment.end;
         Ok(())
     }
 
     #[cold]
     pub(crate) fn invalid_start(&self, byte: u8) -> Error {
-        self.error(format!("'{}' is an invalid start of a value.", show(byte)))
+        self.error(Syntax::InvalidStart(byte))
     }
 
     /// The first byte of a value. It may not be a valid one.
@@ -124,11 +101,8 @@ impl<'de> Reader<'de> {
     pub(crate) fn value_start(&mut self) -> Result<u8> {
         match self.peek()? {
             Some(byte) => Ok(byte),
-            None if self.depth == 0 => Err(self.error(
-                "The input does not contain any JSON tokens. Expected the input to start with a valid JSON token, \
-                 when isFinalBlock is true.",
-            )),
-            None => Err(self.error(OPEN_DEPTH)),
+            None if self.depth == 0 => Err(self.error(Syntax::NoTokens)),
+            None => Err(self.error(Syntax::Open)),
         }
     }
 
@@ -136,174 +110,42 @@ impl<'de> Reader<'de> {
     pub(crate) fn end_of_document(&mut self) -> Result<()> {
         match self.peek()? {
             None => Ok(()),
-            Some(byte) => {
-                Err(self.error(format!("'{}' is invalid after a single JSON value. Expected end of data.", show(byte))))
-            }
+            Some(byte) => Err(self.error(Syntax::AfterSingleValue(byte))),
         }
     }
 
     /// `true`, `false` or `null`, of which the first letter is known.
     #[inline]
     pub(crate) fn literal(&mut self, literal: &'static str) -> Result<()> {
-        if self.json.as_bytes()[self.position..].starts_with(literal.as_bytes()) {
-            self.position += literal.len();
-            return Ok(());
-        }
-        Err(self.invalid_literal(literal))
-    }
-
-    #[cold]
-    fn invalid_literal(&mut self, literal: &str) -> Error {
-        let rest = &self.json[self.position..];
-        let same = rest.bytes().zip(literal.bytes()).take_while(|(a, b)| a == b).count();
-        // Not more than fits the message.
-        let found: String = rest.chars().take_while(|c| c.is_alphanumeric()).take(10).collect();
-        self.position += same;
-        self.error(format!("'{found}' is an invalid JSON literal. Expected the literal '{literal}'."))
+        let end = scan::literal(self.json.as_bytes(), self.position, literal);
+        self.position = end.map_err(|error| self.scan_error(error))?;
+        Ok(())
     }
 
     /// Reads the number that starts here, with a digit or a minus sign.
     pub(crate) fn number(&mut self) -> Result<Number<'de>> {
         let start = self.position;
-        let mut is_integer = true;
-        if self.byte() == Some(b'-') {
-            self.position += 1;
-            self.expect_digit("a sign character ('+' or '-')")?;
+        let number = scan::number(self.json.as_bytes(), start).map_err(|error| self.scan_error(error))?;
+        self.position = number.end;
+        if self.depth > 0 && number.end == self.json.len() {
+            return Err(self.error(Syntax::EndOfNumber(self.json.as_bytes()[number.end - 1])));
         }
-        if self.byte() == Some(b'0') {
-            self.position += 1;
-            if let Some(digit @ b'0'..=b'9') = self.byte() {
-                return Err(self.error(format!("Invalid leading zero before '{}'.", show(digit))));
-            }
-        } else {
-            self.digits();
-        }
-        if self.byte() == Some(b'.') {
-            is_integer = false;
-            self.position += 1;
-            self.expect_digit("a decimal point ('.')")?;
-            self.digits();
-        }
-        let has_exponent = matches!(self.byte(), Some(b'e' | b'E'));
-        if has_exponent {
-            self.position += 1;
-            if let Some(b'+' | b'-') = self.byte() {
-                self.position += 1;
-            }
-            self.expect_digit("a sign character ('+' or '-')")?;
-            self.digits();
-        }
-        match self.byte() {
-            None | Some(b',' | b']' | b'}' | b' ' | b'\n' | b'\r' | b'\t' | b'/') => {
-                Ok(Number { text: &self.json[start..self.position], is_integer: is_integer && !has_exponent })
-            }
-            Some(byte) => {
-                let expected = if is_integer || has_exponent { "a delimiter" } else { "'E' or 'e'" };
-                Err(self.error(format!("'{}' is an invalid end of a number. Expected {expected}.", show(byte))))
-            }
-        }
-    }
-
-    #[inline]
-    fn digits(&mut self) {
-        while let Some(b'0'..=b'9') = self.byte() {
-            self.position += 1;
-        }
-    }
-
-    #[inline]
-    fn expect_digit(&self, after: &str) -> Result<()> {
-        match self.byte() {
-            Some(b'0'..=b'9') => Ok(()),
-            Some(byte) => Err(self.error(format!(
-                "'{}' is invalid within a number, immediately after {after}. Expected a digit ('0'-'9').",
-                show(byte)
-            ))),
-            None => Err(self.error("Expected a digit ('0'-'9'), but instead reached end of data.")),
-        }
+        Ok(Number { text: &self.json[start..number.end], is_integer: number.is_integer })
     }
 
     /// Reads the string that starts here with a quote.
     pub(crate) fn string(&mut self) -> Result<RawString<'de>> {
-        let bytes = self.json.as_bytes();
-        self.position += 1;
-        let start = self.position;
-        let mut has_escapes = false;
-        loop {
-            while let Some(chunk) = bytes.get(self.position..self.position + 8) {
-                // The slice has 8 bytes.
-                let plain = plain_bytes(chunk.try_into().unwrap_or_default());
-                self.position += plain;
-                if plain < 8 {
-                    break;
-                }
-            }
-            match self.byte() {
-                Some(b'"') => {
-                    let text = &self.json[start..self.position];
-                    self.position += 1;
-                    return Ok(RawString { text, has_escapes });
-                }
-                Some(b'\\') => {
-                    has_escapes = true;
-                    self.escape()?;
-                }
-                Some(byte @ 0..0x20) => {
-                    return Err(self.error(format!(
-                        "'{}' is invalid within a JSON string. The string should be correctly escaped.",
-                        show(byte)
-                    )));
-                }
-                Some(_) => self.position += 1,
-                None => return Err(self.end_in_string()),
-            }
-        }
-    }
-
-    #[cold]
-    fn end_in_string(&self) -> Error {
-        self.error("Expected end of string, but instead reached end of data.")
-    }
-
-    fn escape(&mut self) -> Result<()> {
-        self.position += 1;
-        match self.byte() {
-            Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {
-                self.position += 1;
-                Ok(())
-            }
-            Some(b'u') => {
-                self.position += 1;
-                for _ in 0..4 {
-                    match self.byte() {
-                        Some(byte) if byte.is_ascii_hexdigit() => self.position += 1,
-                        Some(byte) => {
-                            return Err(self.error(format!(
-                                "'{}' is not a hex digit following '\\u' within a JSON string. The string should be \
-                                 correctly escaped.",
-                                show(byte)
-                            )));
-                        }
-                        None => return Err(self.end_in_string()),
-                    }
-                }
-                Ok(())
-            }
-            Some(byte) => Err(self.error(format!(
-                "'{}' is an invalid escapable character within a JSON string. The string should be correctly escaped.",
-                show(byte)
-            ))),
-            None => Err(self.end_in_string()),
-        }
+        let start = self.position + 1;
+        let string = scan::string(self.json.as_bytes(), start).map_err(|error| self.scan_error(error))?;
+        self.position = string.end + 1;
+        Ok(RawString { text: &self.json[start..string.end], has_escapes: string.has_escapes })
     }
 
     /// Enters the array or object that starts here.
     pub(crate) fn begin(&mut self, kind: &str) -> Result<()> {
         if self.depth == self.max_depth {
-            return Err(self.error(format!(
-                "The maximum configured depth of {} has been exceeded. Cannot read next JSON {kind}.",
-                self.max_depth
-            )));
+            let syntax = if kind == "array" { Syntax::ArrayDepth } else { Syntax::ObjectDepth };
+            return Err(self.error(syntax(self.max_depth)));
         }
         self.depth += 1;
         self.position += 1;
@@ -325,7 +167,7 @@ impl<'de> Reader<'de> {
             _ if is_first => Ok(true),
             Some(b',') => match self.after_comma()? {
                 b']' if self.allow_trailing_commas => self.end(),
-                b']' => Err(self.trailing_comma("array")),
+                b']' => Err(self.error(Syntax::TrailingCommaInArray)),
                 _ => Ok(true),
             },
             other => Err(self.invalid_after_value(other, b'}')),
@@ -339,47 +181,35 @@ impl<'de> Reader<'de> {
             Some(b'}') => return self.end(),
             Some(b',') if !is_first => match self.after_comma()? {
                 b'}' if self.allow_trailing_commas => return self.end(),
-                b'}' => return Err(self.trailing_comma("object")),
+                b'}' => return Err(self.error(Syntax::TrailingCommaInObject)),
                 byte => byte,
             },
             Some(byte) if is_first => byte,
-            None if is_first => return Err(self.error(OPEN_DEPTH)),
+            None if is_first => return Err(self.error(Syntax::Open)),
             other => return Err(self.invalid_after_value(other, b']')),
         };
         if start == b'"' {
             return Ok(true);
         }
-        Err(self.error(format!("'{}' is an invalid start of a property name. Expected a '\"'.", show(start))))
+        Err(self.error(Syntax::PropertyStart(start)))
     }
 
     /// Skips a comma and gives the first byte of what follows.
     fn after_comma(&mut self) -> Result<u8> {
-        let comma = self.position;
         self.position += 1;
-        self.peek()?.ok_or_else(|| {
-            let message = "Expected start of a property name or value, but instead reached end of data.";
-            Error::at(Code::Message(message.into()), comma)
-        })
-    }
-
-    #[cold]
-    fn trailing_comma(&self, kind: &str) -> Error {
-        self.error(format!(
-            "The JSON {kind} contains a trailing comma at the end which is not supported in this mode. Change the \
-             reader options."
-        ))
+        if self.position == self.json.len() {
+            self.position -= 1;
+            return Err(self.error(Syntax::EndAfterComma));
+        }
+        self.peek()?.ok_or_else(|| self.error(Syntax::EndAfterComma))
     }
 
     #[cold]
     fn invalid_after_value(&self, found: Option<u8>, wrong_end: u8) -> Error {
         match found {
-            None => self.error(OPEN_DEPTH),
-            Some(byte) if byte == wrong_end => {
-                self.error(format!("'{}' is invalid without a matching open.", show(byte)))
-            }
-            Some(byte) => {
-                self.error(format!("'{}' is invalid after a value. Expected either ',', '}}', or ']'.", show(byte)))
-            }
+            None => self.error(Syntax::Open),
+            Some(byte) if byte == wrong_end => self.error(Syntax::Unmatched(byte)),
+            Some(byte) => self.error(Syntax::AfterValue(byte)),
         }
     }
 
@@ -392,10 +222,8 @@ impl<'de> Reader<'de> {
                 self.position += 1;
                 Ok(())
             }
-            Some(byte) => {
-                Err(self.error(format!("'{}' is invalid after a property name. Expected a ':'.", show(byte))))
-            }
-            None => Err(self.error("Expected a value, but instead reached end of data.")),
+            Some(byte) => Err(self.error(Syntax::AfterPropertyName(byte))),
+            None => Err(self.error(Syntax::EndAfterPropertyName)),
         }
     }
 
@@ -512,45 +340,6 @@ impl<'de> RawString<'de> {
     /// pair.
     #[inline]
     pub(crate) fn decode(&self) -> Option<Cow<'de, str>> {
-        if self.has_escapes { unescape(self.text).map(Cow::Owned) } else { Some(Cow::Borrowed(self.text)) }
+        if self.has_escapes { scan::unescape(self.text).ok().map(Cow::Owned) } else { Some(Cow::Borrowed(self.text)) }
     }
-}
-
-/// `text` has been checked: each escape is complete.
-fn unescape(text: &str) -> Option<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut parts = text.split('\\');
-    out.push_str(parts.next()?);
-    while let Some(part) = parts.next() {
-        let Some(&kind) = part.as_bytes().first() else {
-            // Two backslashes: the text up to the next one is plain.
-            out.push('\\');
-            out.push_str(parts.next()?);
-            continue;
-        };
-        if kind != b'u' {
-            out.push(match kind {
-                b'b' => '\u{8}',
-                b'f' => '\u{c}',
-                b'n' => '\n',
-                b'r' => '\r',
-                b't' => '\t',
-                other => char::from(other),
-            });
-            out.push_str(&part[1..]);
-            continue;
-        }
-        let unit = |part: &str| u16::from_str_radix(part.get(1..5)?, 16).ok();
-        let high = unit(part)?;
-        if let 0xd800..=0xdfff = high {
-            // The other half has to follow at once.
-            let next = parts.next().filter(|next| part.len() == 5 && next.starts_with('u'))?;
-            out.push(char::decode_utf16([high, unit(next)?]).next()?.ok()?);
-            out.push_str(&next[5..]);
-        } else {
-            out.push(char::from_u32(u32::from(high))?);
-            out.push_str(&part[5..]);
-        }
-    }
-    Some(out)
 }

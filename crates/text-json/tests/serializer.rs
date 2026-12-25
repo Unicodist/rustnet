@@ -464,7 +464,7 @@ fn dictionary_keys() {
     fn entry<S: serde::Serializer>(key: &f64, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map([(key, 1)])
     }
-    assert_eq!(write(Float(1e20), &default), r#"{"1E\u002B20":1}"#);
+    assert_eq!(write(Float(1e20), &default), r#"{"1E+20":1}"#);
     for ex in [
         JsonSerializer::serialize(&BTreeMap::from([(vec![1], 1)])).unwrap_err(),
         JsonSerializer::serialize(&BTreeMap::from([(None::<i32>, 1)])).unwrap_err(),

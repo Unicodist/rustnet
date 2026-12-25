@@ -53,6 +53,10 @@ pub enum JsonCommentHandling {
     Disallow,
     /// `Skip`: comments are ignored.
     Skip,
+    /// `Allow`: a comment is a token of its own. Only a
+    /// [`Utf8JsonReader`](crate::Utf8JsonReader) can do that; for the others
+    /// it is an `ArgumentOutOfRangeException`.
+    Allow,
 }
 
 /// `JsonIgnoreCondition`: which properties are left out when writing.
@@ -201,15 +205,31 @@ impl JsonSerializerOptions {
 
     /// .NET checks these when they are set.
     pub(crate) fn check_indentation(&self) -> Result<()> {
-        let (name, message) = if !matches!(self.indent_character, ' ' | '\t') {
-            ("indent_character", "Supported indentation characters are space and horizontal tab.")
-        } else if self.indent_size > 127 {
-            ("indent_size", "Indentation size must be between 0 and 127.")
-        } else if !matches!(self.new_line, "\n" | "\r\n") {
-            ("new_line", "New line can be only \"\\n\" or \"\\r\\n\".")
-        } else {
-            return Ok(());
-        };
-        Err(Exception::argument_out_of_range(name, message))
+        check_indentation(self.indent_character, self.indent_size, self.new_line)
     }
+
+    /// The same.
+    pub(crate) fn check_comment_handling(&self) -> Result<()> {
+        if self.read_comment_handling == JsonCommentHandling::Allow {
+            return Err(Exception::argument_out_of_range(
+                "read_comment_handling",
+                "Comments cannot be stored when deserializing objects, only the Skip and Disallow comment handling \
+                 modes are supported.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn check_indentation(indent_character: char, indent_size: usize, new_line: &str) -> Result<()> {
+    let (name, message) = if !matches!(indent_character, ' ' | '\t') {
+        ("indent_character", "Supported indentation characters are space and horizontal tab.")
+    } else if indent_size > 127 {
+        ("indent_size", "Indentation size must be between 0 and 127.")
+    } else if !matches!(new_line, "\n" | "\r\n") {
+        ("new_line", "New line can be only \"\\n\" or \"\\r\\n\".")
+    } else {
+        return Ok(());
+    };
+    Err(Exception::argument_out_of_range(name, message))
 }

@@ -3,8 +3,8 @@
 use crate::error::{Code, Error, Result};
 use crate::number::{Float, append_float};
 use crate::{
-    DEFAULT_VALUE, ENUM, JavaScriptEncoder, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling,
-    JsonSerializerOptions, NUMBER, SERDE_JSON_NUMBER, SERDE_JSON_RAW_VALUE, VALUE,
+    DEFAULT_VALUE, ELEMENT, ENUM, JavaScriptEncoder, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling,
+    JsonSerializerOptions, NUMBER, RAW, SERDE_JSON_NUMBER, SERDE_JSON_RAW_VALUE, UNDEFINED, VALUE,
 };
 use rustnet_system::Convert;
 use serde::ser::{self, Impossible, Serialize};
@@ -30,6 +30,8 @@ enum Text {
     Raw,
     /// It is a number that is never put in quotes.
     Enum,
+    /// It is the text of a value type such as a date.
+    Value,
 }
 
 pub(crate) struct Serializer<'o> {
@@ -43,6 +45,8 @@ pub(crate) struct Serializer<'o> {
     /// Names are written as serde has them, because reading can only find
     /// those.
     keeps_names: bool,
+    /// Inside of a `JsonElement`, which is written as it is.
+    in_element: bool,
 }
 
 /// Property names after the naming policy, quoted and escaped. Conversion
@@ -131,15 +135,21 @@ impl UsedNames {
 
 impl<'o> Serializer<'o> {
     pub(crate) fn new(options: &'o JsonSerializerOptions) -> Self {
+        Self::resume(String::with_capacity(128), 0, options)
+    }
+
+    /// Appends to `out`, inside of `depth` arrays and objects.
+    pub(crate) fn resume(out: String, depth: usize, options: &'o JsonSerializerOptions) -> Self {
         Self {
-            out: String::with_capacity(128),
+            out,
             options,
-            depth: 0,
+            depth,
             max_depth: options.effective_max_depth(),
             last: Last::Other,
             text: Text::String,
             names: NameCache::new(),
             keeps_names: false,
+            in_element: false,
         }
     }
 
@@ -155,6 +165,24 @@ impl<'o> Serializer<'o> {
     fn string(&mut self, value: &str) {
         self.out.push('"');
         self.encoder().append(value, &mut self.out);
+        self.out.push('"');
+    }
+
+    /// The text of a value type. The offset of a date is `+01:00`, although
+    /// the encoder escapes a `+`. All other text goes through the encoder.
+    fn value(&mut self, value: &str) {
+        let is_offset = |c: u8| matches!(c, b'0'..=b'9' | b'-' | b':' | b'.' | b'T' | b'+');
+        if value.as_bytes().get(10) == Some(&b'T') && value.bytes().all(is_offset) {
+            self.verbatim(value);
+        } else {
+            self.string(value);
+        }
+    }
+
+    /// A string without anything to escape.
+    fn verbatim(&mut self, value: &str) {
+        self.out.push('"');
+        self.out.push_str(value);
         self.out.push('"');
     }
 
@@ -193,7 +221,7 @@ impl<'o> Serializer<'o> {
     }
 
     fn begin(&mut self, bracket: char) -> Result<()> {
-        if self.depth == self.max_depth {
+        if self.depth >= self.max_depth {
             return Err(Error::new(Code::WriteDepth));
         }
         self.depth += 1;
@@ -256,6 +284,15 @@ impl<'o> Serializer<'o> {
             used_names: UsedNames::default(),
         })
     }
+}
+
+/// Appends a value type of `rustnet-system` that always has a JSON form.
+pub(crate) fn append<T: Serialize>(value: &T, out: &mut String) {
+    let options = JsonSerializerOptions::new();
+    let mut serializer = Serializer::resume(std::mem::take(out), 0, &options);
+    let result = value.serialize(&mut serializer);
+    debug_assert!(result.is_ok());
+    *out = serializer.into_json();
 }
 
 macro_rules! integers {
@@ -327,6 +364,10 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
                 self.number(is_zero, |out| out.push_str(value));
             }
             Text::Raw => self.plain(value, Last::Other),
+            Text::Value => {
+                self.value(value);
+                self.last = Last::Other;
+            }
         }
         Ok(())
     }
@@ -371,7 +412,20 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
         self.text = match name {
             NUMBER => Text::Number,
             ENUM => Text::Enum,
-            DEFAULT_VALUE => {
+            RAW => Text::Raw,
+            VALUE => Text::Value,
+            ELEMENT => {
+                self.in_element = true;
+                value.serialize(&mut *self)?;
+                self.in_element = false;
+                // It is never the default, not even with `null` in it.
+                self.last = Last::Other;
+                return Ok(());
+            }
+            UNDEFINED if self.options.default_ignore_condition != JsonIgnoreCondition::WhenWritingDefault => {
+                return Err(Error::new(Code::Undefined));
+            }
+            DEFAULT_VALUE | UNDEFINED => {
                 value.serialize(&mut *self)?;
                 self.last = Last::Default;
                 return Ok(());
@@ -544,8 +598,9 @@ impl Compound<'_, '_> {
             Names::Flattened => false,
             Names::Tagged => !is_str::<K>(),
         };
-        let policy = self.serializer.options.dictionary_key_policy.as_ref().filter(|_| is_key);
-        key.serialize(KeySerializer { serializer: self.serializer, policy })
+        let policy =
+            self.serializer.options.dictionary_key_policy.as_ref().filter(|_| is_key && !self.serializer.in_element);
+        key.serialize(KeySerializer { serializer: self.serializer, policy, is_value: false })
     }
 
     fn finish(self, bracket: char) -> Result<()> {
@@ -656,6 +711,8 @@ impl ser::SerializeMap for Compound<'_, '_> {
 struct KeySerializer<'a, 'o> {
     serializer: &'a mut Serializer<'o>,
     policy: Option<&'o JsonNamingPolicy>,
+    /// It is the text of a value type such as a date.
+    is_value: bool,
 }
 
 impl KeySerializer<'_, '_> {
@@ -677,7 +734,8 @@ impl KeySerializer<'_, '_> {
         }
         let mut key = String::new();
         append_float(value, &mut key);
-        self.plain(&key)
+        self.serializer.verbatim(&key);
+        Ok(())
     }
 }
 
@@ -735,6 +793,10 @@ impl ser::Serializer for KeySerializer<'_, '_> {
     }
 
     fn serialize_str(self, value: &str) -> Result<()> {
+        if self.is_value {
+            self.serializer.value(value);
+            return Ok(());
+        }
         self.with_policy(value)
     }
 
@@ -765,8 +827,8 @@ impl ser::Serializer for KeySerializer<'_, '_> {
     fn serialize_newtype_struct<T: Serialize + ?Sized>(self, name: &'static str, value: &T) -> Result<()> {
         // The text of a date, a Guid or a Decimal is not a name.
         // From one of serde's copies in memory, a Decimal comes as a NUMBER.
-        let policy = self.policy.filter(|_| ![VALUE, DEFAULT_VALUE, NUMBER].contains(&name));
-        value.serialize(KeySerializer { policy, ..self })
+        let is_value = [VALUE, DEFAULT_VALUE, NUMBER].contains(&name);
+        value.serialize(KeySerializer { is_value: is_value || self.is_value, ..self })
     }
 
     fn serialize_newtype_variant<T: Serialize + ?Sized>(

@@ -13,6 +13,10 @@ use std::fmt;
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
+pub(crate) const NON_FINITE_FLOAT: &str = ".NET number values such as positive and negative infinity cannot be written \
+                                           as valid JSON. To make it work when using 'JsonSerializer', consider \
+                                           specifying 'JsonNumberHandling::ALLOW_NAMED_FLOATING_POINT_LITERALS'.";
+
 /// Boxed, so that results stay small.
 #[derive(Debug)]
 pub(crate) struct Error(Box<Inner>);
@@ -42,6 +46,8 @@ pub(crate) enum Code {
     WriteDepth,
     NotSupported(Cow<'static, str>),
     NonFiniteFloat,
+    /// A `JsonElement` without a value.
+    Undefined,
     /// The naming policy gives two fields the same name.
     NameCollision(&'static str),
 }
@@ -130,10 +136,8 @@ impl Error {
             Code::NameCollision(name) => {
                 format!("The JSON property name for '{name}' collides with another property.")
             }
-            Code::NonFiniteFloat => ".NET number values such as positive and negative infinity cannot be written as \
-                 valid JSON. To make it work when using 'JsonSerializer', consider specifying \
-                 'JsonNumberHandling::ALLOW_NAMED_FLOATING_POINT_LITERALS'."
-                .to_owned(),
+            Code::Undefined => "Operation is not valid due to the current state of the object.".to_owned(),
+            Code::NonFiniteFloat => NON_FINITE_FLOAT.to_owned(),
         }
     }
 
@@ -157,7 +161,7 @@ impl Error {
         let kind = match self.0.code {
             Code::WriteDepth => ExceptionKind::JsonException,
             Code::NonFiniteFloat => ExceptionKind::ArgumentException,
-            Code::NameCollision(_) => ExceptionKind::InvalidOperationException,
+            Code::NameCollision(_) | Code::Undefined => ExceptionKind::InvalidOperationException,
             _ => ExceptionKind::NotSupportedException,
         };
         Exception::of_kind(kind, self.message(Some(options)))
