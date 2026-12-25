@@ -10,6 +10,7 @@ members = [
     "crates/uri",
     "crates/text-json",
     "crates/numerics",
+    "crates/x509-certificates",
     "crates/regular-expressions",
     "crates/net-http",
     "crates/net-http-json",
@@ -90,6 +91,7 @@ rustnet-io = { path = "crates/io", version = "0.1.0" }
 rustnet-text-json = { path = "crates/text-json", version = "0.1.0" }
 rustnet-uri = { path = "crates/uri", version = "0.1.0" }
 rustnet-runtime-numerics = { path = "crates/numerics", version = "0.1.0" }
+rustnet-x509-certificates = { path = "crates/x509-certificates", version = "0.1.0" }
 rustnet-text-regular-expressions = { path = "crates/regular-expressions", version = "0.1.0" }
 rustnet-net-http = { path = "crates/net-http", version = "0.1.0" }
 rustnet-net-http-json = { path = "crates/net-http-json", version = "0.1.0" }

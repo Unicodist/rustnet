@@ -74,6 +74,7 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features file-providers -- -D warnings
           cargo clippy -p rustnet --no-default-features --features health-checks -- -D warnings
           cargo clippy -p rustnet --no-default-features --features aspnetcore -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features x509-certificates -- -D warnings
           cargo clippy -p rustnet --no-default-features --features aspnetcore-jwt-bearer -- -D warnings
           cargo clippy -p rustnet-extensions-logging-console --features configuration -- -D warnings
           cargo clippy -p rustnet-extensions-logging-abstractions --no-default-features -- -D warnings

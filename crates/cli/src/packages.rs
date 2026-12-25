@@ -33,6 +33,7 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("System.Text.RegularExpressions", "regex"),
     ("System.Net.Http", "http"),
     ("System.Net.Http.Json", "http-json"),
+    ("System.Security.Cryptography.X509Certificates", "x509-certificates"),
     ("System.Threading", "threading"),
     ("System.Threading.Tasks", "threading"),
     ("System.Threading.Channels", "threading"),
@@ -145,7 +146,7 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
         ],
     ),
     ("health-checks", &["threading", "logging"]),
-    ("aspnetcore", &["hosting", "json", "file-providers", "health-checks"]),
+    ("aspnetcore", &["hosting", "json", "file-providers", "health-checks", "x509-certificates"]),
     ("aspnetcore-jwt-bearer", &["aspnetcore"]),
 ];
 

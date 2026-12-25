@@ -10,7 +10,7 @@
 //! `logging-configuration` and `text-json` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, `efcore-postgresql`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
 //! the generic host, `file-providers` and `health-checks` add those extensions, and `aspnetcore` adds
-//! `WebApplication`, minimal APIs and static files), so an
+//! `WebApplication`, minimal APIs and static files, with `x509-certificates`), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -38,15 +38,6 @@ pub mod system {
         pub use rustnet_system::globalization::{
             DateTimeStyles, IFormatProvider, NumberFormatInfo, NumberStyles, TimeSpanStyles,
         };
-    }
-
-    /// `System.Security`
-    #[cfg(feature = "aspnetcore")]
-    pub mod security {
-        /// `System.Security.Claims`: users and what is known about them.
-        pub mod claims {
-            pub use rustnet_aspnetcore::{Claim, ClaimTypes, ClaimValueTypes, ClaimsIdentity, ClaimsPrincipal};
-        }
     }
 
     /// `System.Numerics`
@@ -150,6 +141,30 @@ pub mod system {
         /// `System.Threading.Tasks`
         pub mod tasks {
             pub use rustnet_threading::{Task, TaskCompletionSource, TaskStatus, ValueTask, WhenAny, YieldAwaitable};
+        }
+    }
+
+    /// `System.Security`
+    #[cfg(feature = "x509-certificates")]
+    pub mod security {
+        /// `System.Security.Claims`: users and what is known about them.
+        #[cfg(feature = "aspnetcore")]
+        pub mod claims {
+            pub use rustnet_aspnetcore::{Claim, ClaimTypes, ClaimValueTypes, ClaimsIdentity, ClaimsPrincipal};
+        }
+
+        /// `System.Security.Cryptography`
+        pub mod cryptography {
+            /// `System.Security.Cryptography.X509Certificates`
+            pub mod x509_certificates {
+                pub use rustnet_x509_certificates::{X509Certificate2, X509CertificateLoader};
+            }
+        }
+
+        /// `System.Security.Authentication`
+        #[cfg(feature = "aspnetcore")]
+        pub mod authentication {
+            pub use rustnet_aspnetcore::SslProtocols;
         }
     }
 
@@ -383,7 +398,10 @@ pub mod microsoft {
 
         /// `Microsoft.AspNetCore.Server.Kestrel`
         pub mod server {
-            pub use rustnet_aspnetcore::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
+            pub use rustnet_aspnetcore::{
+                Http2Limits, HttpProtocols, HttpsConnectionAdapterOptions, KestrelServer, KestrelServerLimits,
+                KestrelServerOptions, ListenOptions, ServerCertificateSelector,
+            };
         }
     }
 

@@ -78,6 +78,9 @@ pub enum ExceptionKind {
     UriFormatException,
     /// `System.Security.SecurityException`
     SecurityException,
+    /// `System.Security.Cryptography.CryptographicException`: a certificate
+    /// or key is invalid, or a cryptographic operation failed.
+    CryptographicException,
     /// `System.Net.Http.HttpRequestException`: a request failed (connection,
     /// TLS, protocol error) or `EnsureSuccessStatusCode` saw a non-success
     /// status code. Derives from `System.Exception` directly.
@@ -150,6 +153,7 @@ impl ExceptionKind {
             Self::EndOfStreamException => "System.IO.EndOfStreamException",
             Self::UriFormatException => "System.UriFormatException",
             Self::SecurityException => "System.Security.SecurityException",
+            Self::CryptographicException => "System.Security.Cryptography.CryptographicException",
             Self::HttpRequestException => "System.Net.Http.HttpRequestException",
             Self::HttpIOException => "System.Net.Http.HttpIOException",
             Self::CookieException => "System.Net.CookieException",
@@ -208,6 +212,7 @@ impl ExceptionKind {
             Self::UnauthorizedAccessException => "Attempted to perform an unauthorized operation.",
             Self::UriFormatException => "Exception of type 'System.UriFormatException' was thrown.",
             Self::SecurityException => "Security error.",
+            Self::CryptographicException => "Error occurred during a cryptographic operation.",
             Self::HttpRequestException => "An error occurred while sending the request.",
             Self::HttpIOException => "An error occurred while reading or writing the message body.",
             Self::CookieException => "One of the identified items was in an invalid format.",

@@ -153,8 +153,11 @@ file-providers = ["dep:rustnet-extensions-file-providers"]
 health-checks = ["threading", "logging", "dep:rustnet-extensions-diagnostics-health-checks"]
 ## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing, minimal APIs
 ## (`app.map_get(...)`), static files and health check endpoints on the Kestrel server;
-## implies `hosting`, `file-providers` and `health-checks`
-aspnetcore = ["hosting", "json", "file-providers", "health-checks", "dep:rustnet-aspnetcore"]
+## implies `hosting`, `file-providers`, `health-checks` and `x509-certificates`
+aspnetcore = ["hosting", "json", "file-providers", "health-checks", "x509-certificates", "dep:rustnet-aspnetcore"]
+## `System.Security.Cryptography.X509Certificates`: `X509Certificate2`, `X509CertificateLoader`
+## (PEM and PKCS#12 files)
+x509-certificates = ["dep:rustnet-x509-certificates"]
 ## `Microsoft.AspNetCore.Authentication.JwtBearer` and `Microsoft.IdentityModel`: `add_jwt_bearer()`,
 ## and creating and validating JSON Web Tokens; implies `aspnetcore`
 aspnetcore-jwt-bearer = ["aspnetcore", "dep:rustnet-aspnetcore-authentication-jwt-bearer"]
@@ -201,6 +204,7 @@ rustnet-extensions-file-providers = { workspace = true, optional = true }
 rustnet-extensions-diagnostics-health-checks = { workspace = true, optional = true }
 rustnet-entity-framework-core-postgresql = { workspace = true, optional = true }
 rustnet-aspnetcore = { workspace = true, optional = true }
+rustnet-x509-certificates = { workspace = true, optional = true }
 rustnet-aspnetcore-authentication-jwt-bearer = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -221,7 +225,7 @@ num-bigint = "0.4"
 rust_decimal = { version = "1.36", default-features = false, features = ["std"] }
 bytes = "1.7"
 http-body-util = "0.1.2"
-hyper = { version = "1.6", features = ["client", "server", "http1"] }
+hyper = { version = "1.6", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 
 [[bench]]

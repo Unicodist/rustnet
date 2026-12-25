@@ -1,5 +1,5 @@
 //! `WebApplication` against a hand-written hyper server, over loopback on
-//! one keep-alive connection: `cargo bench -p rustnet --features aspnetcore
+//! one keep-alive connection, with HTTP/1.1 and HTTP/2: `cargo bench -p rustnet --features aspnetcore
 //! --bench aspnetcore`.
 
 use bytes::Bytes;
@@ -7,7 +7,8 @@ use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use rustnet::microsoft::asp_net_core::server::HttpProtocols;
 use rustnet::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -76,31 +77,35 @@ fn serde_json_bytes(message: &Message) -> Bytes {
     serde_json::to_vec(message).unwrap().into()
 }
 
-async fn start_hyper() -> SocketAddr {
+async fn start_hyper(protocols: HttpProtocols) -> SocketAddr {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             stream.set_nodelay(true).unwrap();
-            tokio::spawn(
-                hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service_fn(hyper_handler)),
-            );
+            let stream = TokioIo::new(stream);
+            if protocols == HttpProtocols::HTTP2 {
+                let builder = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+                tokio::spawn(builder.serve_connection(stream, service_fn(hyper_handler)));
+            } else {
+                let builder = hyper::server::conn::http1::Builder::new();
+                tokio::spawn(builder.serve_connection(stream, service_fn(hyper_handler)));
+            }
         }
     });
     address
 }
 
-async fn start_rustnet(controllers: bool) -> (WebApplication, SocketAddr) {
+async fn start_rustnet(protocols: HttpProtocols, controllers: bool) -> (WebApplication, SocketAddr) {
     let web_root = std::env::temp_dir().join(format!("rustnet-bench-{}", std::process::id()));
     std::fs::create_dir_all(&web_root).unwrap();
     std::fs::write(web_root.join("file.txt"), file()).unwrap();
     let mut builder = WebApplication::create_builder();
     builder.web_host().use_web_root(web_root.to_str().unwrap());
     builder.logging().clear_providers();
-    builder.web_host().configure_kestrel(|options| {
-        options.listen(Ipv4Addr::LOCALHOST, 0);
+    builder.web_host().configure_kestrel(move |options| {
+        options.listen_with(Ipv4Addr::LOCALHOST, 0, move |listen| listen.protocols = protocols);
     });
     let app = builder.build().unwrap();
     app.use_static_files();
@@ -134,9 +139,9 @@ async fn response_size(address: SocketAddr, request: &str) -> usize {
 
 fn servers(c: &mut Criterion) {
     let runtime = Runtime::new().unwrap();
-    let hyper = runtime.block_on(start_hyper());
-    let (_app, rustnet) = runtime.block_on(start_rustnet(false));
-    let (_controllers_app, controllers) = runtime.block_on(start_rustnet(true));
+    let hyper = runtime.block_on(start_hyper(HttpProtocols::HTTP1));
+    let (_app, rustnet) = runtime.block_on(start_rustnet(HttpProtocols::HTTP1, false));
+    let (_controllers_app, controllers) = runtime.block_on(start_rustnet(HttpProtocols::HTTP1, true));
     for (name, request) in [("plaintext", GET), ("route_and_json", JSON), ("post_json", POST), ("static_file", FILE)] {
         for pipelined in [1, 16] {
             let mut group = c.benchmark_group(format!("web/{name}/{pipelined}"));
@@ -156,5 +161,36 @@ fn servers(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, servers);
+/// `streams` requests at a time on one HTTP/2 connection.
+fn http2(c: &mut Criterion) {
+    let runtime = Runtime::new().unwrap();
+    let hyper = runtime.block_on(start_hyper(HttpProtocols::HTTP2));
+    let (_app, rustnet) = runtime.block_on(start_rustnet(HttpProtocols::HTTP2, false));
+    for streams in [1, 16] {
+        let mut group = c.benchmark_group(format!("web/http2_plaintext/{streams}"));
+        group.throughput(Throughput::Elements(streams));
+        for (server, address) in [("hyper", hyper), ("rustnet", rustnet)] {
+            let sender = runtime.block_on(async {
+                let stream = TcpStream::connect(address).await.unwrap();
+                stream.set_nodelay(true).unwrap();
+                let builder = hyper::client::conn::http2::Builder::new(TokioExecutor::new());
+                let (sender, connection) = builder.handshake::<_, Full<Bytes>>(TokioIo::new(stream)).await.unwrap();
+                tokio::spawn(connection);
+                sender
+            });
+            let uri = format!("http://{address}/plaintext");
+            let get = async || {
+                let request = hyper::Request::get(&uri).body(Full::default()).unwrap();
+                let response = sender.clone().send_request(request).await.unwrap();
+                assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "Hello, World!");
+            };
+            group.bench_function(server, |b| {
+                b.iter(|| runtime.block_on(futures_util::future::join_all((0..streams).map(|_| get()))));
+            });
+        }
+        group.finish();
+    }
+}
+
+criterion_group!(benches, servers, http2);
 criterion_main!(benches);
