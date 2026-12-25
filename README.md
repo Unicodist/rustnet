@@ -125,6 +125,7 @@ container.
 | [`rustnet-aspnetcore-authentication-jwt-bearer`](crates/aspnetcore/authentication-jwt-bearer) | `Microsoft.AspNetCore.Authentication.JwtBearer` | `add_jwt_bearer()`, `JwtBearerEvents` (feature `aspnetcore-jwt-bearer`, with the next one) |
 | [`rustnet-identity-model`](crates/identity-model) | `Microsoft.IdentityModel.Tokens`, `.JsonWebTokens` | `JsonWebTokenHandler` creates and validates JWTs; HMAC, RSA and ECDSA keys, JSON Web Keys |
 | [`rustnet-security-claims`](crates/security-claims) | `System.Security.Claims` | `ClaimsPrincipal`, `ClaimsIdentity`, `Claim` (with `aspnetcore`) |
+| [`rustnet-desktop`](crates/desktop) | (Electron, Photino) | Desktop applications with a web user interface: `DesktopApplication`, `BrowserWindow`, functions that pages call (feature `desktop`; building on Linux needs `libwebkit2gtk-4.1-dev`) |
 
 ## Coming from C#
 

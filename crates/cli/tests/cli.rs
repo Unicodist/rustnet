@@ -189,4 +189,10 @@ fn projects_build_run_test_and_publish() {
         assert!(manifest.contains("features = [\"aspnetcore\"]"), "{manifest}");
         cli(&["build", template, "-v", "q"]);
     }
+
+    // The desktop template has its pages inside the executable.
+    cli(&["new", "desktop", "-n", "Desk", "--rustnet-path", root, "--no-restore"]);
+    let manifest = std::fs::read_to_string(dir.path().join("Desk/Cargo.toml")).unwrap();
+    assert!(manifest.contains("features = [\"desktop\"]"), "{manifest}");
+    cli(&["build", "Desk", "-v", "q"]);
 }
