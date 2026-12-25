@@ -170,6 +170,14 @@ async fn second_window(windows: &dyn IWindowManager, first: &BrowserWindow) -> R
     assert_eq!(second.execute_javascript::<String>("location.pathname").await?, "/data/a%20b.json");
     second.load_url("/data/a b.json#x")?;
     assert_eq!(second.execute_javascript::<i32>("1").await?, 1);
+    // Pages can change their own URL, and then only the fragment changes.
+    second.execute_javascript::<Option<i32>>("history.pushState(null, '', '/pushed'); null").await?;
+    second.load_url("/pushed#/a[1]")?;
+    assert_eq!(second.execute_javascript::<String>("location.pathname").await?, "/pushed");
+    second.load_url("/data/a b.json")?;
+    second.load_url("/index.html?second")?;
+    second.load_url("/data/a b.json")?;
+    assert_eq!(second.execute_javascript::<String>("location.pathname").await?, "/data/a%20b.json");
     second.reload();
     assert_eq!(second.execute_javascript::<i32>("2").await?, 2);
     let hurried = windows.create_window(BrowserWindowOptions { show: false, ..Default::default() })?;

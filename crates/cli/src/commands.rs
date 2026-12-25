@@ -2,7 +2,6 @@
 //! `restore`, `format`, `pack` and `publish`.
 
 use std::collections::BTreeSet;
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

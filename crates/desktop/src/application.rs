@@ -331,6 +331,13 @@ fn folder_name(application_name: &str) -> String {
     if name.is_empty() { "rustnet".to_owned() } else { name.to_owned() }
 }
 
+/// Whether `cargo run` started the application, which is in `folder`. The
+/// variable alone doesn't say so, as the programs that it starts get it too.
+fn is_run_by_cargo(folder: &Path) -> bool {
+    std::env::var_os("CARGO_MANIFEST_DIR").is_some()
+        && !["wwwroot", "appsettings.json"].iter().any(|name| folder.join(name).exists())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,11 +349,4 @@ mod tests {
         assert_eq!(folder_name(".."), "rustnet");
         assert_eq!(folder_name("a/b\\c:d"), "a_b_c_d");
     }
-}
-
-/// Whether `cargo run` started the application, which is in `folder`. The
-/// variable alone doesn't say so, as the programs that it starts get it too.
-fn is_run_by_cargo(folder: &Path) -> bool {
-    std::env::var_os("CARGO_MANIFEST_DIR").is_some()
-        && !["wwwroot", "appsettings.json"].iter().any(|name| folder.join(name).exists())
 }
