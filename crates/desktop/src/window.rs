@@ -83,15 +83,16 @@ impl BrowserWindow {
     /// has no value either.
     ///
     /// Scripts wait until the page has loaded. If that takes more than 30
-    /// seconds, this fails with `TimeoutException`, and later scripts run in
-    /// whatever the window shows by then.
+    /// seconds, this fails with `TimeoutException`, and the script never
+    /// runs. Later scripts then no longer wait for that load, if the window
+    /// has shown a page before.
     ///
     /// Never build `script` from text that comes from elsewhere: it runs with
     /// everything the page can do. Pass data with [`send`](Self::send).
     pub async fn execute_javascript<T: DeserializeOwned>(&self, script: impl Into<String>) -> Result<T> {
         let (result, mut receiver) = oneshot::channel();
-        let running = Arc::new(AtomicBool::new(false));
-        self.command(WindowCommand::Execute(Script { code: script.into(), result, running: running.clone() }));
+        let claimed = Arc::new(AtomicBool::new(false));
+        self.command(WindowCommand::Execute(Script { code: script.into(), result, claimed: claimed.clone() }));
         let mut timeout = pin!(Task::delay(Duration::from_secs(30)));
         let mut timed_out = false;
         let json = poll_fn(|context| {
@@ -101,7 +102,7 @@ impl BrowserWindow {
             if !timed_out && timeout.as_mut().poll(context).is_ready() {
                 timed_out = true;
                 // Afterwards the script decides how long it takes.
-                if !running.load(Ordering::SeqCst) {
+                if !claimed.swap(true, Ordering::SeqCst) {
                     self.command(WindowCommand::StopWaiting);
                     return Poll::Ready(Err(Exception::timeout()));
                 }

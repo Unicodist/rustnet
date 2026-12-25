@@ -10,8 +10,10 @@ use rustnet_extensions_hosting::ILogger;
 use rustnet_extensions_hosting::logging::{log_error, log_warning};
 use rustnet_system::{Exception, Result};
 use rustnet_threading::Task;
-use std::collections::{HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tao::dpi::{LogicalPosition, LogicalSize};
@@ -19,6 +21,7 @@ use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::{Fullscreen, Window, WindowBuilder};
+use url::Url;
 use wry::{
     NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, RequestAsyncResponder, WebContext, WebView,
     WebViewBuilder,
@@ -175,62 +178,85 @@ struct OpenWindow {
     // Before the window it is in.
     webview: WebView,
     window: Window,
-    page: Page,
-    /// Scripts that wait for the page.
-    scripts: Vec<Script>,
+    page: Rc<RefCell<Page>>,
+    /// Scripts that wait for the page, and the load that they wait for.
+    scripts: Vec<(u64, Script)>,
 }
 
-/// Whether a window has loaded the page that it was last told to show.
-#[derive(Default)]
+/// Whether a window has loaded the page that it was last told to show. The web
+/// view reports directly to this, so that nothing it says is out of date.
 struct Page {
-    /// The page as it was last requested or reported.
-    url: String,
-    loaded: bool,
-    /// Loads that were still going on when `load_url` replaced them, oldest
-    /// first. The web view reports their ends too, and those aren't the end of
-    /// the new load.
-    replaced: VecDeque<Replaced>,
+    state: PageState,
+    /// Whether there has been a page yet. Before that, some web views lose
+    /// the results of scripts.
+    has_page: bool,
+    /// A script has waited too long for this load, which may never end, so
+    /// the next ones run in what the window shows.
+    gave_up: bool,
+    /// Counts the loads that the application asked for.
+    load: u64,
 }
 
-struct Replaced {
-    url: String,
-    started: bool,
+#[derive(Clone, Copy, PartialEq)]
+enum PageState {
+    /// The application asked for a page, and the one before it is still
+    /// there. `replaces_load` if that was still loading: then the web view
+    /// may report the end of that load, which isn't the end of this one.
+    Requested {
+        replaces_load: bool,
+    },
+    Loading,
+    Loaded,
 }
 
 impl Page {
-    /// Goes to `url`. `current` is what the web view shows, as pages can
-    /// change their own URL without loading anything.
-    fn load(&mut self, current: Option<String>, url: &str) {
-        let without_fragment = |url: &str| url.split('#').next().unwrap_or_default().to_owned();
-        let previous = std::mem::replace(&mut self.url, url.to_owned());
-        let previous = current.filter(|_| self.loaded).unwrap_or(previous);
-        let same = without_fragment(&previous) == without_fragment(url);
-        // Going to another place in the same page doesn't load anything.
-        if self.loaded && !(same && url.contains('#')) {
-            self.loaded = false;
-        } else if !self.loaded && !same {
-            self.replaced.push_back(Replaced { url: previous, started: false });
-        }
-        // The web view may not report a load that was replaced at once, so an
-        // earlier load of this page can't be told from the new one.
-        self.replaced.retain(|replaced| replaced.url != url);
+    fn new() -> Self {
+        Self { state: PageState::Requested { replaces_load: false }, has_page: false, gave_up: false, load: 0 }
     }
 
-    fn started(&mut self, url: String) {
-        if let Some(replaced) = self.replaced.iter_mut().find(|replaced| !replaced.started && replaced.url == url) {
-            replaced.started = true;
-            return;
+    /// Goes to `url`. `current` is what the web view shows.
+    fn load(&mut self, current: Option<&str>, url: &str) {
+        // Going to another place in the same page doesn't load anything.
+        let has_page = !matches!(self.state, PageState::Requested { .. });
+        if !(has_page && current.is_some_and(|current| is_same_page(current, url))) {
+            self.reload();
         }
-        *self = Self { url, ..Self::default() };
+    }
+
+    fn reload(&mut self) {
+        self.state = PageState::Requested { replaces_load: self.state != PageState::Loaded };
+        self.gave_up = false;
+        self.load += 1;
+    }
+
+    /// The new page has replaced the one before it.
+    fn started(&mut self) {
+        self.state = PageState::Loading;
+        self.has_page = true;
+        self.gave_up = false;
     }
 
     /// A page has loaded, or a load has ended without a new page, such as a
     /// download.
     fn finished(&mut self) {
-        if self.replaced.pop_front().is_none() {
-            self.loaded = true;
+        if self.state != (PageState::Requested { replaces_load: true }) {
+            self.state = PageState::Loaded;
         }
     }
+
+    fn runs_scripts(&self) -> bool {
+        self.has_page && (self.gave_up || self.state == PageState::Loaded)
+    }
+}
+
+/// Whether going from `current` to `url` only changes the fragment. Web views
+/// report URLs in their normal form, so this compares that.
+fn is_same_page(current: &str, url: &str) -> bool {
+    let (Ok(mut current), Ok(mut url)) = (Url::parse(current), Url::parse(url)) else { return false };
+    let has_fragment = url.fragment().is_some();
+    current.set_fragment(None);
+    url.set_fragment(None);
+    has_fragment && current == url
 }
 
 struct Windows {
@@ -317,14 +343,20 @@ impl Windows {
         options: &BrowserWindowOptions,
     ) -> Result<()> {
         let window = native_window(options).build(target).map_err(system)?;
-        let webview = self.web_view(&window, handle, options)?;
+        let page = Rc::new(RefCell::new(Page::new()));
+        let webview = self.web_view(&window, handle, options, page.clone())?;
         self.ids.insert(window.id(), handle.id());
-        let page = Page { url: options.url.clone(), ..Default::default() };
         self.open.insert(handle.id(), OpenWindow { webview, window, page, scripts: Vec::new() });
         Ok(())
     }
 
-    fn web_view(&mut self, window: &Window, handle: &BrowserWindow, options: &BrowserWindowOptions) -> Result<WebView> {
+    fn web_view(
+        &mut self,
+        window: &Window,
+        handle: &BrowserWindow,
+        options: &BrowserWindowOptions,
+        page: Rc<RefCell<Page>>,
+    ) -> Result<WebView> {
         let desktop = &self.desktop;
         let logger = desktop.protocol.logger.clone();
         let id = handle.id();
@@ -380,12 +412,12 @@ impl Windows {
             downloads
         });
         let dispatcher = desktop.manager.dispatcher.clone();
-        builder = builder.with_on_page_load_handler(move |event, url| {
-            let command = match event {
-                PageLoadEvent::Started => WindowCommand::PageStarted(url),
-                PageLoadEvent::Finished => WindowCommand::PageFinished,
-            };
-            dispatcher.send(Command::Window(id, command));
+        builder = builder.with_on_page_load_handler(move |event, _| match event {
+            PageLoadEvent::Started => page.borrow_mut().started(),
+            PageLoadEvent::Finished => {
+                page.borrow_mut().finished();
+                dispatcher.send(Command::Window(id, WindowCommand::RunScripts));
+            }
         });
 
         #[cfg(target_os = "macos")]
@@ -450,28 +482,30 @@ impl Windows {
 impl OpenWindow {
     fn apply(&mut self, command: WindowCommand) -> Result<()> {
         match command {
-            WindowCommand::Execute(script) if self.page.loaded => self.execute(script)?,
             WindowCommand::Execute(script) => {
-                // Nobody waits for these any more.
-                self.scripts.retain(|script| !script.result.is_closed());
-                self.scripts.push(script);
-            }
-            WindowCommand::PageStarted(url) => self.page.started(url),
-            WindowCommand::PageFinished => {
-                self.page.finished();
+                // Callers may have stopped waiting; those whose time ran out
+                // are still needed for `StopWaiting`.
+                self.scripts.retain(|(_, script)| !script.result.is_closed() || script.claimed.load(Ordering::SeqCst));
+                self.scripts.push((self.page.borrow().load, script));
                 self.run_scripts()?;
             }
+            WindowCommand::RunScripts => self.run_scripts()?,
             WindowCommand::StopWaiting => {
-                self.page.replaced.clear();
-                self.page.loaded = true;
+                let load = self.page.borrow().load;
+                // Only if it was this load that took too long.
+                if self.scripts.iter().any(|(of, script)| *of == load && script.claimed.load(Ordering::SeqCst)) {
+                    self.page.borrow_mut().gave_up = true;
+                }
+                self.scripts.retain(|(_, script)| !script.claimed.load(Ordering::SeqCst));
                 self.run_scripts()?;
             }
             WindowCommand::LoadUrl(url) => {
-                self.page.load(self.webview.url().ok(), &url);
+                let current = self.webview.url().ok();
+                self.page.borrow_mut().load(current.as_deref(), &url);
                 web(self.webview.load_url(&url))?;
             }
             WindowCommand::Reload => {
-                self.page.loaded = false;
+                self.page.borrow_mut().reload();
                 web(self.webview.reload())?;
             }
             WindowCommand::SetTitle(title) => self.window.set_title(&title),
@@ -491,8 +525,8 @@ impl OpenWindow {
     }
 
     fn run_scripts(&mut self) -> Result<()> {
-        if self.page.loaded {
-            for script in std::mem::take(&mut self.scripts) {
+        if self.page.borrow().runs_scripts() {
+            for (_, script) in std::mem::take(&mut self.scripts) {
                 self.execute(script)?;
             }
         }
@@ -500,10 +534,9 @@ impl OpenWindow {
     }
 
     fn execute(&self, script: Script) -> Result<()> {
-        if script.result.is_closed() {
+        if script.result.is_closed() || script.claimed.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        script.running.store(true, Ordering::SeqCst);
         // wry's callback can run more than once as far as its type says.
         let sender = parking_lot::Mutex::new(Some(script.result));
         web(self.webview.evaluate_script_with_callback(&script.code, move |json| {
@@ -660,59 +693,62 @@ mod tests {
     #[test]
     fn scripts_wait_for_the_right_page() {
         let (a, b) = ("app://a/", "app://a/b");
-        let mut page = Page { url: a.into(), ..Default::default() };
-        page.started(a.into());
-        assert!(!page.loaded);
+        let mut page = Page::new();
+        assert!(!page.runs_scripts());
+        page.started();
+        assert!(!page.runs_scripts());
         page.finished();
-        assert!(page.loaded);
-        // Only the fragment changes, so no load follows.
-        page.load(Some(a.into()), "app://a/#x");
-        assert!(page.loaded);
-        // The page has changed its own URL.
-        page.load(Some(b.into()), "app://a/b#x");
-        assert!(page.loaded);
-        page.load(Some(b.into()), "app://a/#x");
-        assert!(!page.loaded);
-        // Replaced before it had started. Its end doesn't count.
-        page.load(Some(a.into()), b);
-        page.started("app://a/#x".into());
+        assert!(page.runs_scripts());
+        page.load(Some(a), "app://a/#x");
+        assert!(page.runs_scripts());
+        page.load(Some(a), b);
+        assert!(!page.runs_scripts());
+        page.started();
         page.finished();
-        assert!(!page.loaded);
-        page.started(b.into());
-        page.finished();
-        assert!(page.loaded);
-        // Redirected back to the same page.
-        page.load(Some(b.into()), a);
-        page.started(b.into());
-        assert!(!page.loaded);
-        page.finished();
-        assert!(page.loaded);
+        assert!(page.runs_scripts());
         // A download: the page stays.
-        page.load(Some(b.into()), a);
+        page.load(Some(b), a);
         page.finished();
-        assert!(page.loaded);
-        // Two loads replaced in a row.
-        page.load(Some(b.into()), a);
-        page.load(Some(b.into()), b);
-        page.load(Some(b.into()), "app://a/c");
-        page.finished();
-        page.finished();
-        assert!(!page.loaded);
-        page.finished();
-        assert!(page.loaded);
-        // Back to the first page at once, and only the last load is reported.
+        assert!(page.runs_scripts());
+        // Loads that are replaced: their ends don't count.
         for url in [a, b, a] {
-            page.load(Some(b.into()), url);
+            page.load(Some(b), url);
         }
-        page.started(a.into());
         page.finished();
-        assert!(page.loaded);
-        // The same page twice at once, where the first may not be reported.
-        page.load(Some(b.into()), a);
-        page.load(Some(b.into()), a);
-        page.started(a.into());
         page.finished();
-        assert!(page.loaded);
+        assert!(!page.runs_scripts());
+        page.started();
+        page.finished();
+        assert!(page.runs_scripts());
+        // A load that takes too long, and the end of it after the next one.
+        page.load(Some(a), b);
+        page.started();
+        page.gave_up = true;
+        assert!(page.runs_scripts());
+        page.load(Some(b), a);
+        page.finished();
+        assert!(!page.runs_scripts());
+        page.started();
+        page.finished();
+        assert!(page.runs_scripts());
+        // Nothing to run them in yet.
+        assert!(!Page { gave_up: true, ..Page::new() }.runs_scripts());
+    }
+
+    #[test]
+    fn only_fragments_stay_in_the_page() {
+        for (current, url, same) in [
+            ("https://a.com/", "https://a.com#x", true),
+            ("https://a.com/a%7B1%7D.html", "https://a.com/a{1}.html#x", true),
+            ("https://a.com/b", "https://a.com/a/../b#x", true),
+            ("https://a.com/b#x", "https://a.com/b#x", true),
+            // The same page again: it reloads.
+            ("https://a.com/b", "https://a.com/b", false),
+            ("https://a.com/b?c", "https://a.com/b#x", false),
+            ("about:blank", "https://a.com/b#x", false),
+        ] {
+            assert_eq!(is_same_page(current, url), same, "{current} {url}");
+        }
     }
 
     #[test]

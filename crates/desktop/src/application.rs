@@ -335,7 +335,9 @@ fn folder_name(application_name: &str) -> String {
 /// variable alone doesn't say so, as the programs that it starts get it too.
 fn is_run_by_cargo(folder: &Path) -> bool {
     std::env::var_os("CARGO_MANIFEST_DIR").is_some()
-        && !["wwwroot", "appsettings.json"].iter().any(|name| folder.join(name).exists())
+        // Cargo's own folder, or one without anything to use.
+        && (folder.join(".cargo-lock").exists()
+            || !["wwwroot", "appsettings.json"].iter().any(|name| folder.join(name).exists()))
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! The commands that wrap a cargo command: `build`, `run`, `test`, `clean`,
 //! `restore`, `format`, `pack` and `publish`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -322,27 +322,44 @@ pub fn publish(args: &PublishArgs) -> CliResult {
     }
 
     std::fs::create_dir_all(&output).map_err(|e| CliError::io(format_args!("create {}", output.display()), &e))?;
-    let mut projects = BTreeSet::new();
-    for Published { name, executable, project } in executables {
-        projects.extend(project);
+    // One project can have several executables.
+    let projects: BTreeSet<&PathBuf> = executables.iter().filter_map(|published| published.project.as_ref()).collect();
+    let mut content = BTreeMap::new();
+    for project in projects {
+        let files = publish_content(project, &output)
+            .map_err(|e| CliError::io(format_args!("list the settings and pages of {}", project.display()), &e))?;
+        for file in files {
+            if let Some(other) = content.insert(file.clone(), project) {
+                return Err(CliError::new(format!(
+                    "{} and {} both publish '{}'. Publish one project at a time, each to its own folder.",
+                    other.display(),
+                    project.display(),
+                    file.display()
+                )));
+            }
+        }
+    }
+    for Published { name, executable, .. } in &executables {
         let file_name =
             executable.file_name().ok_or_else(|| CliError::new("cargo reported an executable without a name"))?;
         let destination = output.join(file_name);
-        std::fs::copy(&executable, &destination).map_err(|e| {
+        std::fs::copy(executable, &destination).map_err(|e| {
             CliError::io(format_args!("copy {} to {}", executable.display(), destination.display()), &e)
         })?;
         println!("  {name} -> {}", destination.display());
     }
-    for project in projects {
-        publish_content(&project, &output)
-            .map_err(|e| CliError::io(format_args!("copy settings and pages to {}", output.display()), &e))?;
+    for (file, project) in &content {
+        let (from, to) = (project.join(file), output.join(file));
+        replace_file(&from, &to)
+            .map_err(|e| CliError::io(format_args!("copy {} to {}", from.display(), to.display()), &e))?;
     }
     Ok(0)
 }
 
-/// Copies `appsettings.json`, `appsettings.*.json` and the folder `wwwroot`,
-/// which the .NET SDK also publishes with an application.
-fn publish_content(project: &Path, output: &Path) -> std::io::Result<()> {
+/// The paths in `project` of `appsettings.json`, `appsettings.*.json` and the
+/// files in `wwwroot`, which the .NET SDK also publishes with an application.
+fn publish_content(project: &Path, output: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
     for entry in std::fs::read_dir(project)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -350,41 +367,66 @@ fn publish_content(project: &Path, output: &Path) -> std::io::Result<()> {
             name == "appsettings.json" || (name.starts_with("appsettings.") && name.ends_with(".json"))
         });
         if is_settings && entry.path().is_file() {
-            replace_file(&entry.path(), &output.join(name))?;
+            files.push(name.into());
         } else if name == "wwwroot" && entry.path().is_dir() {
-            copy_directory(&entry.path(), &output.join(name), &output.canonicalize()?)?;
+            // An output inside the folder isn't part of the pages.
+            let skip: Vec<PathBuf> = [output.to_owned(), output.join("wwwroot")]
+                .iter()
+                .filter_map(|path| path.canonicalize().ok())
+                .collect();
+            list_files(project, Path::new("wwwroot"), &skip, &mut files)?;
         }
     }
-    Ok(())
+    Ok(files)
 }
 
-fn copy_directory(from: &Path, to: &Path, output: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
+fn list_files(project: &Path, folder: &Path, skip: &[PathBuf], files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(project.join(folder))? {
         let entry = entry?;
+        let path = folder.join(entry.file_name());
         // Symbolic links to folders could go in circles, so they are left out.
         if entry.file_type()?.is_dir() {
-            // The output can be in the folder that is copied.
-            if entry.path().canonicalize()? != output {
-                copy_directory(&entry.path(), &to.join(entry.file_name()), output)?;
+            if !skip.contains(&entry.path().canonicalize()?) {
+                list_files(project, &path, skip, files)?;
             }
         } else if entry.path().is_file() {
-            replace_file(&entry.path(), &to.join(entry.file_name()))?;
+            files.push(path);
         }
     }
     Ok(())
 }
 
 /// Copies a file. The one that was there before may be read-only, or may be
-/// the file itself, which copying would empty.
+/// the file itself, which copying would empty; and it stays if this fails.
 fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    if let Ok(existing) = to.canonicalize() {
-        if existing == from.canonicalize()? {
-            return Ok(());
-        }
-        std::fs::remove_file(to)?;
+    if to.canonicalize().is_ok_and(|to| from.canonicalize().is_ok_and(|from| from == to)) {
+        return Ok(());
     }
-    std::fs::copy(from, to).map(drop)
+    let mut temporary = to.as_os_str().to_owned();
+    temporary.push(".publishing");
+    let temporary = PathBuf::from(temporary);
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let copied = std::fs::copy(from, &temporary).and_then(|_| {
+        // Windows doesn't replace read-only files.
+        #[cfg(windows)]
+        if let Ok(metadata) = std::fs::metadata(to) {
+            let mut permissions = metadata.permissions();
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "on Windows it is only an attribute of the file"
+            )]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(to, permissions)?;
+        }
+        std::fs::rename(&temporary, to)
+    });
+    if copied.is_err() {
+        // The first error says more than one from here.
+        drop(std::fs::remove_file(&temporary));
+    }
+    copied
 }
 
 /// An executable that cargo built.
@@ -426,28 +468,35 @@ mod tests {
         for file in files.iter().chain(&["Cargo.toml", "appsettings.txt", "secrets.json"]) {
             std::fs::write(project.join(file), file).unwrap();
         }
-        // Twice, as the second time overwrites the files.
-        publish_content(&project, &output).unwrap();
-        publish_content(&project, &output).unwrap();
+        let publish = |output: &Path| {
+            let published = publish_content(&project, output).unwrap();
+            published.iter().for_each(|file| replace_file(&project.join(file), &output.join(file)).unwrap());
+            published.len()
+        };
+        // The second time overwrites a read-only file.
+        let mut permissions = std::fs::metadata(project.join(files[2])).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(project.join(files[2]), permissions).unwrap();
+        assert_eq!([publish(&output), publish(&output)], [3, 3]);
         for file in files {
             assert_eq!(std::fs::read_to_string(output.join(file)).unwrap(), file);
         }
         assert_eq!(std::fs::read_dir(&output).unwrap().count(), 3);
-
-        // Over read-only files, and into the project itself.
-        let mut permissions = std::fs::metadata(project.join(files[2])).unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(project.join(files[2]), permissions).unwrap();
-        publish_content(&project, &output).unwrap();
-        publish_content(&project, &output).unwrap();
-        publish_content(&project, &project).unwrap();
-        for file in files {
-            assert_eq!(std::fs::read_to_string(project.join(file)).unwrap(), file);
+        // Outputs in the project itself.
+        for folder in ["", "wwwroot", "wwwroot/download"] {
+            let output = project.join(folder);
+            std::fs::create_dir_all(&output).unwrap();
+            publish(&output);
+            let count = publish_content(&project, &output).unwrap().len();
+            assert_eq!(publish(&output), count, "{folder}");
+            for file in files {
+                assert_eq!(std::fs::read_to_string(project.join(file)).unwrap(), file, "{folder}");
+            }
         }
-        let inside = project.join("wwwroot/download");
-        std::fs::create_dir(&inside).unwrap();
-        publish_content(&project, &inside).unwrap();
-        assert!(inside.join(files[2]).is_file() && !inside.join("wwwroot/download").exists());
+        // What was there stays if copying fails.
+        replace_file(&project.join("missing"), &output.join(files[0])).unwrap_err();
+        assert_eq!(std::fs::read_to_string(output.join(files[0])).unwrap(), files[0]);
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 3);
     }
 
     #[test]

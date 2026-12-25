@@ -18,6 +18,7 @@ percent-encoding = "2.3"
 serde.workspace = true
 tao = "0.37"
 tokio = { workspace = true, features = ["sync"] }
+url = "2.5"
 # `linux-body`: without it, WebKitGTK drops the bodies of the page's requests.
 wry = { version = "0.57", features = ["linux-body"] }
 

@@ -23,12 +23,9 @@ pub(crate) enum WindowCommand {
     /// A `["channel",value]` pair for the page's listeners.
     Send(String),
     Execute(Script),
-    /// A page has replaced the one before it, and is loading.
-    PageStarted(String),
-    /// A load has ended.
-    PageFinished,
-    /// A script has waited too long. The load may never end, so that the
-    /// next scripts shouldn't wait for it.
+    /// The page has loaded, so the scripts that wait for it can run.
+    RunScripts,
+    /// The time of a script has run out.
     StopWaiting,
     LoadUrl(String),
     Reload,
@@ -47,8 +44,9 @@ pub(crate) enum WindowCommand {
 pub(crate) struct Script {
     pub code: String,
     pub result: oneshot::Sender<String>,
-    /// Set when it no longer waits for the page.
-    pub running: Arc<AtomicBool>,
+    /// Set by the window when it runs the script, or by the caller when it
+    /// has waited too long, whichever comes first.
+    pub claimed: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
