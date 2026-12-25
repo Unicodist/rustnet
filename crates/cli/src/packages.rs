@@ -88,6 +88,8 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.AspNetCore.Mvc.Testing", "aspnetcore-mvc-testing"),
     ("Microsoft.IdentityModel.Tokens", "aspnetcore-jwt-bearer"),
     ("Microsoft.IdentityModel.JsonWebTokens", "aspnetcore-jwt-bearer"),
+    ("Microsoft.Web.WebView2", "desktop"),
+    ("Photino.NET", "desktop"),
 ];
 
 /// The `rustnet` crate's default features (kept in sync with
@@ -157,6 +159,7 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("aspnetcore-data-protection", &["aspnetcore"]),
     ("aspnetcore-test-host", &["aspnetcore", "http-json"]),
     ("aspnetcore-mvc-testing", &["aspnetcore-test-host"]),
+    ("desktop", &["hosting", "text-json"]),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).

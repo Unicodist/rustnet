@@ -1,6 +1,7 @@
 //! The commands that wrap a cargo command: `build`, `run`, `test`, `clean`,
 //! `restore`, `format`, `pack` and `publish`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -303,7 +304,7 @@ pub fn publish(args: &PublishArgs) -> CliResult {
     command.stdout(Stdio::piped());
     let mut child = command.spawn().map_err(|e| CliError::io("run cargo build", &e))?;
     let stdout = child.stdout.take().ok_or_else(|| CliError::new("could not read cargo's output"))?;
-    let mut executables: Vec<(String, PathBuf)> = Vec::new();
+    let mut executables = Vec::new();
     for line in BufReader::new(stdout).lines() {
         let line = line.map_err(|e| CliError::io("read cargo's output", &e))?;
         if let Some(found) = published_executable(&line, &members) {
@@ -321,28 +322,136 @@ pub fn publish(args: &PublishArgs) -> CliResult {
     }
 
     std::fs::create_dir_all(&output).map_err(|e| CliError::io(format_args!("create {}", output.display()), &e))?;
-    for (name, executable) in executables {
+    // One project can have several executables.
+    let projects: BTreeSet<&PathBuf> = executables.iter().filter_map(|published| published.project.as_ref()).collect();
+    let mut content = BTreeMap::new();
+    for project in projects {
+        let files = publish_content(project, &output)
+            .map_err(|e| CliError::io(format_args!("list the settings and pages of {}", project.display()), &e))?;
+        for file in files {
+            if let Some(other) = content.insert(file.clone(), project) {
+                return Err(CliError::new(format!(
+                    "{} and {} both publish '{}'. Publish one project at a time, each to its own folder.",
+                    other.display(),
+                    project.display(),
+                    file.display()
+                )));
+            }
+        }
+    }
+    for Published { name, executable, .. } in &executables {
         let file_name =
             executable.file_name().ok_or_else(|| CliError::new("cargo reported an executable without a name"))?;
         let destination = output.join(file_name);
-        std::fs::copy(&executable, &destination).map_err(|e| {
+        std::fs::copy(executable, &destination).map_err(|e| {
             CliError::io(format_args!("copy {} to {}", executable.display(), destination.display()), &e)
         })?;
         println!("  {name} -> {}", destination.display());
     }
+    for (file, project) in &content {
+        let (from, to) = (project.join(file), output.join(file));
+        replace_file(&from, &to)
+            .map_err(|e| CliError::io(format_args!("copy {} to {}", from.display(), to.display()), &e))?;
+    }
     Ok(0)
 }
 
-/// `(target name, executable path)` when `line` is cargo's JSON message for a
-/// binary target of a workspace member.
-fn published_executable(line: &str, members: &[&Value]) -> Option<(String, PathBuf)> {
+/// The paths in `project` of `appsettings.json`, `appsettings.*.json` and the
+/// files in `wwwroot`, which the .NET SDK also publishes with an application.
+/// Like there, empty folders are left out.
+fn publish_content(project: &Path, output: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(project)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let is_settings = name.to_str().is_some_and(|name| {
+            name == "appsettings.json" || (name.starts_with("appsettings.") && name.ends_with(".json"))
+        });
+        if is_settings && entry.path().is_file() {
+            files.push(name.into());
+        } else if name == "wwwroot" && entry.path().is_dir() {
+            // An output inside the folder isn't part of the pages.
+            let skip: Vec<PathBuf> = [output.to_owned(), output.join("wwwroot")]
+                .iter()
+                .filter_map(|path| path.canonicalize().ok())
+                .collect();
+            list_files(project, Path::new("wwwroot"), &skip, &mut files)?;
+        }
+    }
+    Ok(files)
+}
+
+fn list_files(project: &Path, folder: &Path, skip: &[PathBuf], files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(project.join(folder))? {
+        let entry = entry?;
+        let path = folder.join(entry.file_name());
+        // Symbolic links to folders could go in circles, so they are left out.
+        if entry.file_type()?.is_dir() {
+            if !skip.contains(&entry.path().canonicalize()?) {
+                list_files(project, &path, skip, files)?;
+            }
+        } else if entry.path().is_file() {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Copies a file. The one that was there before may be read-only, or may be
+/// the file itself, which copying would empty; and it stays if this fails.
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.canonicalize().is_ok_and(|to| from.canonicalize().is_ok_and(|from| from == to)) {
+        return Ok(());
+    }
+    // Short, as the name of the file may be as long as names can be.
+    let temporary = to.with_file_name(format!(".publish-{}", std::process::id()));
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let copied = std::fs::copy(from, &temporary).and_then(|_| {
+        // Windows doesn't replace read-only files.
+        #[cfg(windows)]
+        if let Ok(metadata) = std::fs::metadata(to) {
+            let mut permissions = metadata.permissions();
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "on Windows it is only an attribute of the file"
+            )]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(to, permissions)?;
+        }
+        std::fs::rename(&temporary, to)
+    });
+    if copied.is_err() {
+        // The first error says more than one from here.
+        drop(std::fs::remove_file(&temporary));
+    }
+    copied
+}
+
+/// An executable that cargo built.
+#[derive(Debug, PartialEq)]
+struct Published {
+    name: String,
+    executable: PathBuf,
+    /// The folder of its package.
+    project: Option<PathBuf>,
+}
+
+/// The executable when `line` is cargo's JSON message for a binary target of a
+/// workspace member.
+fn published_executable(line: &str, members: &[&Value]) -> Option<Published> {
     let message: Value = serde_json::from_str(line).ok()?;
     if message["reason"] != "compiler-artifact" || !members.contains(&&message["package_id"]) {
         return None;
     }
     let is_bin = message["target"]["kind"].as_array()?.iter().any(|k| k == "bin");
     let executable = message["executable"].as_str()?;
-    is_bin.then(|| (message["target"]["name"].as_str().unwrap_or_default().to_owned(), PathBuf::from(executable)))
+    is_bin.then(|| Published {
+        name: message["target"]["name"].as_str().unwrap_or_default().to_owned(),
+        executable: PathBuf::from(executable),
+        project: message["manifest_path"].as_str().and_then(|path| Path::new(path).parent()).map(Path::to_owned),
+    })
 }
 
 #[cfg(test)]
@@ -350,11 +459,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn publish_copies_settings_and_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, output) = (dir.path().join("app"), dir.path().join("out"));
+        std::fs::create_dir_all(project.join("wwwroot/images")).unwrap();
+        std::fs::create_dir_all(&output).unwrap();
+        let files = ["appsettings.json", "appsettings.Production.json", "wwwroot/images/a.png"];
+        for file in files.iter().chain(&["Cargo.toml", "appsettings.txt", "secrets.json"]) {
+            std::fs::write(project.join(file), file).unwrap();
+        }
+        let publish = |output: &Path| {
+            let published = publish_content(&project, output).unwrap();
+            published.iter().for_each(|file| replace_file(&project.join(file), &output.join(file)).unwrap());
+            published.len()
+        };
+        // The second time overwrites a read-only file.
+        let mut permissions = std::fs::metadata(project.join(files[2])).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(project.join(files[2]), permissions).unwrap();
+        assert_eq!([publish(&output), publish(&output)], [3, 3]);
+        for file in files {
+            assert_eq!(std::fs::read_to_string(output.join(file)).unwrap(), file);
+        }
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 3);
+        // Outputs in the project itself.
+        for folder in ["", "wwwroot", "wwwroot/download"] {
+            let output = project.join(folder);
+            std::fs::create_dir_all(&output).unwrap();
+            publish(&output);
+            let count = publish_content(&project, &output).unwrap().len();
+            assert_eq!(publish(&output), count, "{folder}");
+            for file in files {
+                assert_eq!(std::fs::read_to_string(project.join(file)).unwrap(), file, "{folder}");
+            }
+        }
+        // What was there stays if copying fails.
+        replace_file(&project.join("missing"), &output.join(files[0])).unwrap_err();
+        assert_eq!(std::fs::read_to_string(output.join(files[0])).unwrap(), files[0]);
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 3);
+    }
+
+    #[test]
     fn publish_picks_member_binaries_only() {
         let app = serde_json::json!("path+file:///app#0.1.0");
         let members = [&app];
-        let bin = r#"{"reason":"compiler-artifact","package_id":"path+file:///app#0.1.0","target":{"kind":["bin"],"name":"app"},"executable":"/app/target/release/app"}"#;
-        assert_eq!(published_executable(bin, &members), Some(("app".into(), PathBuf::from("/app/target/release/app"))));
+        let bin = r#"{"reason":"compiler-artifact","package_id":"path+file:///app#0.1.0","manifest_path":"/app/Cargo.toml","target":{"kind":["bin"],"name":"app"},"executable":"/app/target/release/app"}"#;
+        assert_eq!(
+            published_executable(bin, &members),
+            Some(Published {
+                name: "app".into(),
+                executable: "/app/target/release/app".into(),
+                project: Some("/app".into()),
+            })
+        );
         let lib = r#"{"reason":"compiler-artifact","package_id":"path+file:///app#0.1.0","target":{"kind":["lib"],"name":"app"},"executable":null}"#;
         assert_eq!(published_executable(lib, &members), None);
         let dep = r#"{"reason":"compiler-artifact","package_id":"registry+x#dep@1.0.0","target":{"kind":["bin"],"name":"dep"},"executable":"/x"}"#;

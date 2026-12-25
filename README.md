@@ -135,6 +135,7 @@ container.
 | [`rustnet-aspnetcore-mvc-testing`](crates/aspnetcore/mvc-testing) | `Microsoft.AspNetCore.Mvc.Testing` | `WebApplicationFactory`: tests a whole application from its `main` function (feature `aspnetcore-mvc-testing`) |
 | [`rustnet-security-claims`](crates/security-claims) | `System.Security.Claims` | `ClaimsPrincipal`, `ClaimsIdentity`, `Claim` (with `aspnetcore`) |
 | [`rustnet-x509-certificates`](crates/x509-certificates) | `System.Security.Cryptography.X509Certificates` | `X509Certificate2`, `X509CertificateLoader`: certificates and keys from PEM and PKCS#12 files (feature `x509-certificates`) |
+| [`rustnet-desktop`](crates/desktop) | (Electron, Photino) | Desktop applications with a web user interface: `DesktopApplication`, `BrowserWindow`, functions that pages call (feature `desktop`; building on Linux needs `libwebkit2gtk-4.1-dev`) |
 
 ## Coming from C#
 

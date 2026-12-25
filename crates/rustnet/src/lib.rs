@@ -9,8 +9,9 @@
 //! environment-variable and command-line providers, `options-configuration`, `logging`,
 //! `logging-configuration` and `text-json` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, `efcore-postgresql`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
-//! the generic host, `file-providers` and `health-checks` add those extensions, and `aspnetcore` adds
-//! `WebApplication`, minimal APIs and static files, with `x509-certificates` (and `aspnetcore-mvc-testing` for tests)), so an
+//! the generic host, `file-providers` and `health-checks` add those extensions, `aspnetcore` adds
+//! `WebApplication`, minimal APIs and static files, with `x509-certificates` (and `aspnetcore-mvc-testing` for tests), and
+//! `desktop` adds windows with a web user interface), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -236,6 +237,29 @@ pub mod system {
             pub use rustnet_linq_async::{AsyncIterator, NextAsync, Stream, TryAsyncIterator, YieldReturn};
         }
     }
+}
+
+/// Desktop applications with a web user interface, as in Electron.
+/// .NET has no namespace for this.
+///
+/// ```no_run
+/// use rustnet::prelude::*;
+///
+/// fn main() -> Result<()> {
+///     let app = DesktopApplication::create_builder().build()?;
+///     app.handle("greet", |_event, name: String| async move { Ok(format!("Hello, {name}!")) })?;
+///     app.create_window(BrowserWindowOptions { title: "My app".into(), ..Default::default() })?;
+///     app.run()
+/// }
+/// ```
+#[cfg(feature = "desktop")]
+pub mod desktop {
+    pub use rustnet_desktop::{
+        BrowserWindow, BrowserWindowOptions, ContentFuture, ContentRange, ContentRangeFuture, DesktopApplication,
+        DesktopApplicationBuilder, DesktopApplicationOptions, DesktopOptions, DirectoryContent, EmbeddedContent,
+        IContentProvider, IWindowManager, IpcInvokeEvent, PartialContent, WebPermission, WindowManagerExtensions,
+        embedded_content,
+    };
 }
 
 /// The `Microsoft` namespace: `Microsoft.Extensions.*`,
@@ -629,6 +653,11 @@ pub mod microsoft {
 /// with `std::fs::File` and `std::path::Path`; an explicit `use` of the std
 /// type takes precedence over the prelude's glob import.
 pub mod prelude {
+    #[cfg(feature = "desktop")]
+    pub use crate::desktop::{
+        BrowserWindow, BrowserWindowOptions, DesktopApplication, DesktopOptions, IWindowManager, IpcInvokeEvent,
+        WindowManagerExtensions, embedded_content,
+    };
     #[cfg(feature = "aspnetcore-jwt-bearer")]
     pub use crate::microsoft::asp_net_core::authentication::jwt_bearer::JwtBearerExtensions;
     #[cfg(feature = "aspnetcore")]

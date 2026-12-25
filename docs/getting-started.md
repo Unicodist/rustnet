@@ -55,7 +55,7 @@ in it fails with "current package believes it's in a workspace when it's not". U
 
 ```sh
 mkdir -p ~/apps && cd ~/apps
-rustnet new list                                           # console, classlib, worker, web, webapi, gitignore
+rustnet new list                                           # console, classlib, worker, web, webapi, desktop, gitignore
 rustnet new console -n HelloApp --rustnet-path /workspaces/rustnet
 rustnet new worker  -n HelloHost --rustnet-path /workspaces/rustnet
 ```
