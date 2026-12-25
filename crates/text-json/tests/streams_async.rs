@@ -181,8 +181,7 @@ async fn arrays_like_dotnet() {
         ("\"x\"", format!("{list} Path: $ | LineNumber: 0 | BytePositionInLine: 3.")),
         ("[1 2]", "1;'2' is invalid after a value. Expected either ',', '}', or ']'. Path: $[1] | LineNumber: 0 | BytePositionInLine: 3.".to_owned()),
         ("[1,,2]", "1;',' is an invalid start of a value. Path: $[1] | LineNumber: 0 | BytePositionInLine: 3.".to_owned()),
-        // .NET calls the last digit an invalid end of a number.
-        ("[1,2", format!("1;{open} Path: $[1] | LineNumber: 0 | BytePositionInLine: 4.")),
+        ("[1,2", "1;'2' is an invalid end of a number. Expected a delimiter. Path: $[1] | LineNumber: 0 | BytePositionInLine: 4.".to_owned()),
         ("[1,", "1;Expected start of a property name or value, but instead reached end of data. Path: $[1] | LineNumber: 0 | BytePositionInLine: 2.".to_owned()),
         ("[", format!("{open} Path: $[0] | LineNumber: 0 | BytePositionInLine: 1.")),
         ("[1,2,]", "1;2;The JSON array contains a trailing comma at the end which is not supported in this mode. Change the reader options. Path: $[2] | LineNumber: 0 | BytePositionInLine: 5.".to_owned()),

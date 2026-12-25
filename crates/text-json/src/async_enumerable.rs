@@ -340,10 +340,6 @@ impl Parser {
                     return Ok(false);
                 }
                 let element = T::deserialize(&mut *deserializer)?;
-                if is_final && deserializer.reader().is_at_cut_number() {
-                    // The data ends where more digits could follow. Fails.
-                    deserializer.reader().next_element(false)?;
-                }
                 elements.push_back(element);
                 self.index += 1;
             }

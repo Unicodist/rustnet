@@ -44,12 +44,6 @@ impl<'de> Reader<'de> {
         Self { position, depth, ..Self::new(json, options) }
     }
 
-    /// Whether the text ends right after a digit.
-    #[cfg(feature = "threading")]
-    pub(crate) fn is_at_cut_number(&self) -> bool {
-        self.position == self.json.len() && self.json.ends_with(|last: char| last.is_ascii_digit())
-    }
-
     pub(crate) fn position(&self) -> usize {
         self.position
     }
