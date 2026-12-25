@@ -1,0 +1,23 @@
+[package]
+name = "rustnet-aspnetcore-health-checks"
+description = "Microsoft.AspNetCore.Diagnostics.HealthChecks for rustnet: health check endpoints and middleware."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-aspnetcore-http.workspace = true
+rustnet-aspnetcore-routing.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-diagnostics-health-checks.workspace = true
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
+http = "1.1"
+http-body-util = "0.1.2"
+serde_json = "1"
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

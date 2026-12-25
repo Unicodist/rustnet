@@ -19,6 +19,12 @@ Ported in `crates/uri`: `System.Private.Uri` (`Uri`, `UriExt`, `UriHelper`,
 Ported in `crates/numerics`: the text and bit semantics of
 `System.Runtime.Numerics` (`BigInteger.cs`, `Number.BigInteger.cs`).
 
+Ported in `crates/regular-expressions`: the parser, character classes,
+tree optimizations and interpreter of `System.Text.RegularExpressions`
+(`RegexParser.cs`, `RegexCharClass.cs`, `RegexNode.cs`, `RegexWriter.cs`,
+`RegexInterpreter.cs`, `RegexReplacement.cs`, `Match.cs`, `Regex*.cs`), its case
+table, and cases from its tests.
+
 Ported in `crates/net-http`: `System.Net` cookies (`Cookie.cs`,
 `CookieCollection.cs`, `CookieContainer.cs`, `CookieParser.cs`,
 `CookieComparer.cs`).
@@ -31,9 +37,10 @@ behavior, log messages and event ids of its default factory and handlers.
 Modeled on in `crates/aspnetcore`: `HttpContext`, the middleware pipeline,
 route template parsing and precedence, minimal-API parameter binding,
 `WebApplication`, error handling (`Microsoft.AspNetCore.Diagnostics`,
-`ProblemDetails`), Kestrel, authentication, JWT bearer tokens and
-authorization, for their behavior, defaults, log messages and
-event ids. The same license applies.
+`ProblemDetails`), Kestrel, authentication, JWT bearer tokens,
+authorization, the static file middleware (with its table of content types)
+and health checks (also in `crates/extensions/diagnostics-health-checks`), for
+their behavior, defaults, log messages and event ids. The same license applies.
 
 ## Microsoft.IdentityModel (https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet)
 
