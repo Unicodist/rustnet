@@ -223,6 +223,8 @@ fn revoked_keys() {
     let manager = services.get_required_service::<XmlKeyManager>().unwrap();
     let old = protector.protect(b"old").unwrap();
     let timed_old = protector.to_time_limited_data_protector().protect(b"old").unwrap();
+    let expiration = DateTimeOffset::utc_now().add(TimeSpan::from_dhms(1, 0, 0, 0)).unwrap();
+    let limited = protector.to_time_limited_data_protector().protect_until(b"token", expiration).unwrap();
     assert!(!protector.dangerous_unprotect(&old, false).unwrap().requires_migration);
 
     let id = manager.get_all_keys().unwrap()[0].key_id();
@@ -242,6 +244,10 @@ fn revoked_keys() {
         (b"old".as_slice(), true, true)
     );
     assert_refused(timed.dangerous_unprotect(&timed_old, false), "has been revoked.");
+    // Protecting it again without its time would make it last forever.
+    assert!(!timed.dangerous_unprotect(&limited, true).unwrap().requires_migration);
+    let (result, until) = timed.dangerous_unprotect_with_expiration(&limited, true).unwrap();
+    assert!(result.requires_migration && result.was_revoked && until == expiration);
     assert_eq!(manager.get_all_keys().unwrap().len(), 2);
 }
 

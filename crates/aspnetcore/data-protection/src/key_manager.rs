@@ -197,7 +197,8 @@ impl XmlKeyManager {
     }
 
     /// `RevokeAllKeys(revocationDate, reason)`: revokes every key created
-    /// before `revocation_date`, for example after a break-in.
+    /// before `revocation_date`, for example after a break-in. With a date
+    /// that is ahead, the key that replaces them is still good.
     pub fn revoke_all_keys(&self, revocation_date: DateTimeOffset, reason: Option<&str>) -> Result<()> {
         log_information!(
             self.logger,
@@ -208,7 +209,14 @@ impl XmlKeyManager {
         );
         let element = write_revocation(revocation_date, &Revoked::CreatedBefore(revocation_date), reason)?;
         let time = revocation_date.to_universal_time().to_string_format("yyyyMMddTHHmmssfffffffZ")?;
-        self.store_revocation(&element, &format!("revocation-{time}"))
+        self.store_revocation(&element, &format!("revocation-{time}"))?;
+        // A key that replaced others after a revocation with a date that is
+        // ahead has that creation date, so the date above may not cover it.
+        let now = (self.clock)();
+        for key in self.get_all_keys()?.iter().filter(|key| !key.revoked && key.creation_date > now) {
+            self.revoke_key(key.id, reason)?;
+        }
+        Ok(())
     }
 
     fn store_revocation(&self, element: &str, friendly_name: &str) -> Result<()> {

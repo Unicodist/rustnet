@@ -70,6 +70,19 @@ impl TimeLimitedDataProtector {
         remove_expiration(self.timed.unprotect(protected_data)?)
     }
 
+    /// [`dangerous_unprotect`](IDataProtector::dangerous_unprotect), and when
+    /// the data expires. If it `requires_migration`, protect it again with
+    /// [`protect_until`](Self::protect_until) that time.
+    pub fn dangerous_unprotect_with_expiration(
+        &self,
+        protected_data: &[u8],
+        ignore_revocation_errors: bool,
+    ) -> Result<(DangerousUnprotectResult, DateTimeOffset)> {
+        let result = self.timed.dangerous_unprotect(protected_data, ignore_revocation_errors)?;
+        let (plaintext, expiration) = remove_expiration(result.plaintext)?;
+        Ok((DangerousUnprotectResult { plaintext, ..result }, expiration))
+    }
+
     /// `Protect(plaintext, expiration)` for text.
     pub fn protect_string_until(&self, plaintext: &str, expiration: DateTimeOffset) -> Result<String> {
         Ok(encode(&self.protect_until(plaintext.as_bytes(), expiration)?))
@@ -114,13 +127,18 @@ impl IDataProtector for TimeLimitedDataProtector {
         Ok(self.unprotect_with_expiration(protected_data)?.0)
     }
 
+    /// Never asks to migrate data that expires: `protect` would remove its
+    /// time limit. See
+    /// [`dangerous_unprotect_with_expiration`](TimeLimitedDataProtector::dangerous_unprotect_with_expiration).
     fn dangerous_unprotect(
         &self,
         protected_data: &[u8],
         ignore_revocation_errors: bool,
     ) -> Result<DangerousUnprotectResult> {
-        let result = self.timed.dangerous_unprotect(protected_data, ignore_revocation_errors)?;
-        Ok(DangerousUnprotectResult { plaintext: remove_expiration(result.plaintext)?.0, ..result })
+        let (result, expiration) =
+            self.dangerous_unprotect_with_expiration(protected_data, ignore_revocation_errors)?;
+        let requires_migration = result.requires_migration && expiration == DateTimeOffset::MAX_VALUE;
+        Ok(DangerousUnprotectResult { requires_migration, ..result })
     }
 }
 

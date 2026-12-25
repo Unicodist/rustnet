@@ -57,12 +57,14 @@ impl FileSystemXmlRepository {
         (!data.is_empty()).then(|| Path::new(&data).join("rustnet").join("data-protection-keys"))
     }
 
-    /// Whether keys can be kept here, or were.
+    /// Whether keys can be kept here, or were. Also true if keys that may be
+    /// here can't be read: that is an error to show, not a reason to go on
+    /// without them.
     pub(crate) fn is_usable(&self) -> bool {
         let probe = self.directory.join(format!("{}.tmp", Guid::new_guid()));
         let writable = create_directory(&self.directory).and_then(|()| write_new_file(&probe, &[])).is_ok();
         let _ = fs::remove_file(&probe);
-        writable || self.get_all_elements().is_ok_and(|elements| !elements.is_empty())
+        writable || self.directory.is_dir() && self.get_all_elements().map_or(true, |elements| !elements.is_empty())
     }
 
     fn failed(action: &str, path: &Path, error: std::io::Error) -> Exception {
@@ -162,6 +164,16 @@ mod tests {
         let good = FileSystemXmlRepository::new(directory.path().join("a/keys"));
         assert!(good.is_usable());
         assert_eq!(fs::read_dir(good.directory()).unwrap().count(), 0, "leaves nothing behind");
+    }
+
+    #[test]
+    fn keys_that_cannot_be_read_are_not_ignored() {
+        let directory = tempfile::tempdir().unwrap();
+        // Not a file, so it can't be read, also not by root.
+        fs::create_dir(directory.path().join("key-1.xml")).unwrap();
+        let repository = FileSystemXmlRepository::new(directory.path());
+        assert!(repository.get_all_elements().is_err());
+        assert!(repository.is_usable());
     }
 
     #[test]

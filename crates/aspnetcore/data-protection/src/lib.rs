@@ -93,7 +93,8 @@
 //! - If keys can't be read again or a new one can't be stored, the
 //!   application goes on with those it has.
 //! - Without a home directory that can be written to, keys are only kept in
-//!   memory, with a warning in the log.
+//!   memory, with a warning in the log. `DataProtectionProvider::create`,
+//!   which has no log, fails instead.
 //! - [`IXmlRepository`] handles XML as text: there is no `XElement`.
 
 #![forbid(unsafe_code)]

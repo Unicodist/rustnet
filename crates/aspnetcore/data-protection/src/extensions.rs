@@ -16,7 +16,7 @@ use rustnet_extensions_logging_abstractions::{
     ILogger, ILoggerFactory, NullLoggerFactory, log_error, log_information, log_warning,
 };
 use rustnet_extensions_options::{IOptions, OptionsServiceCollectionExtensions};
-use rustnet_system::{DateTimeOffset, Result, TimeSpan};
+use rustnet_system::{DateTimeOffset, Exception, Result, TimeSpan};
 use rustnet_threading::CancellationToken;
 use std::fmt;
 use std::path::PathBuf;
@@ -133,6 +133,16 @@ fn default_repository(logger: &dyn ILogger, loggers: &dyn ILoggerFactory) -> Arc
         repository.directory().display().to_string()
     );
     Arc::new(repository)
+}
+
+/// For keys in the user's directory, which must work.
+fn user_repository(directory: Option<PathBuf>) -> Result<FileSystemXmlRepository> {
+    directory.map(FileSystemXmlRepository::new).filter(FileSystemXmlRepository::is_usable).ok_or_else(|| {
+        Exception::invalid_operation(
+            "The user has no profile that can be written to. Choose where to keep keys, for example with \
+             DataProtectionProvider::create_in.",
+        )
+    })
 }
 
 fn file_repository(directory: PathBuf, loggers: &dyn ILoggerFactory) -> FileSystemXmlRepository {
@@ -298,7 +308,8 @@ pub struct DataProtectionProvider;
 
 impl DataProtectionProvider {
     /// `DataProtectionProvider.Create(applicationName)`: with keys in the
-    /// user's directory.
+    /// user's directory. Fails if that can't be used: there is no log to
+    /// warn in that keys would be lost.
     pub fn create(application_name: &str) -> Result<Arc<dyn IDataProtectionProvider>> {
         Self::create_with(KeyManagementOptions::default(), Some(application_name))
     }
@@ -313,9 +324,13 @@ impl DataProtectionProvider {
     /// options. Providers with one `application_name` and the same keys can
     /// read each other's data.
     pub fn create_with(
-        options: KeyManagementOptions,
+        mut options: KeyManagementOptions,
         application_name: Option<&str>,
     ) -> Result<Arc<dyn IDataProtectionProvider>> {
+        if options.xml_repository.is_none() {
+            let directory = FileSystemXmlRepository::default_key_storage_directory();
+            options.xml_repository = Some(Arc::new(user_repository(directory)?));
+        }
         let manager = Arc::new(key_manager(&options, &NullLoggerFactory, system_clock())?);
         let keys = Arc::new(key_ring(manager, &options, &NullLoggerFactory, system_clock()));
         Ok(Arc::new(provider(keys, &NullLoggerFactory, application_name)))
@@ -347,5 +362,21 @@ impl IDataProtectionProvider for EphemeralDataProtectionProvider {
 impl fmt::Debug for EphemeralDataProtectionProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("EphemeralDataProtectionProvider")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_without_a_log_never_loses_keys_silently() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        for unusable in [None, Some(file.join("keys"))] {
+            assert!(user_repository(unusable).err().unwrap().message().contains("create_in"));
+        }
+        assert!(user_repository(Some(directory.path().join("keys"))).is_ok());
     }
 }

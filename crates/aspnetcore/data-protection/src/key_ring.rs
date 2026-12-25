@@ -21,6 +21,9 @@ const REFRESH_PERIOD: TimeSpan = TimeSpan::from_dhms(1, 0, 0, 0);
 const CLOCK_SKEW: TimeSpan = TimeSpan::from_dhms(0, 0, 5, 0);
 /// How long to go on with the keys in memory when they can't be read again.
 const RETRY_PERIOD: TimeSpan = TimeSpan::from_dhms(0, 0, 2, 0);
+/// The same while no key can protect: it should end soon, but not every
+/// request should read the keys.
+const NO_KEY_RETRY_PERIOD: TimeSpan = TimeSpan::from_dhms(0, 0, 0, 5);
 /// For this long after the start, an unknown key is looked for in the
 /// repository: servers that start together may each make a first key.
 const STARTUP_WINDOW: TimeSpan = TimeSpan::from_dhms(0, 0, 1, 0);
@@ -40,6 +43,8 @@ struct Resolution<'a> {
     /// Without one, the key to use if no new key can be made.
     fallback: Option<&'a Key>,
     should_generate: bool,
+    /// When a key made now should take over.
+    next_activation: DateTimeOffset,
 }
 
 /// The first of `keys` in the order in which servers should prefer them:
@@ -73,6 +78,8 @@ fn resolve(now: DateTimeOffset, keys: &[Key]) -> Resolution<'_> {
             default: None,
             fallback: preferred(now, unrevoked, Key::creation_date),
             should_generate: true,
+            // Not before a revoked key, or it would count as replaced by it.
+            next_activation: revoked.map_or(now, |revoked| revoked.max(now)),
         };
     };
     // Whether a key takes over when the default expires.
@@ -81,7 +88,12 @@ fn resolve(now: DateTimeOffset, keys: &[Key]) -> Resolution<'_> {
             && !key.is_expired(after(now, PROPAGATION))
             && !key.revoked
     });
-    Resolution { default: Some(default), fallback: None, should_generate: !has_next }
+    Resolution {
+        default: Some(default),
+        fallback: None,
+        should_generate: !has_next,
+        next_activation: default.expiration_date,
+    }
 }
 
 /// `KeyRing`: the keys at one time.
@@ -209,11 +221,9 @@ impl KeyRingProvider {
         let resolution = resolve(now, &keys);
         let mut problem = None;
         if resolution.should_generate && self.auto_generate_keys {
-            // The next key takes over from the default, or starts now.
-            let activation = resolution.default.map_or(now, |key| key.expiration_date);
             // A clock that is ahead may have revoked all keys until then.
             let creation = revoked_before.map_or(now, |date| date.max(now));
-            match self.manager.create_key(creation, activation, after(now, self.new_key_lifetime)) {
+            match self.manager.create_key(creation, resolution.next_activation, after(now, self.new_key_lifetime)) {
                 Ok(key) => {
                     let read_at = self.manager.version();
                     // Other servers may have made one too: all should pick the same.
@@ -238,7 +248,7 @@ impl KeyRingProvider {
                 self.logger,
                 event_id = 62,
                 exception = error,
-                "An error occurred while adding a key to the key ring. Will try again in 2 minutes."
+                "An error occurred while adding a key to the key ring. Will try again soon."
             );
         }
         let resolution = resolve(now, &keys);
@@ -262,7 +272,8 @@ impl KeyRingProvider {
                     i64::from(u16::from_be_bytes(random()?)) * (REFRESH_PERIOD.ticks() / 5) / i64::from(u16::MAX);
                 after(now, TimeSpan::from_ticks(REFRESH_PERIOD.ticks() - jitter)).min(key.expiration_date)
             }
-            _ => after(now, RETRY_PERIOD),
+            Some(_) => after(now, RETRY_PERIOD),
+            None => after(now, NO_KEY_RETRY_PERIOD),
         };
         Ok(KeyRing {
             default: default
@@ -289,6 +300,7 @@ mod tests {
     struct World {
         repository: EphemeralXmlRepository,
         hours: AtomicI64,
+        seconds: AtomicI64,
         reads: AtomicUsize,
         broken: AtomicBool,
         read_only: AtomicBool,
@@ -331,8 +343,16 @@ mod tests {
         }
 
         fn server_with(self: &Arc<Self>, auto_generate_keys: bool) -> KeyRingProvider {
+            self.server_ahead(auto_generate_keys, 0)
+        }
+
+        /// A server whose clock is some seconds ahead.
+        fn server_ahead(self: &Arc<Self>, auto_generate_keys: bool, ahead: i64) -> KeyRingProvider {
             let world = self.clone();
-            let clock: Clock = Arc::new(move || at(world.hours.load(Ordering::SeqCst)));
+            let clock: Clock = Arc::new(move || {
+                let seconds = world.seconds.load(Ordering::SeqCst) + ahead;
+                after(at(world.hours.load(Ordering::SeqCst)), TimeSpan::from_hms(0, 0, seconds))
+            });
             let logger = NullLogger::instance();
             let configuration = AuthenticatedEncryptorConfiguration::default();
             let manager = Arc::new(XmlKeyManager::new(self.clone(), configuration, logger.clone(), clock.clone()));
@@ -529,6 +549,51 @@ mod tests {
             assert_eq!((default_of(&server), default_of(&world.server())), (next, next));
         }
         assert_eq!(server.manager.get_all_keys().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_key_made_after_a_revocation_that_is_ahead_can_be_revoked() {
+        let world = Arc::new(World::default());
+        let server = world.server();
+        default_of(&server);
+        server.manager.revoke_all_keys(at(24), None).unwrap();
+        let leaked = default_of(&server);
+        world.wait(1);
+        server.manager.revoke_all_keys(at(1), None).unwrap();
+        let next = default_of(&server);
+        assert_ne!(next, leaked);
+        assert!(server.current().unwrap().find(&leaked).unwrap().1);
+        assert_eq!(default_of(&world.server()), next);
+    }
+
+    #[test]
+    fn a_revoked_key_of_a_server_whose_clock_is_ahead() {
+        let world = Arc::new(World::default());
+        // An old key, which must not come back.
+        let old = default_of(&world.server());
+        world.wait(100 * 24);
+        let revoked = default_of(&world.server_ahead(true, 180));
+        assert_ne!(revoked, old);
+        let server = world.server();
+        server.manager.revoke_key(revoked, None).unwrap();
+        let next = default_of(&server);
+        assert!(next != revoked && next != old);
+        for _ in 0..10 {
+            world.seconds.fetch_add(60, Ordering::SeqCst);
+            assert_eq!((default_of(&server), default_of(&world.server())), (next, next));
+        }
+        assert_eq!(server.manager.get_all_keys().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_short_failure_at_the_start_ends_soon() {
+        let world = Arc::new(World::default());
+        world.read_only.store(true, Ordering::SeqCst);
+        let server = world.server();
+        assert!(server.current().unwrap().default_key().is_err());
+        world.read_only.store(false, Ordering::SeqCst);
+        world.seconds.store(5, Ordering::SeqCst);
+        default_of(&server);
     }
 
     #[test]
