@@ -2,11 +2,13 @@
 
 use crate::WebApplication;
 use crate::application::Parts;
+use crate::environment::{WEB_ROOT_KEY, WebHostEnvironment, WebRoot};
 use crate::web_host_service::{GenericWebHostService, Pipeline};
 use rustnet_aspnetcore_authentication::{AuthenticationBuilder, AuthenticationServiceCollectionExtensions};
 use rustnet_aspnetcore_http::IServer;
 use rustnet_aspnetcore_routing::RouteHandlerOptions;
 use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerOptions};
+use rustnet_aspnetcore_static_files::IWebHostEnvironment;
 use rustnet_extensions_hosting::{
     ConfigurationManager, EnvironmentVariablesExtensions, HostApplicationBuilder, HostApplicationBuilderSettings,
     HostEnvironmentEnvExtensions, IConfiguration, IHostEnvironment, ILoggerFactory, LoggingBuilder,
@@ -32,6 +34,9 @@ pub struct WebApplicationOptions {
     /// `ContentRootPath`: where `appsettings.json` is. Defaults to the
     /// current directory.
     pub content_root_path: Option<PathBuf>,
+    /// `WebRootPath`: where the public files are, relative to the content
+    /// root. Overrides the `webroot` setting. Defaults to `wwwroot`.
+    pub web_root_path: Option<PathBuf>,
 }
 
 /// `WebApplicationBuilder`: builds a [`WebApplication`].
@@ -39,8 +44,8 @@ pub struct WebApplicationOptions {
 /// It dereferences to the [`HostApplicationBuilder`] it extends, for
 /// `builder.services`, `builder.configuration`, `builder.environment` and
 /// `builder.logging()`. The defaults are that builder's, plus configuration
-/// from `ASPNETCORE_` environment variables (below the `DOTNET_` ones) and
-/// the Kestrel server.
+/// from `ASPNETCORE_` environment variables (below the `DOTNET_` ones), the
+/// web root and the Kestrel server.
 ///
 /// ```
 /// use rustnet_aspnetcore::*;
@@ -61,7 +66,8 @@ pub struct WebApplicationBuilder {
 
 impl WebApplicationBuilder {
     pub(crate) fn new(options: WebApplicationOptions) -> Self {
-        let WebApplicationOptions { args, environment_name, application_name, content_root_path } = options;
+        let WebApplicationOptions { args, environment_name, application_name, content_root_path, web_root_path } =
+            options;
         let mut configuration = ConfigurationManager::new();
         configuration.add_environment_variables_with_prefix("ASPNETCORE_");
         let mut host = HostApplicationBuilder::with_settings(HostApplicationBuilderSettings {
@@ -72,6 +78,9 @@ impl WebApplicationBuilder {
             configuration: Some(configuration),
             ..Default::default()
         });
+        if let Some(path) = web_root_path {
+            host.configuration.add_in_memory_collection([(WEB_ROOT_KEY, path.to_string_lossy().into_owned())]);
+        }
         if host.environment.is_development() {
             host.services.configure::<RouteHandlerOptions>(|options| options.throw_on_bad_request = true);
         }
@@ -109,9 +118,14 @@ impl WebApplicationBuilder {
         host.services.add_hosted_service_factory::<GenericWebHostService, _>(move |sp| {
             Ok(Arc::new(GenericWebHostService::from_services(sp, service_pipeline.clone())?))
         });
+        let web_root = WebRoot::resolve(&host.environment.content_root_path, configuration.get(WEB_ROOT_KEY))?;
+        host.services.try_add_singleton_factory::<dyn IWebHostEnvironment, _>(move |services| {
+            let host = services.get_required_service::<dyn IHostEnvironment>()?;
+            Ok(Arc::new(WebHostEnvironment { host, web_root: web_root.clone() }))
+        });
         let host = host.build()?;
         let services = host.services();
-        let environment = services.get_required_service::<dyn IHostEnvironment>()?;
+        let environment = services.get_required_service::<dyn IWebHostEnvironment>()?;
         let loggers = services.get_required_service::<dyn ILoggerFactory>()?;
         Ok(WebApplication::new(Parts {
             pipeline,
@@ -157,6 +171,12 @@ impl ConfigureWebHostBuilder<'_> {
     pub fn use_urls<S: AsRef<str>>(self, urls: impl IntoIterator<Item = S>) -> Self {
         let urls: Vec<String> = urls.into_iter().map(|url| url.as_ref().to_owned()).collect();
         self.use_setting("urls", &urls.join(";"))
+    }
+
+    /// `UseWebRoot(webRoot)`: the directory with the public files, relative
+    /// to the content root.
+    pub fn use_web_root(self, path: &str) -> Self {
+        self.use_setting(WEB_ROOT_KEY, path)
     }
 
     /// `UseSetting(key, value)`: changes the configuration.
