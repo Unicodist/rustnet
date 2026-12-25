@@ -7,7 +7,9 @@ const LINE: &str = "LineNumber";
 const BYTE: &str = "BytePositionInLine";
 
 /// The properties of a `JsonException`, on any [`Exception`]: where in the
-/// JSON text reading it failed. All are `None` on other exceptions.
+/// JSON text reading it failed. All are `None` on other exceptions, and the
+/// path is `None` for a [`Utf8JsonReader`](crate::Utf8JsonReader) or
+/// [`JsonDocument`](crate::JsonDocument).
 ///
 /// ```
 /// use rustnet_system::ExceptionKind;
@@ -56,6 +58,16 @@ pub(crate) fn json_exception(message: &str, path: &str, line: usize, byte: usize
         format!("{message} Path: {path} | LineNumber: {line} | BytePositionInLine: {byte}."),
     )
     .with_data(PATH, path)
+    .with_data(LINE, line.to_string())
+    .with_data(BYTE, byte.to_string())
+}
+
+/// The exception of a `Utf8JsonReader`, which knows no path.
+pub(crate) fn reader_exception(message: &str, line: u64, byte: u64) -> Exception {
+    Exception::of_kind(
+        ExceptionKind::JsonException,
+        format!("{message} LineNumber: {line} | BytePositionInLine: {byte}."),
+    )
     .with_data(LINE, line.to_string())
     .with_data(BYTE, byte.to_string())
 }

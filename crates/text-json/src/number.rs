@@ -105,3 +105,90 @@ pub(crate) fn append_float<F: Float>(value: F, out: &mut String) {
         push(out, &digits[point as usize..]);
     }
 }
+
+/// `JsonHelpers.AreEqualJsonNumbers`: whether two JSON numbers have the same
+/// value, whatever their size.
+pub(crate) fn are_equal(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (Normalized::new(a), Normalized::new(b)) {
+        (Some(a), Some(b)) => a.is_negative == b.is_negative && a.exponent == b.exponent && a.digits().eq(b.digits()),
+        // An exponent of more than 18 digits.
+        _ => false,
+    }
+}
+
+/// `0.digits * 10^exponent`, where the digits have no zeros around them.
+struct Normalized<'a> {
+    is_negative: bool,
+    whole: &'a [u8],
+    fraction: &'a [u8],
+    exponent: i64,
+}
+
+impl<'a> Normalized<'a> {
+    fn new(number: &'a str) -> Option<Self> {
+        let (is_negative, number) = match number.strip_prefix('-') {
+            Some(number) => (true, number),
+            None => (false, number),
+        };
+        let (digits, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        let mut whole = whole.trim_start_matches('0');
+        let mut fraction = fraction.trim_end_matches('0');
+        let mut point = whole.len() as i64;
+        if fraction.is_empty() {
+            whole = whole.trim_end_matches('0');
+        }
+        if whole.is_empty() {
+            let digits = fraction.trim_start_matches('0');
+            point -= (fraction.len() - digits.len()) as i64;
+            fraction = digits;
+            if fraction.is_empty() {
+                return Some(Self { is_negative: false, whole: b"", fraction: b"", exponent: 0 });
+            }
+        }
+        let exponent = exponent.parse::<i64>().ok()?.checked_add(point)?;
+        Some(Self { is_negative, whole: whole.as_bytes(), fraction: fraction.as_bytes(), exponent })
+    }
+
+    fn digits(&self) -> impl Iterator<Item = &'a u8> {
+        self.whole.iter().chain(self.fraction)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::are_equal;
+
+    #[test]
+    fn equal_numbers() {
+        for group in [
+            &["0", "-0", "0.0", "0e5", "-0.00E-3", "0e99999999999999999999"][..],
+            &["1", "1.0", "10e-1", "0.1e1", "0.001E+3", "1E0", "1e00000"],
+            &["1200", "1.2e3", "12E+2", "1200.00", "0.0012e6"],
+            &["-3.14", "-314e-2", "-0.314e1", "-3.140"],
+            &["1.05", "105e-2", "0.105e1"],
+            &["123456789012345678901234567890", "12345678901234567890123456789e1", "1.2345678901234567890123456789e29"],
+            &["1e400", "10e399"],
+            &["1e99999999999999999999"],
+        ] {
+            for a in group {
+                assert!(group.iter().all(|b| are_equal(a, b)), "{a}");
+            }
+        }
+        for (a, b) in [
+            ("1", "-1"),
+            ("1", "10"),
+            ("1.05", "1.5"),
+            ("0.1", "0.01"),
+            ("101", "11"),
+            ("0", "1"),
+            ("1e99999999999999999999", "1e99999999999999999998"),
+            ("9007199254740993", "9007199254740992"),
+        ] {
+            assert!(!are_equal(a, b) && !are_equal(b, a), "{a} {b}");
+        }
+    }
+}

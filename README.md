@@ -94,7 +94,7 @@ container.
 | [`rustnet-extensions-configuration-command-line`](crates/extensions/configuration-command-line) | `Microsoft.Extensions.Configuration.CommandLine` | `add_command_line`, switch mappings |
 | [`rustnet-extensions-options-configuration-extensions`](crates/extensions/options-configuration-extensions) | `Microsoft.Extensions.Options.ConfigurationExtensions` | `bind`, `bind_configuration`, `configure_from`, reload through `IOptionsMonitor` |
 | [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package`, `dev-certs https` |
-| [`rustnet-text-json`](crates/text-json) | `System.Text.Json` | `JsonSerializer`, `JsonSerializerOptions` (naming policies, indentation, number handling, ignore conditions, comments), `JavaScriptEncoder`, streams and, with `threading`, `serialize_async`, `deserialize_async` and `deserialize_async_enumerable`, over serde types and rustnet's collections (feature `text-json`) |
+| [`rustnet-text-json`](crates/text-json) | `System.Text.Json` | `JsonSerializer`, `JsonSerializerOptions` (naming policies, indentation, number handling, ignore conditions, comments), `JsonDocument`/`JsonElement`, `Utf8JsonReader`, `Utf8JsonWriter`, `JavaScriptEncoder`, streams and, with `threading`, `serialize_async`, `deserialize_async` and `deserialize_async_enumerable`, over serde types and rustnet's collections (feature `text-json`) |
 | [`rustnet-uri`](crates/uri) | `System.Uri` (`System.Private.Uri`) | `Uri` (IRI, IDN hosts, IPv4/IPv6, implicit file paths, .NET resolution rules), `UriBuilder`, `UriComponents`, `UriKind` (feature `uri`) |
 | [`rustnet-runtime-numerics`](crates/numerics) | `System.Runtime.Numerics` | `BigInteger`: signed integers of any size with .NET's operators, parsing, format strings, `ModPow`, `GreatestCommonDivisor` and byte arrays (feature `numerics`) |
 | [`rustnet-text-regular-expressions`](crates/regular-expressions) | `System.Text.RegularExpressions` | `Regex`, `Match`, `Group`, `Capture`, `RegexOptions`, `Replace`, `Split`, match timeouts, with .NET's pattern syntax: named and balancing groups, lookbehind, `RightToLeft`, ... (feature `regex`) |
@@ -152,6 +152,7 @@ container.
 | `using var conn = Open();` | `let conn = Using::new(open());` |
 | `decimal total = 19.99m * 3;` | `let total: Decimal = decimal!(19.99) * 3;` |
 | `decimal.Round(total, 2)` | `total.round_digits(2)?` |
+| `JsonDocument.Parse(json).RootElement.GetProperty("id").GetInt32()` | `JsonDocument::parse(json)?.root_element().get_property("id")?.get_int32()?` |
 | `record Order(Guid Id, DateOnly Due, decimal Total)` in JSON | `#[derive(Serialize, Deserialize)] struct Order { id: Guid, due: DateOnly, total: Decimal }`, same text as `System.Text.Json` |
 | `price.ToString("N2")` | `price.to_string_format("N2")?` |
 | `logger.LogInformation("Order {OrderId} placed", id)` | `log_information!(logger, "Order {OrderId} placed", id)` |

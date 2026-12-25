@@ -1,9 +1,12 @@
 //! Reads JSON with the options.
 
+use crate::document::{Data, duplicate_message};
 use crate::error::{Code, Error, Result, Segment};
 use crate::naming::upper;
 use crate::reader::{RawString, Reader};
-use crate::{JsonNumberHandling, JsonSerializerOptions, JsonUnmappedMemberHandling, NUMBER, SERDE_JSON_RAW_VALUE};
+use crate::{
+    ELEMENT, JsonNumberHandling, JsonSerializerOptions, JsonUnmappedMemberHandling, NUMBER, SERDE_JSON_RAW_VALUE,
+};
 use rustnet_system::Convert;
 use serde::Deserialize;
 use serde::de::value::{BorrowedStrDeserializer, StrDeserializer};
@@ -183,6 +186,18 @@ impl<'de, 'o> Deserializer<'de, 'o> {
     fn raw_value<V: Visitor<'de>>(&mut self, visitor: V) -> Result<V::Value> {
         let text = self.reader.skip_value()?;
         visitor.visit_map(RawValue { text: Some(self.reader.clean(text)) })
+    }
+
+    /// Hands the text of the next value to a `JsonElement`.
+    fn element<V: Visitor<'de>>(&mut self, visitor: V) -> Result<V::Value> {
+        let json = self.reader.skip_value()?;
+        if !self.options.allow_duplicate_properties {
+            let data = Data::parse_valid(json.to_owned()).map_err(de::Error::custom)?;
+            if let Some(name) = data.duplicate() {
+                return Err(de::Error::custom(duplicate_message(&name)));
+            }
+        }
+        visitor.visit_borrowed_str(json)
     }
 
     /// Reads the text of a number for a `Decimal`.
@@ -389,6 +404,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de, '_> {
     fn deserialize_newtype_struct<V: Visitor<'de>>(self, name: &'static str, visitor: V) -> Result<V::Value> {
         match name {
             NUMBER => self.number_text(visitor),
+            ELEMENT => self.element(visitor),
             SERDE_JSON_RAW_VALUE => self.raw_value(visitor),
             _ => visitor.visit_newtype_struct(self),
         }

@@ -1,10 +1,13 @@
 //! `JsonSerializer`.
 
 use crate::de::Deserializer;
+use crate::document::Data;
 use crate::error::Error;
 use crate::ser::Serializer;
-use crate::{JsonSerializerOptions, exception};
-use rustnet_system::Result;
+use crate::{
+    JsonDocument, JsonElement, JsonExceptionExt, JsonSerializerOptions, Utf8JsonReader, Utf8JsonWriter, exception,
+};
+use rustnet_system::{Exception, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -114,6 +117,7 @@ impl JsonSerializer {
         json: &'a str,
         options: &JsonSerializerOptions,
     ) -> Result<T> {
+        options.check_comment_handling()?;
         let mut deserializer = Deserializer::new(json, options);
         deserializer.read_document().map_err(|error| error.into_read_exception(json, options))
     }
@@ -155,7 +159,7 @@ impl JsonSerializer {
         utf8_json: &mut (impl Read + ?Sized),
         options: &JsonSerializerOptions,
     ) -> Result<T> {
-        options.check_buffer_size()?;
+        options.check_for_reading()?;
         let mut json = Vec::new();
         utf8_json.read_to_end(&mut json)?;
         Self::read_utf8(without_byte_order_mark(&json), options)
@@ -170,6 +174,125 @@ impl JsonSerializer {
             }
         }
     }
+
+    /// `JsonSerializer.Serialize(writer, value)`: writes a value where the
+    /// writer is, and flushes it. Indentation, encoder and depth are those of
+    /// the writer.
+    ///
+    /// ```
+    /// use rustnet_text_json::{JsonSerializer, Utf8JsonWriter};
+    ///
+    /// let mut writer = Utf8JsonWriter::new(Vec::new());
+    /// writer.write_start_object()?;
+    /// writer.write_property_name("range")?;
+    /// JsonSerializer::serialize_to_writer(&mut writer, &(1, 10))?;
+    /// writer.write_end_object()?;
+    /// assert_eq!(writer.into_inner()?, br#"{"range":[1,10]}"#);
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn serialize_to_writer<W: Write, T: Serialize + ?Sized>(
+        writer: &mut Utf8JsonWriter<W>,
+        value: &T,
+    ) -> Result<()> {
+        Self::serialize_to_writer_with_options(writer, value, &JsonSerializerOptions::new())
+    }
+
+    /// `JsonSerializer.Serialize(writer, value, options)`
+    pub fn serialize_to_writer_with_options<W: Write, T: Serialize + ?Sized>(
+        writer: &mut Utf8JsonWriter<W>,
+        value: &T,
+        options: &JsonSerializerOptions,
+    ) -> Result<()> {
+        writer.serialize(value, options)?;
+        writer.flush()
+    }
+
+    /// `JsonSerializer.SerializeToDocument(value)`
+    pub fn serialize_to_document<T: Serialize + ?Sized>(value: &T) -> Result<JsonDocument> {
+        Self::serialize_to_document_with_options(value, &JsonSerializerOptions::new())
+    }
+
+    /// `JsonSerializer.SerializeToDocument(value, options)`
+    pub fn serialize_to_document_with_options<T: Serialize + ?Sized>(
+        value: &T,
+        options: &JsonSerializerOptions,
+    ) -> Result<JsonDocument> {
+        Data::parse_valid(Self::serialize_with_options(value, options)?).map(JsonDocument::from_data)
+    }
+
+    /// `JsonSerializer.SerializeToElement(value)`
+    ///
+    /// ```
+    /// use rustnet_text_json::JsonSerializer;
+    ///
+    /// let element = JsonSerializer::serialize_to_element(&[1, 2, 3])?;
+    /// assert_eq!(element.get_array_length()?, 3);
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn serialize_to_element<T: Serialize + ?Sized>(value: &T) -> Result<JsonElement> {
+        Self::serialize_to_document(value).map(|document| document.root_element())
+    }
+
+    /// `JsonSerializer.SerializeToElement(value, options)`
+    pub fn serialize_to_element_with_options<T: Serialize + ?Sized>(
+        value: &T,
+        options: &JsonSerializerOptions,
+    ) -> Result<JsonElement> {
+        Self::serialize_to_document_with_options(value, options).map(|document| document.root_element())
+    }
+
+    /// `JsonSerializer.Deserialize<T>(ref reader)`: the value that starts at
+    /// the token of the reader, or the next one if nothing or the name of a
+    /// property was read. The reader then is at the end of the value. If this
+    /// fails, it stays where it was. What the reader accepts counts, not the
+    /// options, and the position in an exception starts at the value.
+    ///
+    /// ```
+    /// use rustnet_text_json::{JsonSerializer, JsonTokenType, Utf8JsonReader};
+    ///
+    /// let mut reader = Utf8JsonReader::new("[[1, 2], [3, 4]]");
+    /// let mut pairs: Vec<(i32, i32)> = Vec::new();
+    /// reader.read()?;
+    /// while reader.read()? && reader.token_type() != JsonTokenType::EndArray {
+    ///     pairs.push(JsonSerializer::deserialize_reader(&mut reader)?);
+    /// }
+    /// assert_eq!(pairs, [(1, 2), (3, 4)]);
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn deserialize_reader<'a, T: Deserialize<'a>>(reader: &mut Utf8JsonReader<'a>) -> Result<T> {
+        Self::deserialize_reader_with_options(reader, &JsonSerializerOptions::new())
+    }
+
+    /// `JsonSerializer.Deserialize<T>(ref reader, options)`
+    pub fn deserialize_reader_with_options<'a, T: Deserialize<'a>>(
+        reader: &mut Utf8JsonReader<'a>,
+        options: &JsonSerializerOptions,
+    ) -> Result<T> {
+        let accepted = reader.options();
+        let options = JsonSerializerOptions {
+            read_comment_handling: accepted.comment_handling,
+            allow_trailing_commas: accepted.allow_trailing_commas,
+            max_depth: accepted.max_depth,
+            ..options.clone()
+        };
+        options.check_comment_handling()?;
+        let before = reader.clone();
+        let json = match reader.take_value() {
+            Ok(Some(json)) => json,
+            Ok(None) => return Err(with_root_path(&reader.incomplete_value())),
+            Err(error) => return Err(with_root_path(&error)),
+        };
+        Self::deserialize_utf8_bytes_with_options(json, &options).inspect_err(|_| *reader = before)
+    }
+}
+
+/// Adds the path to the exception of a reader.
+#[cold]
+fn with_root_path(error: &Exception) -> Exception {
+    let message = error.message();
+    let message = message.rfind(" LineNumber: ").map_or(&*message, |end| &message[..end]);
+    let [line, byte] = [error.line_number(), error.byte_position_in_line()].map(Option::unwrap_or_default);
+    exception::json_exception(message, "$", line as usize, byte as usize)
 }
 
 pub(crate) const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";

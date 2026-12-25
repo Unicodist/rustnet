@@ -79,7 +79,7 @@ impl<'a> Source<'a> {
 
 impl<'a, T> DeserializeAsyncEnumerable<'a, T> {
     pub(crate) fn new(stream: impl Stream + 'a, top_level_values: bool, options: &JsonSerializerOptions) -> Self {
-        let error = options.check_buffer_size().err();
+        let error = options.check_for_reading().err();
         Self {
             input: match error {
                 Some(_) => Input::Done,
@@ -340,10 +340,6 @@ impl Parser {
                     return Ok(false);
                 }
                 let element = T::deserialize(&mut *deserializer)?;
-                if is_final && deserializer.reader().is_at_cut_number() {
-                    // The data ends where more digits could follow. Fails.
-                    deserializer.reader().next_element(false)?;
-                }
                 elements.push_back(element);
                 self.index += 1;
             }

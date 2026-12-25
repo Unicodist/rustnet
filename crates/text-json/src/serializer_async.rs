@@ -143,7 +143,7 @@ impl JsonSerializer {
         utf8_json: &'a mut (impl Stream + ?Sized),
         options: &JsonSerializerOptions,
     ) -> IoFuture<'a, T> {
-        if let Err(error) = options.check_buffer_size() {
+        if let Err(error) = options.check_for_reading() {
             return IoFuture::from_exception(error);
         }
         let options = options.clone();
@@ -210,7 +210,7 @@ impl JsonSerializer {
     }
 }
 
-async fn read_to_end(stream: &mut (impl Stream + ?Sized), buffer_size: usize) -> Result<Vec<u8>> {
+pub(crate) async fn read_to_end(stream: &mut (impl Stream + ?Sized), buffer_size: usize) -> Result<Vec<u8>> {
     let mut buffer = vec![0; buffer_size];
     let mut len = 0;
     let mut reads = 0;

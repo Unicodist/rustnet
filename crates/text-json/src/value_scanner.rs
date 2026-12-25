@@ -1,7 +1,7 @@
 //! Finds out whether a buffer has the whole next value, without reading it
 //! again when more bytes have come.
 
-use crate::reader::plain_bytes;
+use crate::scan::plain_bytes;
 use crate::{JsonCommentHandling, JsonSerializerOptions};
 
 /// Looks only at strings, brackets and comments. Wherever that is not enough,

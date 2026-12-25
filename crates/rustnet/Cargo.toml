@@ -45,7 +45,7 @@ serde = [
 text-json = ["serde", "dep:rustnet-text-json"]
 ## `serde`, and `Decimal` as an exact number in `serde_json`; on with `http-json`
 ## and `aspnetcore`
-json = ["serde", "rustnet-system/json"]
+json = ["serde", "rustnet-system/json", "rustnet-text-json?/json"]
 ## `System.Collections.Generic`
 collections = ["dep:rustnet-collections"]
 ## `System.Collections.Immutable` (persistent collections)
