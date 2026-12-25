@@ -17,6 +17,7 @@ default = [
     "io",
     "uri",
     "numerics",
+    "regex",
     "dependency-injection",
     "options",
     "configuration",
@@ -58,6 +59,8 @@ io = ["dep:rustnet-io"]
 uri = ["dep:rustnet-uri"]
 ## `System.Numerics.BigInteger` (`System.Runtime.Numerics`): integers of any size
 numerics = ["dep:rustnet-runtime-numerics"]
+## `System.Text.RegularExpressions`: `Regex` with .NET's pattern syntax
+regex = ["dep:rustnet-text-regular-expressions"]
 ## `System.Linq.AsyncEnumerable`: `IAsyncEnumerable` operators on any `Stream` and
 ## async iterators with `yield_return` (runtime-agnostic; implies `linq`)
 linq-async = ["linq", "dep:rustnet-linq-async"]
@@ -168,6 +171,7 @@ rustnet-io = { workspace = true, optional = true }
 rustnet-uri = { workspace = true, optional = true }
 rustnet-text-json = { workspace = true, optional = true }
 rustnet-runtime-numerics = { workspace = true, optional = true }
+rustnet-text-regular-expressions = { workspace = true, optional = true }
 rustnet-net-http = { workspace = true, optional = true }
 rustnet-net-http-json = { workspace = true, optional = true }
 rustnet-linq-async = { workspace = true, optional = true }
@@ -211,6 +215,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 log = { version = "0.4.21", features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 async-stream = "0.3"
+regex = "1"
 url = "2.5"
 num-bigint = "0.4"
 rust_decimal = { version = "1.36", default-features = false, features = ["std"] }
@@ -262,6 +267,11 @@ required-features = ["uri"]
 name = "system_numerics"
 harness = false
 required-features = ["numerics"]
+
+[[bench]]
+name = "system_regex"
+harness = false
+required-features = ["regex"]
 
 [[example]]
 name = "hello_world"

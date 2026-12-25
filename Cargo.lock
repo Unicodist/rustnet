@@ -1751,6 +1751,7 @@ dependencies = [
  "hyper-util",
  "log",
  "num-bigint",
+ "regex",
  "rust_decimal",
  "rustnet-aspnetcore",
  "rustnet-aspnetcore-authentication-jwt-bearer",
@@ -1789,6 +1790,7 @@ dependencies = [
  "rustnet-runtime-numerics",
  "rustnet-system",
  "rustnet-text-json",
+ "rustnet-text-regular-expressions",
  "rustnet-threading",
  "rustnet-uri",
  "serde",
@@ -2618,6 +2620,15 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "zmij",
+]
+
+[[package]]
+name = "rustnet-text-regular-expressions"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "rustnet-system",
 ]
 
 [[package]]
