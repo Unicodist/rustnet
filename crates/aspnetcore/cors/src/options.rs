@@ -63,6 +63,13 @@ pub trait ICorsPolicyProvider: Send + Sync {
     /// `GetPolicyAsync(context, policyName)`: the default policy if there is
     /// no name. Without a policy, other origins are refused.
     fn get_policy_async<'a>(&'a self, context: &'a HttpContext, policy_name: Option<&'a str>) -> CorsPolicyFuture<'a>;
+
+    /// Whether the policies depend on nothing but their name. Then this also
+    /// provides the policies for requests without an `Origin`, whose
+    /// responses must tell caches that they depend on it.
+    fn allows_caching_policies(&self) -> bool {
+        false
+    }
 }
 
 /// `DefaultCorsPolicyProvider`: the policies in [`CorsOptions`].
@@ -84,6 +91,10 @@ impl ICorsPolicyProvider for DefaultCorsPolicyProvider {
             .value()
             .and_then(|options| options.get_policy(policy_name.unwrap_or(&options.default_policy_name)));
         Box::pin(std::future::ready(policy))
+    }
+
+    fn allows_caching_policies(&self) -> bool {
+        true
     }
 }
 

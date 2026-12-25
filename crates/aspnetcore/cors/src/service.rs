@@ -45,7 +45,7 @@ pub struct CorsResult {
     /// `PreflightMaxAge`
     pub preflight_max_age: Option<TimeSpan>,
     /// `VaryByOrigin`: whether another origin could get another response, as
-    /// caches must know.
+    /// caches must know. Also set when the origin isn't allowed.
     pub vary_by_origin: bool,
 }
 
@@ -106,6 +106,7 @@ impl ICorsService for CorsService {
         let mut result = CorsResult {
             is_preflight_request: is_preflight(context),
             is_origin_allowed: self.is_origin_allowed(policy, origin.as_deref()),
+            vary_by_origin: policy.varies_by_origin(),
             ..Default::default()
         };
         if !result.is_preflight_request && context.request().method() == Method::OPTIONS {
@@ -121,7 +122,6 @@ impl ICorsService for CorsService {
         }
 
         result.allowed_origin = if policy.allow_any_origin() { Some("*".to_owned()) } else { origin };
-        result.vary_by_origin = policy.varies_by_origin();
         result.supports_credentials = policy.supports_credentials();
         if result.is_preflight_request {
             result.preflight_max_age = policy.preflight_max_age();
@@ -140,10 +140,13 @@ impl ICorsService for CorsService {
     }
 
     fn apply_result(&self, result: &CorsResult, response: &HttpResponse) -> Result<()> {
+        let headers = response.headers();
+        if result.vary_by_origin {
+            headers.append("Vary", CorsConstants::ORIGIN)?;
+        }
         if !result.is_origin_allowed {
             return Ok(());
         }
-        let headers = response.headers();
         let set_list = |name: &str, values: &[String]| {
             if values.is_empty() { Ok(()) } else { headers.set(name, &join(values)) }
         };
@@ -162,9 +165,6 @@ impl ICorsService for CorsService {
             }
         } else {
             set_list(CorsConstants::ACCESS_CONTROL_EXPOSE_HEADERS, &result.allowed_exposed_headers)?;
-        }
-        if result.vary_by_origin {
-            headers.append("Vary", CorsConstants::ORIGIN)?;
         }
         Ok(())
     }

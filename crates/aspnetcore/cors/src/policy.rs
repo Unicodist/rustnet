@@ -142,10 +142,11 @@ impl CorsPolicy {
         }
     }
 
-    /// Whether more than one origin can be allowed, so that the response
-    /// depends on which one asks.
+    /// Whether the response depends on which origin asks, as caches must know.
+    /// It does even with one allowed origin: others get no headers.
     pub(crate) fn varies_by_origin(&self) -> bool {
-        !self.allow_any_origin() && (self.origins.len() > 1 || !matches!(self.origin_rule, OriginRule::Listed))
+        let refuses_all = self.origins.is_empty() && matches!(self.origin_rule, OriginRule::Listed);
+        !self.allow_any_origin() && !refuses_all
     }
 }
 
@@ -189,8 +190,8 @@ impl CorsPolicyBuilder {
 
     /// `WithOrigins(origins)`: adds origins, such as
     /// `https://shop.example.com` or `http://localhost:5173`. They are put
-    /// in the form browsers send: lower case, and international names in
-    /// punycode.
+    /// in the form browsers send: lower case, without the default port, and
+    /// international names in punycode.
     pub fn with_origins<S: AsRef<str>>(mut self, origins: impl IntoIterator<Item = S>) -> Self {
         self.policy.origins.extend(origins.into_iter().map(|origin| normalize(origin.as_ref())));
         self
@@ -323,14 +324,19 @@ fn normalize(origin: &str) -> String {
             return normalized;
         }
     }
-    let mut origin = origin.to_lowercase();
+    let origin = origin.to_lowercase();
+    let Some((scheme, authority)) = origin.split_once("://") else { return origin };
     // Copied from an address bar: an origin has no path.
-    if let Some((_, authority)) = origin.split_once("://") {
-        if authority.find('/') == Some(authority.len() - 1) {
-            origin.pop();
-        }
-    }
-    origin
+    let authority = match authority.split_once('/') {
+        Some((authority, "")) => authority,
+        _ => authority,
+    };
+    let default_port = match scheme {
+        "http" => ":80",
+        "https" => ":443",
+        _ => "",
+    };
+    format!("{scheme}://{}", authority.strip_suffix(default_port).unwrap_or(authority))
 }
 
 fn to_punycode(origin: &str) -> Option<String> {

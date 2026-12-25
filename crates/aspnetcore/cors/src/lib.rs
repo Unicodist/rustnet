@@ -49,8 +49,14 @@
 //!   empty 204 response. .NET runs the endpoint, even one for `DELETE`.
 //! - Where one path has endpoints for some methods and one for all, a
 //!   preflight request for another method finds the latter and its policy.
-//! - `with_origins` drops a slash at the end, with which an origin would
-//!   never match.
+//! - `with_origins` drops a slash or a default port (`:443`) at the end, with
+//!   which an origin would never match.
+//! - Unless a policy allows any origin, every response under it has
+//!   `Vary: Origin`, also to a refused origin or without one. Otherwise a
+//!   cache could give such a response to a website that is allowed, whose
+//!   browser would block it. For requests without an origin, a custom
+//!   [`ICorsPolicyProvider`] must say that it
+//!   [allows this](ICorsPolicyProvider::allows_caching_policies).
 //! - Requested headers and methods that aren't ASCII are left out of the
 //!   response.
 

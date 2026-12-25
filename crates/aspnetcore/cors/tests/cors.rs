@@ -124,12 +124,12 @@ async fn the_default_policy_applies_everywhere() {
     assert_eq!(app.preflight("/", SHOP, "DELETE").await, ok(204, preflight));
     assert_eq!(app.preflight("/nowhere", SHOP, "GET").await, ok(204, preflight));
 
-    assert_eq!(app.get("/", EVIL).await, ok(200, ""));
-    assert_eq!(app.preflight("/", EVIL, "GET").await, ok(204, ""));
+    assert_eq!(app.get("/", EVIL).await, ok(200, "vary: Origin"));
+    assert_eq!(app.preflight("/", EVIL, "GET").await, ok(204, "vary: Origin"));
     for origin in ["", "null", "https://SHOP.example.com", "é"] {
-        assert_eq!(app.get("/", origin).await, ok(200, ""), "{origin}");
+        assert_eq!(app.get("/", origin).await, ok(200, "vary: Origin"), "{origin}");
     }
-    assert_eq!(app.send("GET", "/", &[("Origin", SHOP), ("Origin", EVIL)]).await, ok(200, ""));
+    assert_eq!(app.send("GET", "/", &[("Origin", SHOP), ("Origin", EVIL)]).await, ok(200, "vary: Origin"));
 }
 
 #[tokio::test]
@@ -138,7 +138,7 @@ async fn other_requests_pass() {
         app.map_get("/", || "ok");
         app.map_methods("/options", ["OPTIONS"], || "ok");
     });
-    assert_eq!(app.send("GET", "/", &[]).await, ok(200, ""));
+    assert_eq!(app.send("GET", "/", &[]).await, ok(200, "vary: Origin"));
     assert_eq!(app.send("OPTIONS", "/", &[("Access-Control-Request-Method", "GET")]).await, ok(405, ""));
     // An OPTIONS request that is no preflight request.
     let (status, headers) = app.send("OPTIONS", "/options", &[("Origin", SHOP)]).await;
@@ -164,16 +164,19 @@ async fn endpoints_have_policies_of_their_own() {
         ok(
             204,
             "allow-credentials: true; allow-headers: x-a,X-B,\"q,r\"; allow-methods: DELETE; \
-             allow-origin: https://shop.example.com"
+             allow-origin: https://shop.example.com; vary: Origin"
         )
     );
-    assert_eq!(app.preflight("/credentials", EVIL, "DELETE").await, ok(204, ""));
+    assert_eq!(app.preflight("/credentials", EVIL, "DELETE").await, ok(204, "vary: Origin"));
     assert_eq!(app.get("/everyone", EVIL).await, ok(200, "allow-origin: https://evil.example; vary: Origin"));
     // Can't be sent back.
-    assert_eq!(app.get("/everyone", "é").await, ok(200, ""));
-    assert_eq!(app.preflight("/everyone", "é", "GET").await, ok(204, ""));
-    assert_eq!(app.get("/place", "https://place.example").await, ok(200, "allow-origin: https://place.example"));
-    assert_eq!(app.get("/place", SHOP).await, ok(200, ""));
+    assert_eq!(app.get("/everyone", "é").await, ok(200, "vary: Origin"));
+    assert_eq!(app.preflight("/everyone", "é", "GET").await, ok(204, "vary: Origin"));
+    assert_eq!(
+        app.get("/place", "https://place.example").await,
+        ok(200, "allow-origin: https://place.example; vary: Origin")
+    );
+    assert_eq!(app.get("/place", SHOP).await, ok(200, "vary: Origin"));
     assert!(app.get("/default", SHOP).await.1.contains("expose-headers"));
 }
 
@@ -191,7 +194,7 @@ async fn an_endpoint_overrides_its_group() {
         closed.map_get("/b", || "ok").with_metadata(EnableCorsAttribute::with_policy("any"));
     });
     assert_eq!(app.get("/g/a", EVIL).await, ok(200, "allow-origin: *"));
-    assert_eq!(app.get("/g/b", EVIL).await, ok(200, ""));
+    assert_eq!(app.get("/g/b", EVIL).await, ok(200, "vary: Origin"));
     assert_eq!(app.get("/g/c", SHOP).await, ok(200, ""));
     assert_eq!(app.preflight("/g/c", SHOP, "GET").await, ok(204, ""));
     assert_eq!(app.get("/closed/a", SHOP).await, ok(200, ""));
@@ -262,8 +265,29 @@ async fn use_cors_takes_a_policy() {
         map,
     )
     .unwrap();
-    assert_eq!(app.get("/", EVIL).await, ok(200, "allow-origin: https://evil.example"));
-    assert_eq!(app.get("/", SHOP).await, ok(200, ""));
+    assert_eq!(app.get("/", EVIL).await, ok(200, "allow-origin: https://evil.example; vary: Origin"));
+    assert_eq!(app.get("/", SHOP).await, ok(200, "vary: Origin"));
+}
+
+#[tokio::test]
+async fn caches_know_what_depends_on_the_origin() {
+    let app = start(|app| {
+        app.map_get("/default", || "ok");
+        app.map_post("/default", || "ok");
+        app.map_get("/one", || "ok").require_cors_policy("credentials");
+        app.map_get("/any", || "ok").require_cors_policy("any");
+        app.map_get("/nobody", || "ok").require_cors_with(|policy| policy.allow_any_header());
+        app.map_get("/missing", || "ok").require_cors_policy("missing");
+        app.map_get("/off", || "ok").with_metadata(DisableCorsAttribute);
+    });
+    for path in ["/default", "/one"] {
+        assert_eq!(app.send("GET", path, &[]).await, ok(200, "vary: Origin"), "{path}");
+        assert_eq!(app.get(path, EVIL).await, ok(200, "vary: Origin"), "{path}");
+    }
+    for path in ["/any", "/nobody", "/missing", "/off"] {
+        assert_eq!(app.send("GET", path, &[]).await, ok(200, ""), "{path}");
+    }
+    assert_eq!(app.send("POST", "/default", &[]).await, ok(200, ""));
 }
 
 #[tokio::test]
@@ -359,9 +383,14 @@ async fn policies_can_come_from_a_scoped_provider() {
         map,
     )
     .unwrap();
-    assert_eq!(app.get("/?origin=https://a.com", "https://a.com").await, ok(200, "allow-origin: https://a.com"));
-    assert_eq!(app.get("/?origin=https://a.com", "https://b.com").await, ok(200, ""));
+    assert_eq!(
+        app.get("/?origin=https://a.com", "https://a.com").await,
+        ok(200, "allow-origin: https://a.com; vary: Origin")
+    );
+    assert_eq!(app.get("/?origin=https://a.com", "https://b.com").await, ok(200, "vary: Origin"));
     assert_eq!(app.get("/", "https://a.com").await.0, 500);
+    // Only asked about requests with an origin.
+    assert_eq!(app.send("GET", "/", &[]).await, ok(200, ""));
 }
 
 fn origins(origins: &[&str]) -> CorsPolicyBuilder {
@@ -376,6 +405,10 @@ fn origins_are_normalized() {
         "https://bücher.example",
         "http://Bücher.example:8080/",
         "https://example.com/app/",
+        "https://a.com:443/",
+        "http://a.com:80",
+        "https://a.com:80",
+        "https://",
         "null",
         "*",
     ]);
@@ -385,6 +418,10 @@ fn origins_are_normalized() {
         "https://xn--bcher-kva.example",
         "http://xn--bcher-kva.example:8080",
         "https://example.com/app/",
+        "https://a.com",
+        "http://a.com",
+        "https://a.com:80",
+        "https://",
         "null",
         "*",
     ];
