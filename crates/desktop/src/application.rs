@@ -20,7 +20,7 @@ use serde::de::DeserializeOwned;
 use std::fmt;
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Settings for [`DesktopApplication::create_builder_with_options`].
@@ -51,10 +51,11 @@ impl DesktopApplicationBuilder {
     fn new(options: DesktopApplicationOptions) -> Self {
         let DesktopApplicationOptions { args, environment_name, application_name, content_root_path } = options;
         let mut configuration = ConfigurationManager::new();
-        // `cargo run` sets this variable, also for release builds.
-        if !cfg!(debug_assertions) && std::env::var_os("CARGO_MANIFEST_DIR").is_none() {
+        if !cfg!(debug_assertions) {
             let executable = std::env::current_exe().and_then(|path| path.canonicalize()).ok();
-            if let Some(folder) = executable.as_deref().and_then(|path| path.parent()) {
+            if let Some(folder) =
+                executable.as_deref().and_then(|path| path.parent()).filter(|folder| !is_run_by_cargo(folder))
+            {
                 configuration.add_in_memory_collection([(
                     HostDefaults::CONTENT_ROOT_KEY,
                     folder.to_string_lossy().into_owned(),
@@ -341,4 +342,11 @@ mod tests {
         assert_eq!(folder_name(".."), "rustnet");
         assert_eq!(folder_name("a/b\\c:d"), "a_b_c_d");
     }
+}
+
+/// Whether `cargo run` started the application, which is in `folder`. The
+/// variable alone doesn't say so, as the programs that it starts get it too.
+fn is_run_by_cargo(folder: &Path) -> bool {
+    std::env::var_os("CARGO_MANIFEST_DIR").is_some()
+        && !["wwwroot", "appsettings.json"].iter().any(|name| folder.join(name).exists())
 }

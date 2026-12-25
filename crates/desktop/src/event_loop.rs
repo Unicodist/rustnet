@@ -180,34 +180,53 @@ struct OpenWindow {
     scripts: Vec<Script>,
 }
 
-/// Which page a window shows, or is about to.
+/// Whether a window has loaded the page that it was last told to show.
 #[derive(Default)]
 struct Page {
+    /// The page as it was last requested or reported.
     url: String,
     loaded: bool,
-    /// The page that `load_url` replaces. The web view may still report on it.
-    leaving: Option<String>,
+    /// A load that was still going on when `load_url` replaced it. The web
+    /// view reports its end too, and that isn't the end of the new load.
+    replaced: Option<Replaced>,
+}
+
+struct Replaced {
+    url: String,
+    started: bool,
 }
 
 impl Page {
-    fn load(&mut self, url: &str) {
+    /// Goes to `url`. `current` is what the web view shows, as pages can
+    /// change their own URL without loading anything.
+    fn load(&mut self, current: Option<String>, url: &str) {
         let without_fragment = |url: &str| url.split('#').next().unwrap_or_default().to_owned();
+        let previous = std::mem::replace(&mut self.url, url.to_owned());
+        let previous = current.filter(|_| self.loaded).unwrap_or(previous);
+        let same = without_fragment(&previous) == without_fragment(url);
         // Going to another place in the same page doesn't load anything.
-        let same = without_fragment(&self.url) == without_fragment(url);
-        if !(same && url.contains('#')) {
+        if self.loaded && !(same && url.contains('#')) {
             self.loaded = false;
-            self.leaving = (!same).then(|| std::mem::take(&mut self.url));
+            self.replaced = None;
+        } else if !self.loaded && !same {
+            self.replaced = Some(Replaced { url: previous, started: false });
         }
-        url.clone_into(&mut self.url);
     }
 
-    fn reported(&mut self, url: String, finished: bool) {
-        if self.leaving.as_ref().is_some_and(|leaving| *leaving == url) {
+    fn started(&mut self, url: String) {
+        if let Some(replaced) = self.replaced.as_mut().filter(|replaced| !replaced.started && replaced.url == url) {
+            replaced.started = true;
             return;
         }
-        self.leaving = None;
-        self.url = url;
-        self.loaded = finished;
+        *self = Self { url, loaded: false, replaced: None };
+    }
+
+    /// A page has loaded, or a load has ended without a new page, such as a
+    /// download.
+    fn finished(&mut self) {
+        if self.replaced.take().is_none() {
+            self.loaded = true;
+        }
     }
 }
 
@@ -359,8 +378,11 @@ impl Windows {
         });
         let dispatcher = desktop.manager.dispatcher.clone();
         builder = builder.with_on_page_load_handler(move |event, url| {
-            let finished = matches!(event, PageLoadEvent::Finished);
-            dispatcher.send(Command::Window(id, WindowCommand::PageLoad(url, finished)));
+            let command = match event {
+                PageLoadEvent::Started => WindowCommand::PageStarted(url),
+                PageLoadEvent::Finished => WindowCommand::PageFinished,
+            };
+            dispatcher.send(Command::Window(id, command));
         });
 
         #[cfg(target_os = "macos")]
@@ -431,16 +453,17 @@ impl OpenWindow {
                 self.scripts.retain(|script| !script.result.is_closed());
                 self.scripts.push(script);
             }
-            WindowCommand::PageLoad(url, finished) => {
-                self.page.reported(url, finished);
-                if self.page.loaded {
-                    for script in std::mem::take(&mut self.scripts) {
-                        self.execute(script)?;
-                    }
-                }
+            WindowCommand::PageStarted(url) => self.page.started(url),
+            WindowCommand::PageFinished => {
+                self.page.finished();
+                self.run_scripts()?;
+            }
+            WindowCommand::StopWaiting => {
+                self.page.loaded = true;
+                self.run_scripts()?;
             }
             WindowCommand::LoadUrl(url) => {
-                self.page.load(&url);
+                self.page.load(self.webview.url().ok(), &url);
                 web(self.webview.load_url(&url))?;
             }
             WindowCommand::Reload => {
@@ -459,6 +482,15 @@ impl OpenWindow {
             WindowCommand::SetAlwaysOnTop(on_top) => self.window.set_always_on_top(on_top),
             // `run_commands` handles these.
             WindowCommand::Send(_) | WindowCommand::Close => {}
+        }
+        Ok(())
+    }
+
+    fn run_scripts(&mut self) -> Result<()> {
+        if self.page.loaded {
+            for script in std::mem::take(&mut self.scripts) {
+                self.execute(script)?;
+            }
         }
         Ok(())
     }
@@ -623,30 +655,43 @@ mod tests {
 
     #[test]
     fn scripts_wait_for_the_right_page() {
-        let mut page = Page { url: "app://a/".into(), ..Default::default() };
-        page.reported("app://a/".into(), false);
+        let (a, b) = ("app://a/", "app://a/b");
+        let mut page = Page { url: a.into(), ..Default::default() };
+        page.started(a.into());
         assert!(!page.loaded);
-        page.reported("app://a/".into(), true);
+        page.finished();
         assert!(page.loaded);
         // Only the fragment changes, so no load follows.
-        page.load("app://a/#x");
+        page.load(Some(a.into()), "app://a/#x");
         assert!(page.loaded);
-        page.load("app://a/b");
-        assert!(!page.loaded);
-        // The end of the page before it.
-        page.reported("app://a/#x".into(), true);
-        assert!(!page.loaded);
-        page.reported("app://a/b".into(), false);
-        page.reported("app://a/b".into(), true);
+        // The page has changed its own URL.
+        page.load(Some(b.into()), "app://a/b#x");
         assert!(page.loaded);
-        // Back to the first one.
-        page.load("app://a/#x");
+        page.load(Some(b.into()), "app://a/#x");
         assert!(!page.loaded);
-        page.reported("app://a/#x".into(), true);
+        // Replaced before it had started. Its end doesn't count.
+        page.load(Some(a.into()), b);
+        page.started("app://a/#x".into());
+        page.finished();
+        assert!(!page.loaded);
+        page.started(b.into());
+        page.finished();
         assert!(page.loaded);
-        // The same page again.
-        page.load("app://a/");
-        page.reported("app://a/".into(), true);
+        // Redirected back to the same page.
+        page.load(Some(b.into()), a);
+        page.started(b.into());
+        assert!(!page.loaded);
+        page.finished();
+        assert!(page.loaded);
+        // A download: the page stays.
+        page.load(Some(b.into()), a);
+        page.finished();
+        assert!(page.loaded);
+        // The same page twice at once, where the first may not be reported.
+        page.load(Some(b.into()), a);
+        page.load(Some(b.into()), a);
+        page.started(a.into());
+        page.finished();
         assert!(page.loaded);
     }
 

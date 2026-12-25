@@ -83,7 +83,8 @@ impl BrowserWindow {
     /// has no value either.
     ///
     /// Scripts wait until the page has loaded. If that takes more than 30
-    /// seconds, this fails with `TimeoutException`.
+    /// seconds, this fails with `TimeoutException`, and later scripts run in
+    /// whatever the window shows by then.
     ///
     /// Never build `script` from text that comes from elsewhere: it runs with
     /// everything the page can do. Pass data with [`send`](Self::send).
@@ -101,6 +102,7 @@ impl BrowserWindow {
                 timed_out = true;
                 // Afterwards the script decides how long it takes.
                 if !running.load(Ordering::SeqCst) {
+                    self.command(WindowCommand::StopWaiting);
                     return Poll::Ready(Err(Exception::timeout()));
                 }
             }
@@ -229,19 +231,23 @@ pub(crate) fn deliver_script(messages: &[String]) -> Result<String> {
     ))
 }
 
-/// What a URL can't have as it is.
-const UNSAFE: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'"')
-    .add(b'<')
-    .add(b'>')
-    .add(b'`')
-    .add(b'{')
-    .add(b'}')
-    .add(b'|')
-    .add(b'^')
-    .add(b'[')
-    .add(b']');
+/// Encodes what a path, a query and a fragment can't have as it is. Web views
+/// do the rest, except on macOS (`strict`): there the system refuses URLs that
+/// don't follow the original standard to the letter.
+fn encode(url: &str, strict: bool) -> String {
+    const UNSAFE: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>');
+    const STRICT: &AsciiSet = &UNSAFE.add(b'`').add(b'{').add(b'}').add(b'|').add(b'\\').add(b'^').add(b'[').add(b']');
+    const STRICT_FRAGMENT: &AsciiSet = &STRICT.add(b'#');
+    if !strict {
+        return utf8_percent_encode(url, UNSAFE).to_string();
+    }
+    match url.split_once('#') {
+        Some((path, fragment)) => {
+            format!("{}#{}", utf8_percent_encode(path, STRICT), utf8_percent_encode(fragment, STRICT_FRAGMENT))
+        }
+        None => utf8_percent_encode(url, STRICT).to_string(),
+    }
+}
 
 fn has_valid_escapes(url: &str) -> bool {
     url.split('%').skip(1).all(|rest| rest.as_bytes().iter().take(2).filter(|b| b.is_ascii_hexdigit()).count() == 2)
@@ -251,12 +257,8 @@ fn has_valid_escapes(url: &str) -> bool {
 fn resolve_url(url: &str, allowed_origins: &[String]) -> Result<String> {
     // `//host` would be another site.
     if url.starts_with('/') && !url.starts_with("//") && !url.contains(['\\', '\n', '\r', '\t']) {
-        // The fragment may not have another `#`.
-        let (path, fragment) = url.split_once('#').map_or((url, None), |(path, fragment)| (path, Some(fragment)));
-        let fragment = fragment.map(|fragment| format!("#{}", fragment.replace('#', "%23"))).unwrap_or_default();
-        let url = format!("{ORIGIN}{path}{fragment}");
-        return if has_valid_escapes(&url) {
-            Ok(utf8_percent_encode(&url, UNSAFE).to_string())
+        return if has_valid_escapes(url) {
+            Ok(format!("{ORIGIN}{}", encode(url, cfg!(target_os = "macos"))))
         } else {
             Err(Exception::argument(
                 "url",
@@ -267,7 +269,10 @@ fn resolve_url(url: &str, allowed_origins: &[String]) -> Result<String> {
     // An invalid URL ends the application on some systems.
     let valid = has_valid_escapes(url) && url.bytes().all(|b| b.is_ascii_graphic()) && url.parse::<http::Uri>().is_ok();
     if valid && allowed_origins.iter().any(|origin| is_in_origin(url, origin)) {
-        return Ok(url.to_owned());
+        // Not the host: an IPv6 address has brackets.
+        let host = url.find("://").map_or(0, |scheme| scheme + 3);
+        let path = url[host..].find(['/', '?', '#']).map_or(url.len(), |path| host + path);
+        return Ok(format!("{}{}", &url[..path], encode(&url[path..], cfg!(target_os = "macos"))));
     }
     Err(Exception::argument(
         "url",
@@ -393,7 +398,9 @@ mod tests {
         let allowed = ["https://example.com".to_owned()];
         assert_eq!(resolve_url("/a?b#c", &allowed).unwrap(), format!("{ORIGIN}/a?b#c"));
         assert_eq!(resolve_url("https://example.com/x", &allowed).unwrap(), "https://example.com/x");
-        assert_eq!(resolve_url("/my café.html#a#b", &[]).unwrap(), format!("{ORIGIN}/my%20caf%C3%A9.html#a%23b"));
+        assert_eq!(resolve_url("/my café.html#a", &[]).unwrap(), format!("{ORIGIN}/my%20caf%C3%A9.html#a"));
+        assert_eq!(encode("/a[1]?b|c#/d{e}#f g", false), "/a[1]?b|c#/d{e}#f%20g");
+        assert_eq!(encode("/a[1]?b|c#/d{e}#f g", true), "/a%5B1%5D?b%7Cc#/d%7Be%7D%23f%20g");
         assert_eq!(resolve_url("/a%20b", &[]).unwrap(), format!("{ORIGIN}/a%20b"));
         for url in ["/100%", "/%zz", "/%4", "https://example.com/a b", "https://example.com/é", "https://example.com/%"]
         {

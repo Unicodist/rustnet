@@ -1,6 +1,8 @@
 //! The commands that wrap a cargo command: `build`, `run`, `test`, `clean`,
 //! `restore`, `format`, `pack` and `publish`.
 
+use std::collections::BTreeSet;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -303,7 +305,7 @@ pub fn publish(args: &PublishArgs) -> CliResult {
     command.stdout(Stdio::piped());
     let mut child = command.spawn().map_err(|e| CliError::io("run cargo build", &e))?;
     let stdout = child.stdout.take().ok_or_else(|| CliError::new("could not read cargo's output"))?;
-    let mut executables: Vec<(String, PathBuf)> = Vec::new();
+    let mut executables = Vec::new();
     for line in BufReader::new(stdout).lines() {
         let line = line.map_err(|e| CliError::io("read cargo's output", &e))?;
         if let Some(found) = published_executable(&line, &members) {
@@ -321,7 +323,9 @@ pub fn publish(args: &PublishArgs) -> CliResult {
     }
 
     std::fs::create_dir_all(&output).map_err(|e| CliError::io(format_args!("create {}", output.display()), &e))?;
-    for (name, executable) in executables {
+    let mut projects = BTreeSet::new();
+    for Published { name, executable, project } in executables {
+        projects.extend(project);
         let file_name =
             executable.file_name().ok_or_else(|| CliError::new("cargo reported an executable without a name"))?;
         let destination = output.join(file_name);
@@ -330,8 +334,8 @@ pub fn publish(args: &PublishArgs) -> CliResult {
         })?;
         println!("  {name} -> {}", destination.display());
     }
-    if let Some(project) = manifest.parent() {
-        publish_content(project, &output)
+    for project in projects {
+        publish_content(&project, &output)
             .map_err(|e| CliError::io(format_args!("copy settings and pages to {}", output.display()), &e))?;
     }
     Ok(0)
@@ -347,39 +351,65 @@ fn publish_content(project: &Path, output: &Path) -> std::io::Result<()> {
             name == "appsettings.json" || (name.starts_with("appsettings.") && name.ends_with(".json"))
         });
         if is_settings && entry.path().is_file() {
-            std::fs::copy(entry.path(), output.join(name))?;
+            replace_file(&entry.path(), &output.join(name))?;
         } else if name == "wwwroot" && entry.path().is_dir() {
-            copy_directory(&entry.path(), &output.join(name))?;
+            copy_directory(&entry.path(), &output.join(name), &output.canonicalize()?)?;
         }
     }
     Ok(())
 }
 
-fn copy_directory(from: &Path, to: &Path) -> std::io::Result<()> {
-    // Listed first, in case the output is inside it.
-    let entries = std::fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()?;
+fn copy_directory(from: &Path, to: &Path, output: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
-    for entry in entries {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
         // Symbolic links to folders could go in circles, so they are left out.
         if entry.file_type()?.is_dir() {
-            copy_directory(&entry.path(), &to.join(entry.file_name()))?;
+            // The output can be in the folder that is copied.
+            if entry.path().canonicalize()? != output {
+                copy_directory(&entry.path(), &to.join(entry.file_name()), output)?;
+            }
         } else if entry.path().is_file() {
-            std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+            replace_file(&entry.path(), &to.join(entry.file_name()))?;
         }
     }
     Ok(())
+}
+
+/// Copies a file. The one that was there before may be read-only, or may be
+/// the file itself, which copying would empty.
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Ok(existing) = to.canonicalize() {
+        if existing == from.canonicalize()? {
+            return Ok(());
+        }
+        std::fs::remove_file(to)?;
+    }
+    std::fs::copy(from, to).map(drop)
 }
 
 /// `(target name, executable path)` when `line` is cargo's JSON message for a
 /// binary target of a workspace member.
-fn published_executable(line: &str, members: &[&Value]) -> Option<(String, PathBuf)> {
+#[derive(Debug, PartialEq)]
+struct Published {
+    name: String,
+    executable: PathBuf,
+    /// The folder of its package.
+    project: Option<PathBuf>,
+}
+
+fn published_executable(line: &str, members: &[&Value]) -> Option<Published> {
     let message: Value = serde_json::from_str(line).ok()?;
     if message["reason"] != "compiler-artifact" || !members.contains(&&message["package_id"]) {
         return None;
     }
     let is_bin = message["target"]["kind"].as_array()?.iter().any(|k| k == "bin");
     let executable = message["executable"].as_str()?;
-    is_bin.then(|| (message["target"]["name"].as_str().unwrap_or_default().to_owned(), PathBuf::from(executable)))
+    is_bin.then(|| Published {
+        name: message["target"]["name"].as_str().unwrap_or_default().to_owned(),
+        executable: PathBuf::from(executable),
+        project: message["manifest_path"].as_str().and_then(|path| Path::new(path).parent()).map(Path::to_owned),
+    })
 }
 
 #[cfg(test)]
@@ -403,14 +433,36 @@ mod tests {
             assert_eq!(std::fs::read_to_string(output.join(file)).unwrap(), file);
         }
         assert_eq!(std::fs::read_dir(&output).unwrap().count(), 3);
+
+        // Over read-only files, and into the project itself.
+        let mut permissions = std::fs::metadata(project.join(files[2])).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(project.join(files[2]), permissions).unwrap();
+        publish_content(&project, &output).unwrap();
+        publish_content(&project, &output).unwrap();
+        publish_content(&project, &project).unwrap();
+        for file in files {
+            assert_eq!(std::fs::read_to_string(project.join(file)).unwrap(), file);
+        }
+        let inside = project.join("wwwroot/download");
+        std::fs::create_dir(&inside).unwrap();
+        publish_content(&project, &inside).unwrap();
+        assert!(inside.join(files[2]).is_file() && !inside.join("wwwroot/download").exists());
     }
 
     #[test]
     fn publish_picks_member_binaries_only() {
         let app = serde_json::json!("path+file:///app#0.1.0");
         let members = [&app];
-        let bin = r#"{"reason":"compiler-artifact","package_id":"path+file:///app#0.1.0","target":{"kind":["bin"],"name":"app"},"executable":"/app/target/release/app"}"#;
-        assert_eq!(published_executable(bin, &members), Some(("app".into(), PathBuf::from("/app/target/release/app"))));
+        let bin = r#"{"reason":"compiler-artifact","package_id":"path+file:///app#0.1.0","manifest_path":"/app/Cargo.toml","target":{"kind":["bin"],"name":"app"},"executable":"/app/target/release/app"}"#;
+        assert_eq!(
+            published_executable(bin, &members),
+            Some(Published {
+                name: "app".into(),
+                executable: "/app/target/release/app".into(),
+                project: Some("/app".into()),
+            })
+        );
         let lib = r#"{"reason":"compiler-artifact","package_id":"path+file:///app#0.1.0","target":{"kind":["lib"],"name":"app"},"executable":null}"#;
         assert_eq!(published_executable(lib, &members), None);
         let dep = r#"{"reason":"compiler-artifact","package_id":"registry+x#dep@1.0.0","target":{"kind":["bin"],"name":"dep"},"executable":"/x"}"#;

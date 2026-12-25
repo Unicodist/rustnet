@@ -23,8 +23,13 @@ pub(crate) enum WindowCommand {
     /// A `["channel",value]` pair for the page's listeners.
     Send(String),
     Execute(Script),
-    /// The page at this URL has started (`false`) or finished loading.
-    PageLoad(String, bool),
+    /// A page has replaced the one before it, and is loading.
+    PageStarted(String),
+    /// A load has ended.
+    PageFinished,
+    /// A script has waited too long. The load may never end, so that the
+    /// next scripts shouldn't wait for it.
+    StopWaiting,
     LoadUrl(String),
     Reload,
     SetTitle(String),
