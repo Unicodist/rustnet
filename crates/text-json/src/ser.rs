@@ -47,6 +47,8 @@ pub(crate) struct Serializer<'o> {
     keeps_names: bool,
     /// Inside of a `JsonElement`, which is written as it is.
     in_element: bool,
+    /// The next value is that of a field, and not in an `Option`.
+    is_field: bool,
 }
 
 /// Property names after the naming policy, quoted and escaped. Conversion
@@ -150,6 +152,7 @@ impl<'o> Serializer<'o> {
             names: NameCache::new(),
             keeps_names: false,
             in_element: false,
+            is_field: false,
         }
     }
 
@@ -225,6 +228,7 @@ impl<'o> Serializer<'o> {
             return Err(Error::new(Code::WriteDepth));
         }
         self.depth += 1;
+        self.is_field = false;
         self.out.push(bracket);
         Ok(())
     }
@@ -385,6 +389,7 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
     }
 
     fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<()> {
+        self.is_field = false;
         value.serialize(&mut *self)?;
         // Some(0) isn't the default of an `int?`.
         if self.last == Last::Default {
@@ -415,18 +420,26 @@ impl<'a, 'o> ser::Serializer for &'a mut Serializer<'o> {
             RAW => Text::Raw,
             VALUE => Text::Value,
             ELEMENT => {
-                self.in_element = true;
+                let outer = std::mem::replace(&mut self.in_element, true);
                 value.serialize(&mut *self)?;
-                self.in_element = false;
+                self.in_element = outer;
                 // It is never the default, not even with `null` in it.
                 self.last = Last::Other;
                 return Ok(());
             }
-            UNDEFINED if self.options.default_ignore_condition != JsonIgnoreCondition::WhenWritingDefault => {
-                return Err(Error::new(Code::Undefined));
+            UNDEFINED => {
+                // It can only be left out.
+                let is_ignored = self.options.default_ignore_condition == JsonIgnoreCondition::WhenWritingDefault;
+                if !(self.is_field && is_ignored) {
+                    return Err(Error::new(Code::Undefined));
+                }
+                self.last = Last::Default;
+                return Ok(());
             }
-            DEFAULT_VALUE | UNDEFINED => {
+            DEFAULT_VALUE => {
+                self.text = Text::Value;
                 value.serialize(&mut *self)?;
+                self.text = Text::String;
                 self.last = Last::Default;
                 return Ok(());
             }
@@ -560,7 +573,9 @@ impl Compound<'_, '_> {
         self.serializer.separate(&mut self.is_first);
         self.field_name(name)?;
         self.serializer.colon();
+        self.serializer.is_field = true;
         value.serialize(&mut *self.serializer)?;
+        self.serializer.is_field = false;
         // Only the value itself knows if it is null, so it is taken back.
         let is_ignored = match self.serializer.options.default_ignore_condition {
             JsonIgnoreCondition::Never => false,

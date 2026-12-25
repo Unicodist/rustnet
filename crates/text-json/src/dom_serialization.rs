@@ -8,13 +8,26 @@
 use crate::document::Data;
 use crate::error::Error;
 use crate::number::{Float, append_float};
-use crate::{ELEMENT, JavaScriptEncoder, JsonDocument, JsonElement, JsonTokenType, RAW, UNDEFINED};
+use crate::scan;
+use crate::{
+    ELEMENT, JavaScriptEncoder, JsonDocument, JsonElement, JsonReaderOptions, JsonTokenType, RAW, SERDE_JSON_NUMBER,
+    SERDE_JSON_RAW_VALUE, UNDEFINED,
+};
 use rustnet_system::Convert;
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Error as _, Serialize, SerializeMap, SerializeSeq, Serializer};
 use std::any::type_name;
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
+
+/// How deep `serde_json` reads.
+const SERDE_JSON_MAX_DEPTH: usize = 128;
+
+/// Whether `E` is the error of `serde_json`.
+fn is_serde_json<E>() -> bool {
+    type_name::<E>() == "serde_json::error::Error"
+}
 
 /// Whether `E` is the error of `JsonSerializer`. serde passes it on where it
 /// has a copy of the values in memory.
@@ -50,6 +63,19 @@ struct Value<'a> {
     index: usize,
 }
 
+/// A value in another one. Says again that it is in an element, because serde
+/// may have written the outer one as the fields of a struct.
+struct Inner<'a>(Value<'a>);
+
+impl Serialize for Inner<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if is_own::<S::Error>() && self.0.data.row(self.0.index).token_type().is_start() {
+            return serializer.serialize_newtype_struct(ELEMENT, &self.0);
+        }
+        self.0.serialize(serializer)
+    }
+}
+
 impl Serialize for Value<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let Self { data, index } = *self;
@@ -58,7 +84,7 @@ impl Serialize for Value<'_> {
             JsonTokenType::StartArray => {
                 let mut array = serializer.serialize_seq(Some(row.length()))?;
                 for index in data.children(index) {
-                    array.serialize_element(&Value { data, index })?;
+                    array.serialize_element(&Inner(Value { data, index }))?;
                 }
                 array.end()
             }
@@ -66,7 +92,7 @@ impl Serialize for Value<'_> {
                 let mut object = serializer.serialize_map(Some(row.length()))?;
                 for index in data.children(index) {
                     let name = data.string(data.row(index - 1)).map_err(S::Error::custom)?;
-                    object.serialize_entry(&*name, &Value { data, index })?;
+                    object.serialize_entry(&*name, &Inner(Value { data, index }))?;
                 }
                 object.end()
             }
@@ -92,6 +118,11 @@ fn serialize_number<S: Serializer>(number: &str, serializer: S) -> Result<S::Ok,
             return serializer.serialize_i64(value);
         }
     }
+    #[cfg(feature = "json")]
+    if is_serde_json::<S::Error>() {
+        let number: &serde_json::value::RawValue = serde_json::from_str(number).map_err(S::Error::custom)?;
+        return number.serialize(serializer);
+    }
     match number.parse::<f64>() {
         Ok(value) if value.is_finite() => serializer.serialize_f64(value),
         _ => Err(S::Error::custom("the JSON number is too large")),
@@ -102,6 +133,10 @@ impl<'de> Deserialize<'de> for JsonElement {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if is_own::<D::Error>() {
             return deserializer.deserialize_newtype_struct(ELEMENT, TextVisitor);
+        }
+        if is_serde_json::<D::Error>() {
+            // Without its feature `raw_value`, `serde_json` gives the values.
+            return deserializer.deserialize_newtype_struct(SERDE_JSON_RAW_VALUE, TextVisitor);
         }
         from_values(deserializer)
     }
@@ -140,6 +175,16 @@ impl<'de> Visitor<'de> for TextVisitor {
 
     fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<JsonElement, D::Error> {
         from_values(deserializer)
+    }
+
+    /// A raw value of `serde_json`, which it hasn't checked for its depth.
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<JsonElement, A::Error> {
+        if map.next_key::<Cow<'_, str>>()?.as_deref() != Some(SERDE_JSON_RAW_VALUE) {
+            return Err(de::Error::invalid_type(de::Unexpected::Map, &self));
+        }
+        let options = JsonReaderOptions { max_depth: SERDE_JSON_MAX_DEPTH, ..Default::default() };
+        let data = Data::parse(map.next_value()?, options).map_err(de::Error::custom)?;
+        Ok(JsonElement::new(Arc::new(data), 0))
     }
 }
 
@@ -258,6 +303,17 @@ impl<'de> Visitor<'de> for Builder<'_> {
                 return Ok(());
             }
             match self.json.as_bytes()[name] {
+                // What `serde_json` calls a number with its feature
+                // `arbitrary_precision`.
+                b'"' if name == start && self.json[name..].trim_matches('"') == SERDE_JSON_NUMBER => {
+                    let number: Cow<'_, str> = entries.next_value()?;
+                    if !scan::number(number.as_bytes(), 0).is_ok_and(|text| text.end == number.len()) {
+                        return Err(de::Error::custom("the JSON number is invalid"));
+                    }
+                    self.json.truncate(start - 1);
+                    self.json.push_str(&number);
+                    return Ok(());
+                }
                 b'"' => {}
                 b'[' | b'{' => return Err(de::Error::custom("the key of a JSON object has to be a string")),
                 _ => {

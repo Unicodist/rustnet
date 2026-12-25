@@ -7,12 +7,17 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+## Writes a `JsonElement` with `serde_json` as exactly as with `JsonSerializer`
+json = ["dep:serde_json", "rustnet-system/json"]
+
 [dependencies]
 rustnet-system = { workspace = true, features = ["serde"] }
 serde.workspace = true
 # The shortest digits of a float and the digits of an integer.
 itoa = "1"
 zmij = "1"
+serde_json = { version = "1", features = ["raw_value"], optional = true }
 
 [dev-dependencies]
 rustnet-collections = { workspace = true, features = ["serde"] }

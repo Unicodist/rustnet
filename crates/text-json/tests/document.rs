@@ -64,6 +64,20 @@ fn undefined_element() {
         ..Default::default()
     };
     assert_eq!(JsonSerializer::serialize_with_options(&holder, &options).unwrap(), "{}");
+    // Everywhere else there is nothing to leave out.
+    let undefined = JsonElement::default;
+    #[derive(Serialize)]
+    struct Optional {
+        value: Option<JsonElement>,
+    }
+    for result in [
+        JsonSerializer::serialize_with_options(&undefined(), &options),
+        JsonSerializer::serialize_with_options(&[undefined()], &options),
+        JsonSerializer::serialize_with_options(&BTreeMap::from([("a", undefined())]), &options),
+        JsonSerializer::serialize_with_options(&Optional { value: Some(undefined()) }, &options),
+    ] {
+        assert_error(result, ExceptionKind::InvalidOperationException, message);
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -159,6 +173,16 @@ fn elements_in_tagged_enums_and_flattened_structs() {
     let extended: Extended = JsonSerializer::deserialize(json).unwrap();
     assert_eq!(extended.extension_data["c"], element("\"d\""));
     assert_eq!(JsonSerializer::serialize(&extended).unwrap(), json);
+
+    #[derive(Serialize)]
+    struct Whole {
+        #[serde(flatten)]
+        element: JsonElement,
+    }
+    let json = r#"{"Foo":{"Bar":1.50,"List":[{"Baz":1}],"Last":2}}"#;
+    let options =
+        JsonSerializerOptions { dictionary_key_policy: Some(JsonNamingPolicy::CamelCase), ..Default::default() };
+    assert_eq!(JsonSerializer::serialize_with_options(&Whole { element: element(json) }, &options).unwrap(), json);
 }
 
 #[test]
@@ -169,7 +193,37 @@ fn elements_in_other_formats() {
     let read: JsonElement = serde_json::from_str(json).unwrap();
     assert_eq!(read, element(json));
     assert_eq!(serde_json::from_value::<JsonDocument>(value).unwrap().root_element(), read);
-    assert!(serde_json::to_string(&element("1e400")).is_err());
+
+    // With all digits, if the feature is on.
+    let json = r#"{"total":1234567890.12345678901,"id":18446744073709551616,"small":[1.50,1e400]}"#;
+    let read: BTreeMap<String, JsonElement> = serde_json::from_str(json).unwrap();
+    assert_eq!(read["total"].get_decimal().unwrap().to_string(), "1234567890.12345678901");
+    assert_eq!(read["small"].get_raw_text().unwrap(), "[1.50,1e400]");
+    let written = serde_json::to_string(&element(json));
+    if cfg!(feature = "json") {
+        assert_eq!(written.unwrap(), json);
+    } else {
+        assert!(written.is_err());
+    }
+    // As deep as serde_json goes itself, since writing it is recursive.
+    let deep = |depth| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(serde_json::from_str::<JsonElement>(&deep(127)).is_ok());
+    assert!(serde_json::from_str::<JsonElement>(&deep(1000)).is_err());
+}
+
+/// What `serde_json` hands over with its feature `arbitrary_precision`.
+#[test]
+fn numbers_of_arbitrary_precision() {
+    use serde::de::value::{Error, MapDeserializer};
+    let read = |key: &'static str, value: &'static str| {
+        let entries: MapDeserializer<'_, _, Error> = MapDeserializer::new([(key, value)].into_iter());
+        <JsonElement as Deserialize>::deserialize(entries)
+    };
+    const NUMBER: &str = "$serde_json::private::Number";
+    assert_eq!(read(NUMBER, "1.50").unwrap().get_raw_text().unwrap(), "1.50");
+    assert!(read(NUMBER, "1,2").is_err());
+    assert!(read(NUMBER, "").is_err());
+    assert_eq!(read("a", "1").unwrap(), element(r#"{"a":"1"}"#));
 }
 
 #[test]
@@ -197,6 +251,15 @@ fn from_and_to_elements() {
         deep = JsonSerializer::serialize_to_element_with_options(&[deep], &options).unwrap();
     }
     assert!(JsonSerializer::serialize(&deep).is_err());
+}
+
+#[test]
+fn properties_are_equal_with_their_names() {
+    let object = element(r#"{"a":1,"b":1,"\u0061":1.0}"#);
+    let properties: Vec<_> = object.enumerate_object().unwrap().collect();
+    assert_eq!(properties[0], properties[2]);
+    assert_ne!(properties[0], properties[1]);
+    assert_eq!(properties[2].to_string(), r#""\u0061":1.0"#);
 }
 
 #[test]
@@ -551,6 +614,7 @@ fn offsets_of_dates_are_not_escaped() {
         JsonSerializer::serialize(&BTreeMap::from([(date, 1)])).unwrap(),
         "{\"2026-12-24T10:32:09.042+05:45\":1}"
     );
+    assert_eq!(JsonSerializer::serialize(&DateTimeOffset::MIN_VALUE).unwrap(), "\"0001-01-01T00:00:00+00:00\"");
     // A string of the same form is escaped.
     assert_eq!(
         JsonSerializer::serialize(&BTreeMap::from([("2026-12-24T10:32:09+05:45", "2026-12-24T10:32:09+05:45")]))

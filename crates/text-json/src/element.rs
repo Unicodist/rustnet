@@ -39,6 +39,9 @@ use std::sync::Arc;
 /// # Ok::<(), rustnet_system::Exception>(())
 /// ```
 ///
+/// It works with other formats of serde too. With `serde_json`, turn on the
+/// feature `json` to write numbers with all their digits and not as an `f64`.
+///
 /// - `==` is `DeepEquals`: it compares the values, not the text.
 /// - `to_string()` is `ToString()`: the characters of a string, nothing for
 ///   `null`, and the JSON text of all others.
@@ -464,10 +467,22 @@ impl fmt::Debug for JsonElement {
 
 /// `JsonProperty`: a property of an object, from
 /// [`JsonElement::enumerate_object`].
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct JsonProperty {
     value: JsonElement,
 }
+
+/// Whether the names and values are the same.
+impl PartialEq for JsonProperty {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.parts(), other.parts()) {
+            (Ok((a_data, a)), Ok((b_data, b))) => a_data.name_key(a) == b_data.name_key(b) && self.value == other.value,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for JsonProperty {}
 
 impl JsonProperty {
     fn parts(&self) -> Result<(&Data, usize)> {
