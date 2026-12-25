@@ -59,6 +59,7 @@
 //! |---|---|
 //! | `bool`, integers | `INTEGER`; a `u64` above `i64::MAX` is stored as a negative number |
 //! | `f32`, `f64` | `REAL`; `NaN` can't be stored |
+//! | `Decimal` | `TEXT`, `1.5`, without zeros at the end |
 //! | `String` | `TEXT` |
 //! | `Vec<u8>` | `BLOB` |
 //! | `Guid` | `TEXT`, in upper case |
@@ -75,8 +76,9 @@
 //! ## Queries
 //!
 //! - `<`, `order_by`, `min_async`, `max_async` and calculations are errors for
-//!   `u64`, `DateTimeOffset` and `TimeSpan`, because SQLite can't sort what they
-//!   are stored as. Reading the entities and sorting them in memory works.
+//!   `Decimal`, `u64`, `DateTimeOffset` and `TimeSpan`, because SQLite can't
+//!   sort what they are stored as. Reading the entities and sorting them in
+//!   memory works. .NET can also sort and add up `decimal`s in SQLite.
 //! - Two `DateTimeOffset`s are equal only if their offsets are equal too.
 //! - `like`, `to_lower` and `to_upper` know upper and lower case only of the
 //!   letters of ASCII. `contains`, `starts_with` and `ends_with` distinguish

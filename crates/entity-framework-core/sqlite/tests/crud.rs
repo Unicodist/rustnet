@@ -7,7 +7,9 @@ use std::sync::Arc;
 use common::{Lines, TempDatabase};
 use rustnet_entity_framework_core::*;
 use rustnet_entity_framework_core_sqlite::*;
-use rustnet_system::{DateOnly, DateTime, DateTimeOffset, ExceptionKind, Guid, Result, TimeOnly, TimeSpan};
+use rustnet_system::{
+    DateOnly, DateTime, DateTimeOffset, Decimal, ExceptionKind, Guid, Result, TimeOnly, TimeSpan, decimal,
+};
 
 #[derive(Debug, Entity, Default, Clone, PartialEq)]
 struct Blog {
@@ -312,6 +314,8 @@ struct Everything {
     u64: u64,
     f32: f32,
     f64: f64,
+    decimal: Decimal,
+    price: Option<Decimal>,
     #[column("the \"text\"")]
     text: String,
     bytes: Vec<u8>,
@@ -347,6 +351,8 @@ async fn all_types_round_trip() -> Result<()> {
         u64: u64::MAX,
         f32: 0.1,
         f64: -1e300,
+        decimal: Decimal::MIN_VALUE,
+        price: Some(decimal!(12.50)),
         text: "x'); DROP TABLE rows;-- \u{1F600}".into(),
         bytes: vec![],
         guid: Guid::new_guid(),
@@ -366,6 +372,17 @@ async fn all_types_round_trip() -> Result<()> {
     let rows = other.rows.to_list_async().await?;
     assert_eq!(*rows[0].read(), row);
     assert!(rows[0].read().offset.equals_exact(&row.offset));
+    // Zeros at the end aren't stored, so equal numbers are equal in queries.
+    assert_eq!(rows[0].read().price.unwrap().to_string(), "12.5");
+    assert_eq!(other.rows.where_(|r| r.price.eq(decimal!(12.500))).count_async().await?, 1);
+    assert_eq!(other.rows.where_(|r| r.decimal.is_in([Decimal::MIN_VALUE, Decimal::ZERO])).count_async().await?, 2);
+    for result in [
+        other.rows.order_by(|r| r.decimal).load_async().await,
+        other.rows.where_(|r| r.decimal.gt(1)).load_async().await,
+        other.rows.sum_async(|r| r.decimal).await.map(drop),
+    ] {
+        assert!(result.unwrap_err().is(&ExceptionKind::NotSupportedException));
+    }
     assert_eq!(*rows[1].read(), Everything { id: 2, ..Default::default() });
     // Reading gives what was written, so nothing has changed.
     assert!(!other.change_tracker().has_changes()?);

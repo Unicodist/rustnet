@@ -53,7 +53,7 @@
 //! - Property names come from serde attributes. .NET's web defaults write
 //!   camelCase and ignore case when reading; use
 //!   `#[serde(rename_all = "camelCase")]` for the same names.
-//!   `JsonSerializerOptions` will come with `System.Text.Json`.
+//!   The options of `rustnet-text-json` can't be passed here yet.
 //! - `null` is only accepted by a type that allows it: read into
 //!   `Option<T>` where .NET returns `T?`.
 //! - Values are serialized when the content is created, so requests have a
@@ -76,4 +76,4 @@ mod error;
 pub use client::HttpClientJsonExtensions;
 pub use content::{HttpContentJsonExtensions, JsonContent};
 pub use enumerable::JsonAsyncEnumerable;
-pub use error::JsonExceptionExt;
+pub use rustnet_text_json::JsonExceptionExt;
