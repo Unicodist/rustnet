@@ -7,16 +7,19 @@ use rustnet_aspnetcore_authentication::{AuthAppBuilderExtensions, Authentication
 use rustnet_aspnetcore_authorization::{
     AuthorizationAdded, AuthorizationAppBuilderExtensions, IAuthorizationPolicyProvider,
 };
+use rustnet_aspnetcore_cors::CorsAdded;
 use rustnet_aspnetcore_diagnostics::DeveloperExceptionPageExtensions;
 use rustnet_aspnetcore_http::{ApplicationBuilder, IApplicationBuilder, RequestDelegate};
 use rustnet_aspnetcore_routing::{
     EndpointDataSource, EndpointRoutes, EndpointRoutingApplicationBuilderExtensions, IEndpointRouteBuilder,
     RoutingAdded,
 };
+use rustnet_aspnetcore_static_files::IWebHostEnvironment;
 use rustnet_extensions_hosting::{
     Host, HostEnvironmentEnvExtensions, HostingAbstractionsHostExtensions, HostingFuture, IConfiguration, IHost,
-    IHostApplicationLifetime, IHostEnvironment, ILogger, IServiceProvider, ServiceProvider, ServiceProviderExt,
+    IHostApplicationLifetime, ILogger, IServiceProvider, ServiceProvider, ServiceProviderExt,
 };
+use rustnet_extensions_logging_abstractions::log_warning;
 use rustnet_system::Result;
 use rustnet_threading::{CancellationToken, Task};
 use std::fmt;
@@ -44,16 +47,16 @@ use std::sync::Arc;
 /// `use_routing` is called to place it. After routing come authentication and
 /// authorization, if `add_authentication` and `add_authorization` were called
 /// on the services. An application that calls `use_routing` must also call
-/// `use_authentication` and `use_authorization` after it. In the Development
-/// environment, the developer exception page comes first. Dropping the application is its
-/// `Dispose`.
+/// `use_authentication` and `use_authorization` after it, and so must one that
+/// calls `use_cors`. In the Development environment, the developer exception
+/// page comes first. Dropping the application is its `Dispose`.
 pub struct WebApplication {
     // Dropped before the host: the pipeline holds services.
     pipeline: Arc<Pipeline>,
     builder: ApplicationBuilder,
     routes: EndpointRoutes,
     configuration: Arc<dyn IConfiguration>,
-    environment: Arc<dyn IHostEnvironment>,
+    environment: Arc<dyn IWebHostEnvironment>,
     lifetime: Arc<dyn IHostApplicationLifetime>,
     logger: Arc<dyn ILogger>,
     host: Host,
@@ -63,7 +66,7 @@ pub struct WebApplication {
 pub(crate) struct Parts {
     pub pipeline: Arc<Pipeline>,
     pub configuration: Arc<dyn IConfiguration>,
-    pub environment: Arc<dyn IHostEnvironment>,
+    pub environment: Arc<dyn IWebHostEnvironment>,
     pub lifetime: Arc<dyn IHostApplicationLifetime>,
     pub logger: Arc<dyn ILogger>,
     pub host: Host,
@@ -126,8 +129,9 @@ impl WebApplication {
         &self.configuration
     }
 
-    /// `Environment`
-    pub fn environment(&self) -> &Arc<dyn IHostEnvironment> {
+    /// `Environment`: such as whether this is Development, and where the
+    /// web root is.
+    pub fn environment(&self) -> &Arc<dyn IWebHostEnvironment> {
         &self.environment
     }
 
@@ -243,6 +247,14 @@ impl WebApplication {
             && (authorize || self.builder.property::<AuthenticationAdded>().is_none())
         {
             outer.use_authentication();
+        }
+        if authorize && self.builder.property::<CorsAdded>().is_some() {
+            log_warning!(
+                self.logger,
+                "'use_cors()' runs after the authorization that the application adds by itself. For endpoints that \
+                 require authorization, preflight requests are refused, and 401 and 403 responses have no CORS \
+                 headers. Call 'use_authentication()' and 'use_authorization()' after 'use_cors()'."
+            );
         }
         if authorize {
             outer.use_authorization();

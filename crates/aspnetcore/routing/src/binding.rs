@@ -3,19 +3,24 @@
 use rustnet_aspnetcore_http::values::from_route;
 use rustnet_aspnetcore_http::{
     BadHttpRequestExceptionExt, ClaimsPrincipal, ConnectionInfo, HttpContext, HttpRequest, HttpResponse, IResult,
-    QueryCollection, RequestBody, RequestDelegate, RouteValueDictionary, StatusCodes, bad_http_request_exception,
+    QueryCollection, RequestBody, RequestDelegate, Results, RouteValueDictionary, StatusCodes,
+    bad_http_request_exception,
 };
-use rustnet_extensions_dependency_injection_abstractions::{FromServiceProvider, ServiceProviderExt};
+use rustnet_extensions_dependency_injection_abstractions::{
+    FromServiceProvider, IServiceProvider, ServiceIdentifier, ServiceInstance, ServiceProviderExt,
+};
 use rustnet_extensions_logging_abstractions::{ILoggerFactory, Logger, log_debug};
 use rustnet_extensions_options::IOptions;
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 use serde::de::DeserializeOwned;
+use std::borrow::Cow;
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use crate::endpoints::RouteParameterNames;
+use crate::filters::{self, EndpointArguments, EndpointBuild, EndpointFilterDelegate, EndpointParameter};
 
 /// `RouteHandlerOptions`: configure it with
 /// `services.configure::<RouteHandlerOptions>(...)`.
@@ -338,13 +343,83 @@ pub trait IRouteHandler<Marker>: Send + Sync + 'static {
     const BODY_PARAMETERS: usize;
 
     /// `RequestDelegateFactory.Create(handler)`
-    fn into_request_delegate(self) -> RequestDelegate;
+    fn into_request_delegate(self) -> RequestDelegate
+    where
+        Self: Sized,
+    {
+        Arc::new(self).create_request_delegate(&EndpointBuild { services: &NoServices, filters: Vec::new() })
+    }
+
+    /// The delegate with the endpoint's filters.
+    #[doc(hidden)]
+    fn create_request_delegate(self: Arc<Self>, build: &EndpointBuild<'_>) -> RequestDelegate;
 }
 
 /// Marks functions that return their result directly.
 pub struct SyncHandler;
 /// Marks `async` functions.
 pub struct AsyncHandler;
+
+/// The container of an endpoint that is built without an application.
+pub(crate) struct NoServices;
+
+impl IServiceProvider for NoServices {
+    fn resolve(&self, _: &ServiceIdentifier) -> Result<Option<Cow<'_, ServiceInstance>>> {
+        Ok(None)
+    }
+
+    fn resolve_all(&self, _: &ServiceIdentifier) -> Result<Vec<ServiceInstance>> {
+        Ok(Vec::new())
+    }
+
+    fn is_service(&self, _: &ServiceIdentifier) -> bool {
+        false
+    }
+}
+
+/// The delegate of the handler `$handler`. `$call` is its result.
+macro_rules! request_delegate {
+    ($handler:ident, $build:ident, [$($parameter:ident)*], $call:expr) => {{
+        if $build.has_filters() {
+            let handler = EndpointFilterDelegate::new(move |context| {
+                let $handler = $handler.clone();
+                async move {
+                    if context.is_refused() {
+                        return Ok(Results::empty());
+                    }
+                    let mut arguments = context.arguments.into_values();
+                    $(let $parameter = arguments.next::<$parameter>()?;)*
+                    $call.into_http_result()
+                }
+            });
+            let filters = $build.filter(&[$(EndpointParameter::of::<$parameter>()),*], handler);
+            return RequestDelegate::new(move |context| {
+                let filters = filters.clone();
+                async move {
+                    let mut arguments = EndpointArguments::with_capacity(0 $(+ { stringify!($parameter); 1 })*);
+                    let mut binder = ParameterBinder::new(&context);
+                    $(match $parameter::bind_async(&mut binder).await {
+                        Ok(value) => arguments.push(value),
+                        Err(error) => return refuse(&binder, error),
+                    })*
+                    filters::run(filters, context, arguments).await
+                }
+            });
+        }
+        RequestDelegate::new(move |context| {
+            let $handler = $handler.clone();
+            async move {
+                let mut binder = ParameterBinder::new(&context);
+                $(let $parameter = match $parameter::bind_async(&mut binder).await {
+                    Ok(value) => value,
+                    Err(error) => return refuse(&binder, error),
+                };)*
+                let result = $call;
+                result.execute_async(context).await
+            }
+        })
+    }};
+}
 
 macro_rules! handlers {
     ($($parameter:ident)*) => {
@@ -357,20 +432,9 @@ macro_rules! handlers {
         {
             const BODY_PARAMETERS: usize = 0 $(+ $parameter::READS_BODY as usize)*;
 
-            fn into_request_delegate(self) -> RequestDelegate {
-                let handler = Arc::new(self);
-                RequestDelegate::new(move |context| {
-                    let handler = handler.clone();
-                    async move {
-                        let mut binder = ParameterBinder::new(&context);
-                        $(let $parameter = match $parameter::bind_async(&mut binder).await {
-                            Ok(value) => value,
-                            Err(error) => return refuse(&binder, error),
-                        };)*
-                        let result = handler($($parameter,)*);
-                        result.execute_async(context).await
-                    }
-                })
+            fn create_request_delegate(self: Arc<Self>, build: &EndpointBuild<'_>) -> RequestDelegate {
+                let handler = self;
+                request_delegate!(handler, build, [$($parameter)*], handler($($parameter,)*))
             }
         }
 
@@ -383,20 +447,9 @@ macro_rules! handlers {
         {
             const BODY_PARAMETERS: usize = 0 $(+ $parameter::READS_BODY as usize)*;
 
-            fn into_request_delegate(self) -> RequestDelegate {
-                let handler = Arc::new(self);
-                RequestDelegate::new(move |context| {
-                    let handler = handler.clone();
-                    async move {
-                        let mut binder = ParameterBinder::new(&context);
-                        $(let $parameter = match $parameter::bind_async(&mut binder).await {
-                            Ok(value) => value,
-                            Err(error) => return refuse(&binder, error),
-                        };)*
-                        let result = handler($($parameter,)*).await;
-                        result.execute_async(context).await
-                    }
-                })
+            fn create_request_delegate(self: Arc<Self>, build: &EndpointBuild<'_>) -> RequestDelegate {
+                let handler = self;
+                request_delegate!(handler, build, [$($parameter)*], handler($($parameter,)*).await)
             }
         }
     };

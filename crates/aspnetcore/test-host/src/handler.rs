@@ -3,7 +3,7 @@
 use crate::body::{RequestStream, ResponseStream};
 use crate::server::Shared;
 use http::header::{CONTENT_LENGTH, HOST, HeaderValue, TRANSFER_ENCODING};
-use rustnet_aspnetcore_http::{HttpContext, PathString, RequestBody};
+use rustnet_aspnetcore_http::{ConnectionInfo, HttpContext, PathString, RequestBody};
 use rustnet_net_http::{HttpFuture, HttpMessageHandler, HttpMethod, HttpRequestMessage, HttpResponseMessage};
 use rustnet_system::{Exception, Result, Version};
 use rustnet_threading::CancellationToken;
@@ -39,7 +39,7 @@ impl ClientHandler {
         })?;
         let request = to_request(&mut message, &uri).await?;
         let context = running.create_context(request);
-        context.request().set_scheme(uri.scheme()?);
+        set_scheme(&context, uri.scheme()?);
         mount(&context, &self.path_base);
         if let Some(configure) = &self.configure {
             configure(&context);
@@ -69,6 +69,14 @@ impl HttpMessageHandler for ClientHandler {
 impl fmt::Debug for ClientHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientHandler").field("path_base", &self.path_base).finish_non_exhaustive()
+    }
+}
+
+/// Makes the request look as if it arrived over `scheme`.
+pub(crate) fn set_scheme(context: &HttpContext, scheme: &str) {
+    context.request().set_scheme(scheme);
+    if scheme == "https" {
+        context.set_connection(ConnectionInfo { is_https: true, ..ConnectionInfo::clone(&context.connection()) });
     }
 }
 

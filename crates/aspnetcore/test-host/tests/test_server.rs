@@ -38,6 +38,7 @@ fn echo(options: TestServerOptions) -> WebApplication {
     let app = build(options);
     app.run_terminal(|context| async move {
         let request = context.request();
+        assert_eq!(context.connection().is_https, request.is_https());
         let mut lines = vec![
             format!("{} {} {}", request.method(), request.scheme(), request.protocol()),
             format!("base={} path={} query={}", request.path_base(), request.path(), request.query_string()),

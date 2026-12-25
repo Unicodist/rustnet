@@ -166,6 +166,17 @@ fn big_integers() -> rustnet::system::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "regex")]
+#[test]
+fn regular_expressions() -> rustnet::system::Result<()> {
+    use rustnet::system::text::regular_expressions::{Regex, RegexOptions};
+    let regex = Regex::with_options(r"(?<key>\w+)\s*=\s*(?<value>.*)", RegexOptions::IGNORE_CASE)?;
+    let m = regex.match_("Name = rustnet")?;
+    assert_eq!(m.groups()["value"].value(), "rustnet");
+    assert_eq!(regex.replace("a=1", "${value}=${key}")?, "1=a");
+    Ok(())
+}
+
 #[cfg(feature = "uri")]
 #[test]
 fn uri() -> rustnet::system::Result<()> {
@@ -309,6 +320,47 @@ async fn microsoft_entity_framework_core_sqlite() -> rustnet::system::Result<()>
     db.blogs.add(Blog { url: "a".into(), ..Default::default() })?;
     assert_eq!(db.save_changes_async().await?, 1);
     assert_eq!(db.blogs.find_async(1).await?.unwrap().read().url, "a");
+    Ok(())
+}
+
+#[cfg(feature = "file-providers")]
+#[test]
+fn microsoft_extensions_file_providers() {
+    use rustnet::microsoft::extensions::file_providers::{IFileProvider, NullFileProvider};
+
+    assert!(!NullFileProvider.get_file_info("a.txt").exists());
+}
+
+#[cfg(feature = "health-checks")]
+#[test]
+fn microsoft_extensions_diagnostics_health_checks() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::extensions::diagnostics::health_checks::HealthCheckService;
+    use rustnet::prelude::*;
+
+    let mut services = ServiceCollection::new();
+    services.add_health_checks().add_check("self", HealthCheckResult::healthy);
+    let provider = services.build_service_provider()?;
+    let service = provider.get_required_service::<dyn HealthCheckService>()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    assert_eq!(runtime.block_on(service.check_health_async())?.status(), HealthStatus::Healthy);
+    Ok(())
+}
+
+#[cfg(feature = "aspnetcore")]
+#[test]
+fn microsoft_asp_net_core_static_files_and_health_checks() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::asp_net_core::diagnostics::health_checks::HealthCheckOptions;
+    use rustnet::microsoft::asp_net_core::static_files::StaticFileOptions;
+    use rustnet::prelude::*;
+
+    let mut builder = WebApplication::create_builder();
+    builder.services.add_health_checks();
+    let app = builder.build()?;
+    app.use_default_files().use_static_files().use_static_files_with(StaticFileOptions::default());
+    app.map_health_checks("/healthz");
+    app.map_health_checks_with("/ready", HealthCheckOptions::default());
+    app.map_fallback_to_file("index.html");
+    assert!(app.environment().web_root_path().is_none());
     Ok(())
 }
 

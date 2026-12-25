@@ -78,6 +78,9 @@ pub enum ExceptionKind {
     UriFormatException,
     /// `System.Security.SecurityException`
     SecurityException,
+    /// `System.Security.Cryptography.CryptographicException`: a certificate
+    /// or key is invalid, or a cryptographic operation failed.
+    CryptographicException,
     /// `System.Net.Http.HttpRequestException`: a request failed (connection,
     /// TLS, protocol error) or `EnsureSuccessStatusCode` saw a non-success
     /// status code. Derives from `System.Exception` directly.
@@ -92,6 +95,12 @@ pub enum ExceptionKind {
     /// match the type it is read into. Derives from `System.Exception`
     /// directly.
     JsonException,
+    /// `System.Text.RegularExpressions.RegexParseException`: a regular
+    /// expression pattern is invalid. Derives from `System.ArgumentException`.
+    RegexParseException,
+    /// `System.Text.RegularExpressions.RegexMatchTimeoutException`: a match
+    /// took longer than its timeout. Derives from `System.TimeoutException`.
+    RegexMatchTimeoutException,
     /// `System.Data.Common.DbException`: a database reported an error, or the
     /// connection to it failed. .NET has a derived type for every database,
     /// such as `SqliteException`.
@@ -144,10 +153,13 @@ impl ExceptionKind {
             Self::EndOfStreamException => "System.IO.EndOfStreamException",
             Self::UriFormatException => "System.UriFormatException",
             Self::SecurityException => "System.Security.SecurityException",
+            Self::CryptographicException => "System.Security.Cryptography.CryptographicException",
             Self::HttpRequestException => "System.Net.Http.HttpRequestException",
             Self::HttpIOException => "System.Net.Http.HttpIOException",
             Self::CookieException => "System.Net.CookieException",
             Self::JsonException => "System.Text.Json.JsonException",
+            Self::RegexParseException => "System.Text.RegularExpressions.RegexParseException",
+            Self::RegexMatchTimeoutException => "System.Text.RegularExpressions.RegexMatchTimeoutException",
             Self::DbException => "System.Data.Common.DbException",
             Self::DbUpdateException => "Microsoft.EntityFrameworkCore.DbUpdateException",
             Self::DbUpdateConcurrencyException => "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException",
@@ -200,10 +212,17 @@ impl ExceptionKind {
             Self::UnauthorizedAccessException => "Attempted to perform an unauthorized operation.",
             Self::UriFormatException => "Exception of type 'System.UriFormatException' was thrown.",
             Self::SecurityException => "Security error.",
+            Self::CryptographicException => "Error occurred during a cryptographic operation.",
             Self::HttpRequestException => "An error occurred while sending the request.",
             Self::HttpIOException => "An error occurred while reading or writing the message body.",
             Self::CookieException => "One of the identified items was in an invalid format.",
             Self::JsonException => "Exception of type 'System.Text.Json.JsonException' was thrown.",
+            Self::RegexParseException => "Value does not fall within the expected range.",
+            Self::RegexMatchTimeoutException => {
+                "The Regex engine has timed out while trying to match a pattern to an input string. \
+                 This can occur for many reasons, including very large inputs or excessive backtracking \
+                 caused by nested quantifiers, back-references and other factors."
+            }
             Self::DbException => "Exception of type 'System.Data.Common.DbException' was thrown.",
             Self::DbUpdateException => {
                 "Exception of type 'Microsoft.EntityFrameworkCore.DbUpdateException' was thrown."
@@ -223,7 +242,11 @@ impl ExceptionKind {
             return true;
         }
         match (self, base) {
-            (Self::ArgumentNullException | Self::ArgumentOutOfRangeException, Self::ArgumentException) => true,
+            (
+                Self::ArgumentNullException | Self::ArgumentOutOfRangeException | Self::RegexParseException,
+                Self::ArgumentException,
+            ) => true,
+            (Self::RegexMatchTimeoutException, Self::TimeoutException) => true,
             (
                 Self::FileNotFoundException
                 | Self::DirectoryNotFoundException

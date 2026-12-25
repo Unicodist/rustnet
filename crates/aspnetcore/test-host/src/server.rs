@@ -1,7 +1,7 @@
 //! `TestServer`
 
 use crate::body::{Part, ResponseStream, server_stopped};
-use crate::handler::host;
+use crate::handler::{host, set_scheme};
 use crate::{ClientHandler, RequestBuilder};
 use bytes::Bytes;
 use http_body::Body;
@@ -179,7 +179,7 @@ impl TestServer {
         let mut request = http::Request::new(RequestBody::empty());
         request.headers_mut().insert(http::header::HOST, host(&self.base_address)?);
         let context = running.create_context(request);
-        context.request().set_scheme(self.base_address.scheme()?);
+        set_scheme(&context, self.base_address.scheme()?);
         context.request().set_path_base(self.path_base());
         configure_context(&context);
         let response = tokio::select! {

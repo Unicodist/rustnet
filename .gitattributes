@@ -1,3 +1,4 @@
 crates/cli/templates/** text eol=lf
 npm/** text eol=lf
 editors/vscode/** text eol=lf
+*.pfx binary

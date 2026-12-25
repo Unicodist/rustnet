@@ -4,7 +4,7 @@ use crate::headers::content_length;
 use crate::values::{self, ValueSource};
 use crate::{
     Endpoint, HeaderDictionary, HostString, PathString, QueryCollection, QueryString, RequestBody,
-    RouteValueDictionary, StatusCodes,
+    RequestCookieCollection, ResponseCookies, RouteValueDictionary, StatusCodes,
 };
 use bytes::{Bytes, BytesMut};
 use http::header::{CONTENT_TYPE, HOST, HeaderMap, HeaderValue, LOCATION};
@@ -243,6 +243,9 @@ pub struct ConnectionInfo {
     pub remote_endpoint: Option<SocketAddr>,
     /// `LocalIpAddress` and `LocalPort`
     pub local_endpoint: Option<SocketAddr>,
+    /// Whether the connection uses TLS. Requests that don't name a scheme
+    /// then have the scheme `https`.
+    pub is_https: bool,
 }
 
 impl HttpContext {
@@ -265,6 +268,7 @@ impl HttpContext {
         }
         let path = crate::path::decode_path(parts.uri.path()).unwrap_or_default();
         let scheme = match parts.uri.scheme_str() {
+            None if connection.is_https => Cow::Borrowed("https"),
             None | Some("http") => Cow::Borrowed("http"),
             Some("https") => Cow::Borrowed("https"),
             Some(other) => Cow::Owned(other.to_owned()),
@@ -606,6 +610,11 @@ impl HttpRequest {
         HeaderDictionary { context: self.context.clone(), response: false }
     }
 
+    /// `Cookies`: the parsed `Cookie` headers.
+    pub fn cookies(&self) -> RequestCookieCollection {
+        self.headers().with_map(RequestCookieCollection::from_headers)
+    }
+
     /// `ContentType`
     pub fn content_type(&self) -> Option<String> {
         self.headers().get(CONTENT_TYPE.as_str())
@@ -746,6 +755,11 @@ impl HttpResponse {
     /// `Headers`
     pub fn headers(&self) -> HeaderDictionary {
         HeaderDictionary { context: self.context.clone(), response: true }
+    }
+
+    /// `Cookies`: sets and deletes cookies in the client.
+    pub fn cookies(&self) -> ResponseCookies {
+        ResponseCookies { context: self.context.clone() }
     }
 
     /// `ContentType`
