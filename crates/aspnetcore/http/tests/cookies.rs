@@ -95,7 +95,9 @@ fn what_a_cookie_cannot_hold_is_refused() {
         options(|o| o.path = Some("/\r\nX: y".into())),
         options(|o| o.extensions = vec!["a\nb".into()]),
     ] {
-        assert!(cookies.append_with("a", "b", &options).is_err(), "{options:?}");
+        let error = cookies.append_with("a", "secret", &options).unwrap_err();
+        assert_eq!(error.kind(), &ExceptionKind::ArgumentException);
+        assert!(!error.message().contains("secret"), "{error}");
     }
     assert!(!context.response().headers().contains_key("Set-Cookie"));
 }

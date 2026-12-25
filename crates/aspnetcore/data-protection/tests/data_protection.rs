@@ -222,6 +222,7 @@ fn revoked_keys() {
     let protector = provider_of(&services).create_protector("a");
     let manager = services.get_required_service::<XmlKeyManager>().unwrap();
     let old = protector.protect(b"old").unwrap();
+    let timed_old = protector.to_time_limited_data_protector().protect(b"old").unwrap();
     assert!(!protector.dangerous_unprotect(&old, false).unwrap().requires_migration);
 
     let id = manager.get_all_keys().unwrap()[0].key_id();
@@ -234,6 +235,13 @@ fn revoked_keys() {
         (b"old".as_slice(), true, true)
     );
     assert_eq!(protector.unprotect(&protector.protect(b"new").unwrap()).unwrap(), b"new");
+    let timed = protector.to_time_limited_data_protector();
+    let result = timed.dangerous_unprotect(&timed_old, true).unwrap();
+    assert_eq!(
+        (result.plaintext.as_slice(), result.requires_migration, result.was_revoked),
+        (b"old".as_slice(), true, true)
+    );
+    assert_refused(timed.dangerous_unprotect(&timed_old, false), "has been revoked.");
     assert_eq!(manager.get_all_keys().unwrap().len(), 2);
 }
 

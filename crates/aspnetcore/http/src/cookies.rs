@@ -208,10 +208,8 @@ impl CookieOptions {
         }
         for (attribute, value) in [("domain", &self.domain), ("path", &self.path)] {
             let Some(value) = value.as_deref().filter(|value| !value.is_empty()) else { continue };
-            if value.contains(';') {
-                // Would add attributes of its own.
-                return Err(Exception::argument(attribute, format!("Invalid cookie {attribute}: {value:?}")));
-            }
+            // A semicolon would add attributes.
+            check_attribute(attribute, value, !value.contains(';'))?;
             write!(header, "; {attribute}={value}").expect("a string");
         }
         if self.secure {
@@ -227,6 +225,7 @@ impl CookieOptions {
             header.push_str("; httponly");
         }
         for extension in &self.extensions {
+            check_attribute("extension", extension, true)?;
             write!(header, "; {extension}").expect("a string");
         }
         crate::headers::parse_value(&header)
@@ -247,6 +246,15 @@ impl CookieOptions {
         };
         named && has("domain", &self.domain) && has("path", &self.path)
     }
+}
+
+/// Fails for an attribute that a header can't hold, before the error could
+/// quote the whole header with the cookie's value.
+fn check_attribute(name: &str, value: &str, allowed: bool) -> Result<()> {
+    if allowed && HeaderValue::from_str(value).is_ok() {
+        return Ok(());
+    }
+    Err(Exception::argument(name, format!("Invalid cookie {name}: {value:?}")))
 }
 
 /// `IResponseCookies`: sets cookies in the client. From

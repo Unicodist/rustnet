@@ -110,7 +110,7 @@ impl KeyRingBasedDataProtector {
             );
         }
         let plaintext = encryptor.decrypt(payload, &self.additional_data(header))?;
-        let requires_migration = was_revoked || id != ring.default_key().0;
+        let requires_migration = was_revoked || ring.default_key().is_ok_and(|(default, _)| id != default);
         Ok(DangerousUnprotectResult { plaintext, requires_migration, was_revoked })
     }
 }
@@ -124,7 +124,7 @@ impl IDataProtectionProvider for KeyRingBasedDataProtector {
 impl IDataProtector for KeyRingBasedDataProtector {
     fn protect(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
         let ring = self.keys.current().map_err(protect_failed)?;
-        let (id, encryptor) = ring.default_key();
+        let (id, encryptor) = ring.default_key().map_err(protect_failed)?;
         log_trace!(
             self.logger,
             event_id = 31,

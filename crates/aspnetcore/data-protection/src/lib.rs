@@ -90,8 +90,10 @@
 //!   log.
 //! - A revoked key is refused at once in the process that revoked it. In
 //!   .NET 10 a few more requests may use it.
-//! - If keys can't be read again, the application goes on with those it has,
-//!   and no request fails.
+//! - If keys can't be read again or a new one can't be stored, the
+//!   application goes on with those it has.
+//! - Without a home directory that can be written to, keys are only kept in
+//!   memory, with a warning in the log.
 //! - [`IXmlRepository`] handles XML as text: there is no `XElement`.
 
 #![forbid(unsafe_code)]

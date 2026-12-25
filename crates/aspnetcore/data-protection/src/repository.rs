@@ -57,6 +57,14 @@ impl FileSystemXmlRepository {
         (!data.is_empty()).then(|| Path::new(&data).join("rustnet").join("data-protection-keys"))
     }
 
+    /// Whether keys can be kept here, or were.
+    pub(crate) fn is_usable(&self) -> bool {
+        let probe = self.directory.join(format!("{}.tmp", Guid::new_guid()));
+        let writable = create_directory(&self.directory).and_then(|()| write_new_file(&probe, &[])).is_ok();
+        let _ = fs::remove_file(&probe);
+        writable || self.get_all_elements().is_ok_and(|elements| !elements.is_empty())
+    }
+
     fn failed(action: &str, path: &Path, error: std::io::Error) -> Exception {
         Exception::io(format!("Could not {action} '{}': {error}", path.display()))
     }
@@ -138,5 +146,32 @@ impl IXmlRepository for EphemeralXmlRepository {
     fn store_element(&self, element: &str, _friendly_name: &str) -> Result<()> {
         self.elements.lock().push(element.to_owned());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_directory_that_cannot_exist_is_not_usable() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(!FileSystemXmlRepository::new(file.join("keys")).is_usable());
+        let good = FileSystemXmlRepository::new(directory.path().join("a/keys"));
+        assert!(good.is_usable());
+        assert_eq!(fs::read_dir(good.directory()).unwrap().count(), 0, "leaves nothing behind");
+    }
+
+    #[test]
+    fn unsafe_names_are_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = FileSystemXmlRepository::new(directory.path().join("keys"));
+        for name in ["../up", "", "a/b", "é"] {
+            repository.store_element("<a/>", name).unwrap();
+        }
+        assert_eq!(repository.get_all_elements().unwrap(), ["<a/>"; 4]);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }

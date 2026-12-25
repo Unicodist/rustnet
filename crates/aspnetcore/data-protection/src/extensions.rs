@@ -1,6 +1,6 @@
 //! `AddDataProtection()`, and providers without a container.
 
-use crate::key_manager::Clock;
+use crate::key_manager::{Clock, braced};
 use crate::key_ring::KeyRingProvider;
 use crate::protector::KeyRingBasedDataProtectionProvider;
 use crate::repository::EphemeralXmlRepository;
@@ -113,11 +113,15 @@ fn key_manager(options: &KeyManagementOptions, loggers: &dyn ILoggerFactory, clo
 }
 
 fn default_repository(logger: &dyn ILogger, loggers: &dyn ILoggerFactory) -> Arc<dyn IXmlRepository> {
-    let Some(directory) = FileSystemXmlRepository::default_key_storage_directory() else {
+    let repository = FileSystemXmlRepository::default_key_storage_directory()
+        .map(|directory| file_repository(directory, loggers))
+        // A service may run as a user without a real home.
+        .filter(FileSystemXmlRepository::is_usable);
+    let Some(repository) = repository else {
         log_warning!(
             logger,
             event_id = 59,
-            "Neither user profile nor HKLM registry available. Using an ephemeral key repository. Protected data will be \
+            "The user has no profile that can be written to. Using an ephemeral key repository. Protected data will be \
              unavailable when application exits."
         );
         return Arc::new(EphemeralXmlRepository::default());
@@ -126,9 +130,9 @@ fn default_repository(logger: &dyn ILogger, loggers: &dyn ILoggerFactory) -> Arc
         logger,
         event_id = 63,
         "User profile is available. Using '{FullName}' as key repository; keys will not be encrypted at rest.",
-        directory.display().to_string()
+        repository.directory().display().to_string()
     );
-    Arc::new(file_repository(directory, loggers))
+    Arc::new(repository)
 }
 
 fn file_repository(directory: PathBuf, loggers: &dyn ILoggerFactory) -> FileSystemXmlRepository {
@@ -262,12 +266,12 @@ struct DataProtectionHostedService {
 impl IHostedService for DataProtectionHostedService {
     fn start_async(self: Arc<Self>, _cancellation_token: CancellationToken) -> HostingFuture<'static> {
         Box::pin(async move {
-            match self.keys.as_ref().map(|keys| keys.current()) {
-                Some(Ok(keys)) => log_information!(
+            match self.keys.as_ref().map(|keys| keys.current().and_then(|ring| Ok(ring.default_key()?.0))) {
+                Some(Ok(id)) => log_information!(
                     self.logger,
                     event_id = 65,
                     "Key ring with default key {KeyId} was loaded during application startup.",
-                    crate::key_manager::braced(&keys.default_key().0)
+                    braced(&id)
                 ),
                 // Requests that need no keys still work.
                 Some(Err(error)) => log_error!(

@@ -97,7 +97,16 @@ impl XmlKeyManager {
         if expiration_date <= activation_date {
             return Err(Exception::argument("expiration_date", "A key must expire after it is activated."));
         }
-        let (id, creation_date) = (Guid::try_new_guid()?, (self.clock)());
+        self.create_key((self.clock)(), activation_date, expiration_date)
+    }
+
+    pub(crate) fn create_key(
+        &self,
+        creation_date: DateTimeOffset,
+        activation_date: DateTimeOffset,
+        expiration_date: DateTimeOffset,
+    ) -> Result<Key> {
+        let id = Guid::try_new_guid()?;
         log_information!(
             self.logger,
             event_id = 58,
@@ -121,6 +130,11 @@ impl XmlKeyManager {
     /// used are left out, with an error in the log. Fails if a revocation
     /// can't be read.
     pub fn get_all_keys(&self) -> Result<Vec<Key>> {
+        Ok(self.read_keys()?.0)
+    }
+
+    /// All keys, and the time before which every key is revoked.
+    pub(crate) fn read_keys(&self) -> Result<(Vec<Key>, Option<DateTimeOffset>)> {
         let (mut keys, mut ids) = (Vec::<Key>::new(), HashSet::new());
         let (mut revoked_ids, mut revoked_before) = (HashSet::new(), None::<DateTimeOffset>);
         for element in self.repository.get_all_elements()? {
@@ -163,7 +177,7 @@ impl XmlKeyManager {
             // Not at the same time: a key made right after a revocation is good.
             key.revoked = revoked_ids.contains(&key.id) || revoked_before.is_some_and(|date| key.creation_date < date);
         }
-        Ok(keys)
+        Ok((keys, revoked_before))
     }
 
     /// `RevokeKey(keyId, reason)`: from now on, everything the key

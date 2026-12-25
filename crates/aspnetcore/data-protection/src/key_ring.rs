@@ -86,8 +86,8 @@ fn resolve(now: DateTimeOffset, keys: &[Key]) -> Resolution<'_> {
 
 /// `KeyRing`: the keys at one time.
 pub(crate) struct KeyRing {
-    default_id: Guid,
-    default: Arc<Encryptor>,
+    /// The key for new data, or why there is none.
+    default: Result<(Guid, Arc<Encryptor>)>,
     keys: HashMap<Guid, (Arc<Encryptor>, bool)>,
     /// When to read the keys again.
     expires: DateTimeOffset,
@@ -96,8 +96,8 @@ pub(crate) struct KeyRing {
 }
 
 impl KeyRing {
-    pub fn default_key(&self) -> (Guid, &Encryptor) {
-        (self.default_id, &self.default)
+    pub fn default_key(&self) -> Result<(Guid, &Encryptor)> {
+        self.default.as_ref().map(|(id, encryptor)| (*id, &**encryptor)).map_err(Clone::clone)
     }
 
     /// The key's encryptor, and whether it is revoked.
@@ -169,7 +169,6 @@ impl KeyRingProvider {
                     "An error occurred while refreshing the key ring. Will try again in 2 minutes."
                 );
                 KeyRing {
-                    default_id: old.default_id,
                     default: old.default.clone(),
                     keys: old.keys.clone(),
                     expires: after((self.clock)(), RETRY_PERIOD),
@@ -201,52 +200,74 @@ impl KeyRingProvider {
     }
 
     /// `CreateCacheableKeyRing`: reads the keys, and makes one if needed.
+    /// Only fails if the keys can't be read: when a new one can't be stored,
+    /// data can still be read.
     fn load(&self) -> Result<KeyRing> {
         let now = (self.clock)();
         let mut version = self.manager.version();
-        let mut keys = self.manager.get_all_keys()?;
-        let mut resolution = resolve(now, &keys);
-        let mut created = None;
+        let (mut keys, revoked_before) = self.manager.read_keys()?;
+        let resolution = resolve(now, &keys);
+        let mut problem = None;
         if resolution.should_generate && self.auto_generate_keys {
             // The next key takes over from the default, or starts now.
             let activation = resolution.default.map_or(now, |key| key.expiration_date);
-            let key = self.manager.create_new_key(activation, after(now, self.new_key_lifetime))?;
-            created = Some(key.id);
-            version = self.manager.version();
-            // Other servers may have made one too: all should pick the same.
-            keys = self.manager.get_all_keys()?;
-            if !keys.iter().any(|existing| existing.id == key.id) {
-                // The repository takes a while to show it.
-                keys.push(key);
+            // A clock that is ahead may have revoked all keys until then.
+            let creation = revoked_before.map_or(now, |date| date.max(now));
+            match self.manager.create_key(creation, activation, after(now, self.new_key_lifetime)) {
+                Ok(key) => {
+                    let read_at = self.manager.version();
+                    // Other servers may have made one too: all should pick the same.
+                    match self.manager.get_all_keys() {
+                        Ok(all) => (keys, version) = (all, read_at),
+                        Err(error) => {
+                            // Without what other threads may have changed.
+                            version += 1;
+                            problem = Some(error);
+                        }
+                    }
+                    if !keys.iter().any(|existing| existing.id == key.id) {
+                        // The repository takes a while to show it.
+                        keys.push(key);
+                    }
+                }
+                Err(error) => problem = Some(error),
             }
-            resolution = resolve(now, &keys);
         }
-        let default = match (resolution.default, resolution.fallback) {
-            (Some(key), _) => key,
-            (None, Some(key)) if created.is_none() => {
-                log_warning!(
-                    self.logger,
-                    event_id = 61,
-                    "Key {KeyId} protects new data although it has expired: automatic key generation is disabled.",
-                    braced(&key.id)
-                );
-                key
+        if let Some(error) = &problem {
+            log_error!(
+                self.logger,
+                event_id = 62,
+                exception = error,
+                "An error occurred while adding a key to the key ring. Will try again in 2 minutes."
+            );
+        }
+        let resolution = resolve(now, &keys);
+        let default = resolution.default.or_else(|| {
+            let key = resolution.fallback?;
+            log_warning!(
+                self.logger,
+                event_id = 61,
+                "Key {KeyId} protects new data although it has expired or was replaced, because there is no new key.",
+                braced(&key.id)
+            );
+            Some(key)
+        });
+        if let Some(key) = default {
+            log_debug!(self.logger, event_id = 2, "Using key {KeyId} as the default key.", braced(&key.id));
+        }
+        let expires = match default {
+            Some(key) if key.expiration_date > now && problem.is_none() => {
+                // Servers that started together shouldn't all read at once.
+                let jitter =
+                    i64::from(u16::from_be_bytes(random()?)) * (REFRESH_PERIOD.ticks() / 5) / i64::from(u16::MAX);
+                after(now, TimeSpan::from_ticks(REFRESH_PERIOD.ticks() - jitter)).min(key.expiration_date)
             }
-            // The new key is good even if a clock is off.
-            _ => keys.iter().find(|key| Some(key.id) == created && !key.revoked).ok_or_else(no_default_key)?,
+            _ => after(now, RETRY_PERIOD),
         };
-        log_debug!(self.logger, event_id = 2, "Using key {KeyId} as the default key.", braced(&default.id));
-        // Servers that started together shouldn't all read at once.
-        let jitter = i64::from(u16::from_be_bytes(random()?)) * (REFRESH_PERIOD.ticks() / 5) / i64::from(u16::MAX);
-        let mut expires = after(now, TimeSpan::from_ticks(REFRESH_PERIOD.ticks() - jitter));
-        if default.expiration_date > now {
-            expires = expires.min(default.expiration_date);
-        } else {
-            expires = after(now, RETRY_PERIOD);
-        }
         Ok(KeyRing {
-            default_id: default.id,
-            default: default.encryptor.clone(),
+            default: default
+                .map(|key| (key.id, key.encryptor.clone()))
+                .ok_or_else(|| problem.unwrap_or_else(no_default_key)),
             expires,
             version,
             keys: keys.iter().map(|key| (key.id, (key.encryptor.clone(), key.revoked))).collect(),
@@ -270,18 +291,28 @@ mod tests {
         hours: AtomicI64,
         reads: AtomicUsize,
         broken: AtomicBool,
+        read_only: AtomicBool,
+        /// If not zero, the reads that still work; then they fail.
+        reads_left: AtomicI64,
     }
 
     impl IXmlRepository for World {
         fn get_all_elements(&self) -> Result<Vec<String>> {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            if self.broken.load(Ordering::SeqCst) {
+            let left = self.reads_left.load(Ordering::SeqCst);
+            if left > 0 {
+                self.reads_left.store(if left == 1 { -1 } else { left - 1 }, Ordering::SeqCst);
+            }
+            if self.broken.load(Ordering::SeqCst) || left < 0 {
                 return Err(Exception::io("broken"));
             }
             self.repository.get_all_elements()
         }
 
         fn store_element(&self, element: &str, friendly_name: &str) -> Result<()> {
+            if self.read_only.load(Ordering::SeqCst) {
+                return Err(Exception::io("read-only"));
+            }
             self.repository.store_element(element, friendly_name)
         }
     }
@@ -314,7 +345,7 @@ mod tests {
     }
 
     fn default_of(server: &KeyRingProvider) -> Guid {
-        server.current().unwrap().default_id
+        server.current().unwrap().default_key().unwrap().0
     }
 
     /// A key with times in hours.
@@ -439,6 +470,68 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_that_cannot_be_written_to() {
+        let world = Arc::new(World::default());
+        let (server, other) = (world.server(), world.server());
+        let first = default_of(&server);
+        default_of(&other);
+        world.read_only.store(true, Ordering::SeqCst);
+        world.wait(89 * 24);
+        assert_eq!((default_of(&server), default_of(&world.server())), (first, first), "good for another day");
+        world.wait(2 * 24);
+        assert_eq!(default_of(&world.server()), first, "better an expired key than none");
+
+        // A revocation counts even if the key can't be replaced.
+        world.read_only.store(false, Ordering::SeqCst);
+        world.server_with(false).manager.revoke_key(first, None).unwrap();
+        world.read_only.store(true, Ordering::SeqCst);
+        world.wait(1);
+        for server in [&other, &world.server()] {
+            let ring = server.current().unwrap();
+            assert_eq!(ring.default_key().err().unwrap().message(), "read-only");
+            assert!(ring.find(&first).unwrap().1);
+        }
+        let reads = world.reads.load(Ordering::SeqCst);
+        other.current().unwrap();
+        assert_eq!(world.reads.load(Ordering::SeqCst), reads, "doesn't try again at once");
+        world.read_only.store(false, Ordering::SeqCst);
+        world.wait(1);
+        assert_ne!(default_of(&other), first);
+    }
+
+    #[test]
+    fn a_repository_that_fails_after_a_key_was_made() {
+        let world = Arc::new(World::default());
+        let server = world.server();
+        let first = default_of(&server);
+        world.wait(89 * 24);
+        world.reads_left.store(1, Ordering::SeqCst);
+        assert_eq!(default_of(&server), first);
+        assert_eq!(default_of(&server), first);
+        world.reads_left.store(0, Ordering::SeqCst);
+        world.wait(2 * 24);
+        let next = default_of(&server);
+        assert_ne!(next, first);
+        let keys = server.manager.get_all_keys().unwrap();
+        assert_eq!(keys.len(), 2, "the key made then is used");
+    }
+
+    #[test]
+    fn revoking_all_keys_with_a_clock_that_is_ahead() {
+        let world = Arc::new(World::default());
+        let server = world.server();
+        let first = default_of(&server);
+        server.manager.revoke_all_keys(at(3), None).unwrap();
+        let next = default_of(&server);
+        assert_ne!(next, first);
+        for _ in 0..100 {
+            world.wait(1);
+            assert_eq!((default_of(&server), default_of(&world.server())), (next, next));
+        }
+        assert_eq!(server.manager.get_all_keys().unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_revoked_key_is_replaced_at_once() {
         let world = Arc::new(World::default());
         let (server, other) = (world.server(), world.server());
@@ -446,14 +539,17 @@ mod tests {
         default_of(&other);
         server.manager.revoke_key(first, Some("lost")).unwrap();
         let ring = server.current().unwrap();
-        assert_ne!(ring.default_id, first);
+        assert_ne!(ring.default_key().unwrap().0, first);
         assert!(ring.find(&first).unwrap().1);
         world.wait(24);
         let ring = other.current().unwrap();
-        assert!(ring.default_id != first && ring.find(&first).unwrap().1);
+        assert!(ring.default_key().unwrap().0 != first && ring.find(&first).unwrap().1);
         for _ in 0..10 {
             world.wait(12);
-            assert_eq!((default_of(&server), default_of(&other)), (ring.default_id, ring.default_id));
+            assert_eq!(
+                (default_of(&server), default_of(&other)),
+                (ring.default_key().unwrap().0, ring.default_key().unwrap().0)
+            );
         }
         assert_eq!(server.manager.get_all_keys().unwrap().len(), 2, "replaced once");
         world.wait(1);
@@ -466,7 +562,8 @@ mod tests {
     fn without_automatic_keys() {
         let world = Arc::new(World::default());
         let server = world.server_with(false);
-        assert!(server.current().err().unwrap().message().contains("auto-generation of keys is disabled"));
+        let error = server.current().unwrap().default_key().err().unwrap();
+        assert!(error.message().contains("auto-generation of keys is disabled"));
         let key = server.manager.create_new_key(at(0), at(200)).unwrap();
         assert_eq!(default_of(&server), key.id);
         // Better an expired key than none.
@@ -474,7 +571,7 @@ mod tests {
         assert_eq!(default_of(&server), key.id);
         assert_eq!(server.manager.get_all_keys().unwrap().len(), 1);
         server.manager.revoke_key(key.id, None).unwrap();
-        assert!(server.current().is_err());
+        assert!(server.current().unwrap().default_key().is_err());
     }
 
     #[test]

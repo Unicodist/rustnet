@@ -2,7 +2,7 @@
 
 use crate::errors::{cryptographic, invalid_payload};
 use crate::provider::{decode, encode, into_text};
-use crate::{IDataProtectionProvider, IDataProtector};
+use crate::{DangerousUnprotectResult, IDataProtectionProvider, IDataProtector};
 use rustnet_system::{DateTimeOffset, Result, TimeSpan};
 use std::fmt;
 use std::sync::Arc;
@@ -67,14 +67,7 @@ impl TimeLimitedDataProtector {
 
     /// `Unprotect(protectedData, out expiration)`: also when it expires.
     pub fn unprotect_with_expiration(&self, protected_data: &[u8]) -> Result<(Vec<u8>, DateTimeOffset)> {
-        let mut data = self.timed.unprotect(protected_data)?;
-        let ticks = data.first_chunk().map(|ticks| i64::from_be_bytes(*ticks)).ok_or_else(invalid_payload)?;
-        let expiration = DateTimeOffset::from_ticks(ticks, TimeSpan::ZERO).map_err(|_| invalid_payload())?;
-        if expiration < DateTimeOffset::utc_now() {
-            return Err(cryptographic(format!("The payload expired at {expiration}.")));
-        }
-        data.drain(..8);
-        Ok((data, expiration))
+        remove_expiration(self.timed.unprotect(protected_data)?)
     }
 
     /// `Protect(plaintext, expiration)` for text.
@@ -94,6 +87,17 @@ impl TimeLimitedDataProtector {
     }
 }
 
+/// The data after the time it starts with, unless that has passed.
+fn remove_expiration(mut data: Vec<u8>) -> Result<(Vec<u8>, DateTimeOffset)> {
+    let ticks = data.first_chunk().map(|ticks| i64::from_be_bytes(*ticks)).ok_or_else(invalid_payload)?;
+    let expiration = DateTimeOffset::from_ticks(ticks, TimeSpan::ZERO).map_err(|_| invalid_payload())?;
+    if expiration < DateTimeOffset::utc_now() {
+        return Err(cryptographic(format!("The payload expired at {expiration}.")));
+    }
+    data.drain(..8);
+    Ok((data, expiration))
+}
+
 impl IDataProtectionProvider for TimeLimitedDataProtector {
     fn create_protector(&self, purpose: &str) -> Arc<dyn IDataProtector> {
         Arc::new(self.create_protector(purpose))
@@ -108,6 +112,15 @@ impl IDataProtector for TimeLimitedDataProtector {
 
     fn unprotect(&self, protected_data: &[u8]) -> Result<Vec<u8>> {
         Ok(self.unprotect_with_expiration(protected_data)?.0)
+    }
+
+    fn dangerous_unprotect(
+        &self,
+        protected_data: &[u8],
+        ignore_revocation_errors: bool,
+    ) -> Result<DangerousUnprotectResult> {
+        let result = self.timed.dangerous_unprotect(protected_data, ignore_revocation_errors)?;
+        Ok(DangerousUnprotectResult { plaintext: remove_expiration(result.plaintext)?.0, ..result })
     }
 }
 
