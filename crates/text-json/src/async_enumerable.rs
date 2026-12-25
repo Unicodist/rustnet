@@ -85,7 +85,7 @@ impl<'a, T> DeserializeAsyncEnumerable<'a, T> {
                 Some(_) => Input::Done,
                 None => Input::Idle(Source {
                     stream: Box::new(stream),
-                    buffer: vec![0; options.default_buffer_size],
+                    buffer: vec![0; options.first_buffer_size()],
                     len: 0,
                     is_at_start: true,
                 }),
@@ -241,7 +241,7 @@ impl Parser {
             self.read(bytes, is_final, elements)
                 .map_err(|error| error.into_read_exception_after(self.start, bytes, &self.options))?;
         }
-        if self.scanner.is_before_value() {
+        if self.scanner.has_only_white_space() {
             self.position = self.scanner.offset();
         }
         Ok(())

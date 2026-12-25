@@ -214,6 +214,13 @@ impl JsonSerializerOptions {
         Ok(())
     }
 
+    /// The size of a buffer for reading, which grows if it has to. A huge
+    /// `default_buffer_size` only makes sense for writing in one piece.
+    #[cfg(feature = "threading")]
+    pub(crate) fn first_buffer_size(&self) -> usize {
+        self.default_buffer_size.min(1024 * 1024)
+    }
+
     /// .NET checks these when they are set.
     pub(crate) fn check_indentation(&self) -> Result<()> {
         let (name, message) = if !matches!(self.indent_character, ' ' | '\t') {

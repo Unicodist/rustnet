@@ -18,6 +18,7 @@ pub(crate) struct ValueScanner {
     /// A comma may come before the value.
     allows_comma: bool,
     has_comma: bool,
+    has_comment: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,7 @@ impl ValueScanner {
             skip_comments: options.read_comment_handling == JsonCommentHandling::Skip,
             allows_comma: false,
             has_comma: false,
+            has_comment: false,
         }
     }
 
@@ -52,7 +54,15 @@ impl ValueScanner {
 
     /// Starts to look for another value.
     pub(crate) fn restart(&mut self, offset: usize, allows_comma: bool) {
-        *self = Self { offset, state: State::Between, depth: 0, allows_comma, has_comma: false, ..*self };
+        *self = Self {
+            offset,
+            state: State::Between,
+            depth: 0,
+            allows_comma,
+            has_comma: false,
+            has_comment: false,
+            ..*self
+        };
     }
 
     /// The first `count` bytes have been taken out of the buffer.
@@ -60,10 +70,10 @@ impl ValueScanner {
         self.offset -= count;
     }
 
-    /// Whether there was only white space and whole comments so far, which
-    /// the reader doesn't need to see.
-    pub(crate) fn is_before_value(&self) -> bool {
-        self.state == State::Between && self.depth == 0 && !self.has_comma
+    /// Whether there was only white space so far, which the reader doesn't
+    /// need to see. It does check comments.
+    pub(crate) fn has_only_white_space(&self) -> bool {
+        self.state == State::Between && self.depth == 0 && !self.has_comma && !self.has_comment
     }
 
     /// Skips white space and comments. The first byte after them, if it is
@@ -192,6 +202,7 @@ impl ValueScanner {
             _ => return Some(false),
         };
         self.offset += 2;
+        self.has_comment = true;
         Some(true)
     }
 

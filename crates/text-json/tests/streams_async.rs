@@ -228,6 +228,29 @@ async fn comments_and_trailing_commas() {
     .await;
 }
 
+/// However the bytes come, the comments around the values are checked.
+#[tokio::test]
+async fn comments_are_checked() {
+    let separator = "Found invalid line or paragraph separator character while reading a comment.";
+    let at = |path, byte| format!("{separator} Path: {path} | LineNumber: 0 | BytePositionInLine: {byte}.");
+    check::<i32>("//a\u{2028}b\n[1]", false, &lenient(), &at("$", 0)).await;
+    check::<i32>("[//a\u{2028}b\n1]", false, &lenient(), &at("$[0]", 1)).await;
+    check::<i32>("[1] //a\u{2029}b\n", false, &lenient(), &format!("1;{}", at("$", 4))).await;
+    check::<i32>("1 //a\u{2029}b\n", true, &lenient(), &format!("1;{}", at("$[1]", 2))).await;
+    let utf8 = "The JSON text is not valid UTF-8. Path: $[0] | LineNumber: 0 | BytePositionInLine: 4.";
+    check::<i32>(b"[/* \xff */ 1]", false, &lenient(), utf8).await;
+}
+
+#[tokio::test]
+async fn huge_buffer_size() {
+    let options = small(usize::MAX);
+    let mut stream = MemoryStream::from(&b"[1]"[..]);
+    let numbers = JsonSerializer::deserialize_async_with_options::<Vec<i32>>(&mut stream, &options).await;
+    assert_eq!(numbers.unwrap(), [1]);
+    let elements = read::<i32>(Pieces::new("[1]", 9), false, &options);
+    assert_eq!(collect(elements).await, "1;END");
+}
+
 #[tokio::test]
 async fn top_level_values_like_dotnet() {
     let strict = JsonSerializerOptions::new();

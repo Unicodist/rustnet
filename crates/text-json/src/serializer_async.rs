@@ -148,7 +148,7 @@ impl JsonSerializer {
         }
         let options = options.clone();
         IoFuture::new(async move {
-            let json = read_to_end(utf8_json, options.default_buffer_size).await?;
+            let json = read_to_end(utf8_json, options.first_buffer_size()).await?;
             Self::read_utf8(without_byte_order_mark(&json), &options)
         })
     }
