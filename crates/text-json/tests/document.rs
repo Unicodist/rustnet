@@ -379,7 +379,7 @@ fn strings_of_a_reader() {
         ExceptionKind::InvalidOperationException,
         "Cannot transcode invalid UTF-8 JSON text to UTF-16 string.",
     );
-    assert_eq!(reader.read().unwrap_or(true), false);
+    assert!(!reader.read().unwrap());
 }
 
 #[test]
