@@ -180,6 +180,10 @@ impl IRelationalProvider for SqliteProvider {
         Ok(())
     }
 
+    fn supports_add_constraint(&self) -> bool {
+        false
+    }
+
     fn is_primary_key_inline(&self) -> bool {
         true
     }

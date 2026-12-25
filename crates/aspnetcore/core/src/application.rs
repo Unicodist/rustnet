@@ -13,9 +13,10 @@ use rustnet_aspnetcore_routing::{
     EndpointDataSource, EndpointRoutes, EndpointRoutingApplicationBuilderExtensions, IEndpointRouteBuilder,
     RoutingAdded,
 };
+use rustnet_aspnetcore_static_files::IWebHostEnvironment;
 use rustnet_extensions_hosting::{
     Host, HostEnvironmentEnvExtensions, HostingAbstractionsHostExtensions, HostingFuture, IConfiguration, IHost,
-    IHostApplicationLifetime, IHostEnvironment, ILogger, IServiceProvider, ServiceProvider, ServiceProviderExt,
+    IHostApplicationLifetime, ILogger, IServiceProvider, ServiceProvider, ServiceProviderExt,
 };
 use rustnet_system::Result;
 use rustnet_threading::{CancellationToken, Task};
@@ -53,7 +54,7 @@ pub struct WebApplication {
     builder: ApplicationBuilder,
     routes: EndpointRoutes,
     configuration: Arc<dyn IConfiguration>,
-    environment: Arc<dyn IHostEnvironment>,
+    environment: Arc<dyn IWebHostEnvironment>,
     lifetime: Arc<dyn IHostApplicationLifetime>,
     logger: Arc<dyn ILogger>,
     host: Host,
@@ -63,7 +64,7 @@ pub struct WebApplication {
 pub(crate) struct Parts {
     pub pipeline: Arc<Pipeline>,
     pub configuration: Arc<dyn IConfiguration>,
-    pub environment: Arc<dyn IHostEnvironment>,
+    pub environment: Arc<dyn IWebHostEnvironment>,
     pub lifetime: Arc<dyn IHostApplicationLifetime>,
     pub logger: Arc<dyn ILogger>,
     pub host: Host,
@@ -126,8 +127,9 @@ impl WebApplication {
         &self.configuration
     }
 
-    /// `Environment`
-    pub fn environment(&self) -> &Arc<dyn IHostEnvironment> {
+    /// `Environment`: such as whether this is Development, and where the
+    /// web root is.
+    pub fn environment(&self) -> &Arc<dyn IWebHostEnvironment> {
         &self.environment
     }
 

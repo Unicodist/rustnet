@@ -26,6 +26,7 @@ tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 rustnet-entity-framework-core-in-memory.workspace = true
+rustnet-entity-framework-core-postgresql.workspace = true
 rustnet-extensions-dependency-injection.workspace = true
 rustnet-extensions-logging.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
