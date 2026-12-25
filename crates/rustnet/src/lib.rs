@@ -9,7 +9,8 @@
 //! environment-variable and command-line providers, `options-configuration`, `logging`,
 //! `logging-configuration` and `text-json` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, `efcore-postgresql`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
-//! the generic host, and `aspnetcore` adds `WebApplication` and minimal APIs), so an
+//! the generic host, `file-providers` and `health-checks` add those extensions, and `aspnetcore` adds
+//! `WebApplication`, minimal APIs and static files), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -257,10 +258,12 @@ pub mod microsoft {
                 ApplicationBuilder, AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions,
                 AuthorizationEndpointConventionBuilderExtensions, ConfigureWebHostBuilder,
                 ControllerActionEndpointConventionBuilder, ControllerEndpointRouteBuilderExtensions,
-                DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
+                DefaultFilesOptions, DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
                 EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
+                FileServerOptions, HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions,
                 IApplicationBuilder, IEndpointConventionBuilder, IEndpointRouteBuilder, RouteGroupBuilder,
-                RouteHandlerBuilder, ServerAddresses, StatusCodePagesExtensions, StatusCodePagesOptions,
+                RouteHandlerBuilder, ServerAddresses, StaticFileOptions, StaticFilesApplicationBuilderExtensions,
+                StaticFilesEndpointRouteBuilderExtensions, StatusCodePagesExtensions, StatusCodePagesOptions,
                 WebApplication, WebApplicationBuilder, WebApplicationOptions,
             };
         }
@@ -274,7 +277,8 @@ pub mod microsoft {
                 IProblemDetailsWriter, IResult, ItemsDictionary, Json, Method, ParameterBinder, PathString,
                 ProblemDetails, ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
                 ProblemDetailsServiceCollectionExtensions, ProblemDetailsTask, QueryCollection, QueryString,
-                ReasonPhrases, RequestBody, RequestDelegate, Results, StatusCodes, bad_http_request_exception,
+                ReasonPhrases, RequestBody, RequestDelegate, Results, SendFileResponseExtensions, StatusCodes,
+                bad_http_request_exception,
             };
         }
 
@@ -287,6 +291,16 @@ pub mod microsoft {
                 StatusCodePagesFeature, StatusCodePagesHandler, StatusCodeReExecuteFeature, StatusCodeSelector,
                 SuppressDiagnosticsCallback,
             };
+
+            /// `Microsoft.AspNetCore.Diagnostics.HealthChecks`:
+            /// `app.map_health_checks("/healthz")`. The checks themselves are in
+            /// [`microsoft::extensions`](crate::microsoft::extensions::diagnostics::health_checks).
+            pub mod health_checks {
+                pub use rustnet_aspnetcore::{
+                    HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions,
+                    HealthCheckOptions, HealthCheckResponseWriter, ResultStatusCodes,
+                };
+            }
         }
 
         /// `Microsoft.AspNetCore.Routing`
@@ -347,9 +361,22 @@ pub mod microsoft {
             };
         }
 
-        /// `Microsoft.AspNetCore.Hosting.Server`: for writing a server.
+        /// `Microsoft.AspNetCore.StaticFiles`: `app.use_static_files()` and
+        /// its options.
+        pub mod static_files {
+            pub use rustnet_aspnetcore::{
+                DefaultFilesOptions, FileExtensionContentTypeProvider, FileServerOptions, IContentTypeProvider,
+                PrepareResponse, PrepareResponseAsync, StaticFileOptions, StaticFileResponseContext,
+                StaticFilesApplicationBuilderExtensions, StaticFilesEndpointRouteBuilderExtensions,
+            };
+        }
+
+        /// `Microsoft.AspNetCore.Hosting`: `IWebHostEnvironment`, and what
+        /// writing a server takes (`Microsoft.AspNetCore.Hosting.Server`).
         pub mod hosting {
-            pub use rustnet_aspnetcore::{HostingApplication, IServer, ProcessRequest, ResponseAborted, ResponseBody};
+            pub use rustnet_aspnetcore::{
+                HostingApplication, IServer, IWebHostEnvironment, ProcessRequest, ResponseAborted, ResponseBody,
+            };
         }
 
         /// `Microsoft.AspNetCore.Server.Kestrel`
@@ -477,6 +504,23 @@ pub mod microsoft {
             pub use rustnet_extensions_http::*;
         }
 
+        /// `Microsoft.Extensions.FileProviders`: `IFileProvider`,
+        /// `PhysicalFileProvider`, `CompositeFileProvider`.
+        #[cfg(feature = "file-providers")]
+        pub mod file_providers {
+            pub use rustnet_extensions_file_providers::*;
+        }
+
+        /// `Microsoft.Extensions.Diagnostics`
+        #[cfg(feature = "health-checks")]
+        pub mod diagnostics {
+            /// `Microsoft.Extensions.Diagnostics.HealthChecks`:
+            /// `services.add_health_checks()`, `IHealthCheck` and publishers.
+            pub mod health_checks {
+                pub use rustnet_extensions_diagnostics_health_checks::*;
+            }
+        }
+
         /// `Microsoft.Extensions.Hosting`: the generic host
         /// (`Host::create_application_builder`), plus
         /// [`abstractions`](hosting::abstractions) (`IHostedService`,
@@ -522,17 +566,20 @@ pub mod prelude {
         AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions, AuthorizationEndpointConventionBuilderExtensions,
         ControllerEndpointRouteBuilderExtensions, DeveloperExceptionPageExtensions,
         EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions,
-        ExceptionHandlerOptions, IApplicationBuilder, IEndpointRouteBuilder, StatusCodePagesExtensions, WebApplication,
-        WebApplicationBuilder,
+        ExceptionHandlerOptions, HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions,
+        IApplicationBuilder, IEndpointRouteBuilder, StaticFilesApplicationBuilderExtensions,
+        StaticFilesEndpointRouteBuilderExtensions, StatusCodePagesExtensions, WebApplication, WebApplicationBuilder,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::diagnostics::{
         ExceptionHandlerFeature, ExceptionHandlerServiceCollectionExtensions, IExceptionHandler,
     };
     #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::hosting::IWebHostEnvironment;
+    #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::http::{
         HttpContext, IMiddleware, IResult, Json, ProblemDetails, ProblemDetailsServiceCollectionExtensions,
-        RequestDelegate, Results, StatusCodes,
+        RequestDelegate, Results, SendFileResponseExtensions, StatusCodes,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::mvc::{
@@ -574,6 +621,10 @@ pub mod prelude {
         FromServiceProvider, IServiceProvider, IServiceScope, IServiceScopeFactory, Injectable, ServiceCollection,
         ServiceCollectionContainerBuilderExtensions, ServiceDescriptor, ServiceLifetime, ServiceProvider,
         ServiceProviderExt, ServiceProviderOptions, ServiceScope,
+    };
+    #[cfg(feature = "health-checks")]
+    pub use crate::microsoft::extensions::diagnostics::health_checks::{
+        HealthCheckContext, HealthCheckResult, HealthCheckServiceCollectionExtensions, HealthStatus, IHealthCheck,
     };
     #[cfg(feature = "hosting")]
     pub use crate::microsoft::extensions::hosting::{
