@@ -211,6 +211,9 @@ impl Page {
         } else if !self.loaded && !same {
             self.replaced.push_back(Replaced { url: previous, started: false });
         }
+        // The web view may not report a load that was replaced at once, so an
+        // earlier load of this page can't be told from the new one.
+        self.replaced.retain(|replaced| replaced.url != url);
     }
 
     fn started(&mut self, url: String) {
@@ -695,6 +698,13 @@ mod tests {
         page.finished();
         page.finished();
         assert!(!page.loaded);
+        page.finished();
+        assert!(page.loaded);
+        // Back to the first page at once, and only the last load is reported.
+        for url in [a, b, a] {
+            page.load(Some(b.into()), url);
+        }
+        page.started(a.into());
         page.finished();
         assert!(page.loaded);
         // The same page twice at once, where the first may not be reported.
