@@ -1,5 +1,8 @@
 //! .NET's value types as options.
 
+use rustnet_collections::Stack;
+use rustnet_collections_concurrent::ConcurrentStack;
+use rustnet_collections_immutable::ImmutableStack;
 use rustnet_extensions_configuration::*;
 use rustnet_extensions_configuration_binder::ConfigurationBinder;
 use rustnet_system::{
@@ -125,4 +128,28 @@ fn errors_name_the_key_but_not_the_value() {
     // No thousands separators: "1,5" isn't 15.
     assert!(config(&[]).get_value::<Decimal>("Price").unwrap().is_none());
     assert!(config(&[("Price", "1,5")]).get_value::<Decimal>("Price").is_err());
+}
+
+/// Binding to an instance writes the instance and reads it back, which must
+/// not turn a stack upside down.
+#[test]
+fn bind_keeps_the_order_of_a_stack() {
+    #[derive(Serialize, Deserialize)]
+    struct Options {
+        name: String,
+        steps: Stack<i32>,
+        shared_steps: ConcurrentStack<i32>,
+        fixed_steps: ImmutableStack<i32>,
+    }
+    let mut options = Options {
+        name: String::new(),
+        steps: [1, 2, 3].into_iter().collect(),
+        shared_steps: [1, 2, 3].into_iter().collect(),
+        fixed_steps: [1, 2, 3].into_iter().collect(),
+    };
+    config(&[("Name", "a")]).bind(&mut options).unwrap();
+    assert_eq!(options.name, "a");
+    assert_eq!(options.steps.iter().copied().collect::<Vec<_>>(), [3, 2, 1]);
+    assert_eq!(options.shared_steps.to_array(), [3, 2, 1]);
+    assert_eq!(options.fixed_steps.iter().copied().collect::<Vec<_>>(), [3, 2, 1]);
 }

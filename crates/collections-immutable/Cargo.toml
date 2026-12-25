@@ -10,3 +10,11 @@ rust-version.workspace = true
 [dependencies]
 imbl.workspace = true
 rustnet-system.workspace = true
+serde = { workspace = true, optional = true }
+
+[features]
+## `Serialize` and `Deserialize` for the collections, as in `System.Text.Json`.
+serde = ["dep:serde", "rustnet-system/serde"]
+
+[dev-dependencies]
+serde_json = "1"

@@ -10,7 +10,7 @@ use std::fmt;
 /// Needs the `serde` feature.
 impl Serialize for Uri {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.original_string())
+        rustnet_system::__serialize_value(self.original_string(), false, serializer)
     }
 }
 
