@@ -240,9 +240,66 @@ There are more samples in `crates/rustnet/examples/`. Run them from the repo wit
 `cargo run --example configuration`, `cargo run --example logging --features logging-console`,
 `cargo run --example worker_service --features hosting`, `cargo run --example web_api --features aspnetcore`,
 `cargo run --example web_api_controllers --features aspnetcore` for the same API with controllers,
-or `cargo run --example web_api_auth --features aspnetcore-jwt-bearer`.
+`cargo run --example web_api_auth --features aspnetcore-jwt-bearer`,
+or `cargo run --example web_api_cookies --features aspnetcore-data-protection`.
 
-## 6. Optional: the VS Code extension (F5 debugging)
+### Testing a web API
+
+`WebApplicationFactory` starts an application from its own `main` function, in memory, as in .NET. Add it for
+tests only with `rustnet add package Microsoft.AspNetCore.Mvc.Testing --dev`, then write tests at the end of
+`src/main.rs`:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustnet::system::net::http::json::HttpClientJsonExtensions;
+
+    #[tokio::test]
+    async fn forecasts_five_days() -> Result<()> {
+        let factory = WebApplicationFactory::new(main);
+        let client = factory.create_client()?;
+        let forecast: Vec<serde_json::Value> = client.get_from_json_async("/weatherforecast").await?;
+        assert_eq!(forecast.len(), 5);
+        Ok(())
+    }
+}
+```
+
+This one also needs `cargo add --dev serde_json` and `cargo add --dev tokio --features macros,rt`.
+`crates/rustnet/examples/web_api_testing.rs` shows how to replace services and settings.
+
+## 6. HTTPS on localhost
+
+A web app (`rustnet new webapi`) serves HTTPS on any `https://` address. On `localhost` it uses a development
+certificate, which you create once per machine:
+
+```sh
+rustnet dev-certs https --trust
+rustnet run -- --urls "https://localhost:5001;http://localhost:5000"
+```
+
+`--trust` makes browsers and other programs of your user accept it. On Linux it also prints the `SSL_CERT_DIR` line that
+curl, OpenSSL and rustnet apps need in your shell's profile. In a devcontainer the certificate is trusted
+inside the container only. To avoid the warning of the browser on your own machine, copy `localhost.pem` out of the
+container with `rustnet dev-certs https --export-path localhost.pem` and trust it there.
+
+In production, point the app at your own certificate in `appsettings.json`:
+
+```json
+{
+  "Kestrel": {
+    "Endpoints": {
+      "Https": {
+        "Url": "https://*:443",
+        "Certificate": { "Path": "fullchain.pem", "KeyPath": "privkey.pem" }
+      }
+    }
+  }
+}
+```
+
+## 7. Optional: the VS Code extension (F5 debugging)
 
 The extension lives in `editors/vscode`. Build it, together with a CLI from the same checkout (the extension calls
 `rustnet sdk env`):

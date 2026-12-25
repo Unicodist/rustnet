@@ -463,8 +463,10 @@ impl CookieContainer {
         self.set_parsed(uri, CookieParser::list(cookie_header))
     }
 
-    /// Adds the cookie of one `Set-Cookie` line of a response.
-    pub(crate) fn set_received_cookie(&self, uri: &Uri, line: &str) -> Result<()> {
+    /// Adds the cookie of one `Set-Cookie` line of a response, for a handler
+    /// that keeps cookies itself. Unlike in [`set_cookies`](Self::set_cookies),
+    /// commas belong to the value.
+    pub fn set_received_cookie(&self, uri: &Uri, line: &str) -> Result<()> {
         self.set_parsed(uri, CookieParser::single(line))
     }
 

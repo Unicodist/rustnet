@@ -579,14 +579,14 @@ fn user_cargo_home() -> Option<PathBuf> {
     home_dir().map(|h| h.join(".cargo"))
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub fn home_dir() -> Option<PathBuf> {
     let home = if cfg!(windows) { env::var_os("USERPROFILE") } else { env::var_os("HOME") };
     home.filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// The per-user data directory: `%LOCALAPPDATA%`, `~/Library/Application
 /// Support`, or `$XDG_DATA_HOME`/`~/.local/share`.
-fn user_data_dir() -> Option<PathBuf> {
+pub fn user_data_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from)
     } else if cfg!(target_os = "macos") {

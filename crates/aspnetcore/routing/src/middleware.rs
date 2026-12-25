@@ -3,8 +3,8 @@
 use crate::matcher::{Match, Matcher};
 use crate::{EndpointDataSource, RouteOptions};
 use rustnet_aspnetcore_http::{
-    AuthorizationInvoked, Endpoint, EndpointMetadataCollection, HttpContext, IApplicationBuilder, RequestDelegate,
-    StatusCodes,
+    AuthorizationInvoked, CorsInvoked, Endpoint, EndpointMetadataCollection, HttpContext, HttpRequest,
+    IApplicationBuilder, Method, RequestDelegate, StatusCodes,
 };
 use rustnet_extensions_dependency_injection_abstractions::{IServiceProvider, ServiceProviderExt};
 use rustnet_extensions_logging_abstractions::{ILogger, ILoggerFactory, NullLogger, log_debug, log_information};
@@ -40,7 +40,7 @@ pub trait EndpointRoutingApplicationBuilderExtensions: IApplicationBuilder {
                 Some(options) => options.value()?,
                 None => Arc::default(),
             };
-            let matcher = Arc::new(source.matcher(&options)?);
+            let matcher = Arc::new(source.matcher(&options, services)?);
             let logger = logger(services, "Microsoft.AspNetCore.Routing.EndpointRoutingMiddleware")?;
             Ok(RequestDelegate::from_boxed(move |context| match select(&matcher, &*logger, &context) {
                 Ok(()) => next.invoke(context),
@@ -59,7 +59,9 @@ pub trait EndpointRoutingApplicationBuilderExtensions: IApplicationBuilder {
             Ok(RequestDelegate::from_boxed(move |context| {
                 let Some(endpoint) = context.get_endpoint() else { return next.invoke(context) };
                 let Some(delegate) = endpoint.request_delegate().cloned() else { return next.invoke(context) };
-                if let Err(error) = check_authorization(&context, &endpoint) {
+                if let Err(error) =
+                    check_authorization(&context, &endpoint).and_then(|()| check_cors(&context, &endpoint))
+                {
                     return Box::pin(std::future::ready(Err(error)));
                 }
                 let logger = logger.clone();
@@ -110,6 +112,28 @@ fn check_authorization(context: &HttpContext, endpoint: &Arc<Endpoint>) -> Resul
     )))
 }
 
+/// Never runs an endpoint with CORS metadata unless CORS middleware has run:
+/// other origins would be refused, and preflight requests, which routing
+/// takes to the endpoint, would run it.
+fn check_cors(context: &HttpContext, endpoint: &Endpoint) -> Result<()> {
+    if endpoint.metadata().cors().is_none() || context.features().get::<CorsInvoked>().is_some() {
+        return Ok(());
+    }
+    Err(Exception::invalid_operation(format!(
+        "Endpoint {endpoint} contains CORS metadata, but a middleware was not found that supports CORS. Register the \
+         services with 'services.add_cors()' and call 'use_cors()'. If the application calls 'use_routing()', call \
+         'use_cors()' after it."
+    )))
+}
+
+/// The method a CORS preflight request asks for.
+fn preflight_method(request: &HttpRequest, method: &Method) -> Option<String> {
+    if *method != Method::OPTIONS || !request.headers().contains_key("Origin") {
+        return None;
+    }
+    request.headers().get("Access-Control-Request-Method").filter(|method| !method.is_empty())
+}
+
 /// Sets the request's endpoint and route values.
 fn select(matcher: &Matcher, logger: &dyn ILogger, context: &HttpContext) -> Result<()> {
     if context.get_endpoint().is_some() {
@@ -117,7 +141,7 @@ fn select(matcher: &Matcher, logger: &dyn ILogger, context: &HttpContext) -> Res
     }
     let request = context.request();
     let (path, method) = (request.path(), request.method());
-    match matcher.find(&path, method.as_str())? {
+    match matcher.find(&path, method.as_str(), || preflight_method(&request, &method))? {
         Match::Endpoint(endpoint, values) => {
             log_debug!(logger, event_id = 1, "Request matched endpoint '{EndpointName}'", endpoint.display_name());
             context.set_endpoint(Some(endpoint.clone()));

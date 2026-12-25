@@ -113,7 +113,7 @@
 //!   tables.
 //! - Not implemented yet: SQL of your own, `|DataDirectory|` in the
 //!   connection string, encryption, and what the core lacks, such as
-//!   projections, relationships and migrations. See `ROADMAP.md`.
+//!   projections and migrations. See `ROADMAP.md`.
 //!
 //! ## The SQLite library
 //!

@@ -166,6 +166,17 @@ fn big_integers() -> rustnet::system::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "regex")]
+#[test]
+fn regular_expressions() -> rustnet::system::Result<()> {
+    use rustnet::system::text::regular_expressions::{Regex, RegexOptions};
+    let regex = Regex::with_options(r"(?<key>\w+)\s*=\s*(?<value>.*)", RegexOptions::IGNORE_CASE)?;
+    let m = regex.match_("Name = rustnet")?;
+    assert_eq!(m.groups()["value"].value(), "rustnet");
+    assert_eq!(regex.replace("a=1", "${value}=${key}")?, "1=a");
+    Ok(())
+}
+
 #[cfg(feature = "uri")]
 #[test]
 fn uri() -> rustnet::system::Result<()> {
@@ -312,6 +323,47 @@ async fn microsoft_entity_framework_core_sqlite() -> rustnet::system::Result<()>
     Ok(())
 }
 
+#[cfg(feature = "file-providers")]
+#[test]
+fn microsoft_extensions_file_providers() {
+    use rustnet::microsoft::extensions::file_providers::{IFileProvider, NullFileProvider};
+
+    assert!(!NullFileProvider.get_file_info("a.txt").exists());
+}
+
+#[cfg(feature = "health-checks")]
+#[test]
+fn microsoft_extensions_diagnostics_health_checks() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::extensions::diagnostics::health_checks::HealthCheckService;
+    use rustnet::prelude::*;
+
+    let mut services = ServiceCollection::new();
+    services.add_health_checks().add_check("self", HealthCheckResult::healthy);
+    let provider = services.build_service_provider()?;
+    let service = provider.get_required_service::<dyn HealthCheckService>()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    assert_eq!(runtime.block_on(service.check_health_async())?.status(), HealthStatus::Healthy);
+    Ok(())
+}
+
+#[cfg(feature = "aspnetcore")]
+#[test]
+fn microsoft_asp_net_core_static_files_and_health_checks() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::asp_net_core::diagnostics::health_checks::HealthCheckOptions;
+    use rustnet::microsoft::asp_net_core::static_files::StaticFileOptions;
+    use rustnet::prelude::*;
+
+    let mut builder = WebApplication::create_builder();
+    builder.services.add_health_checks();
+    let app = builder.build()?;
+    app.use_default_files().use_static_files().use_static_files_with(StaticFileOptions::default());
+    app.map_health_checks("/healthz");
+    app.map_health_checks_with("/ready", HealthCheckOptions::default());
+    app.map_fallback_to_file("index.html");
+    assert!(app.environment().web_root_path().is_none());
+    Ok(())
+}
+
 /// Without a server: nothing connects before it has to.
 #[cfg(feature = "efcore-postgresql")]
 #[tokio::test]
@@ -340,4 +392,28 @@ async fn npgsql_entity_framework_core_postgresql() -> rustnet::system::Result<()
     let query = db.products.where_(|p| p.price.gt(9)).to_query_string()?;
     assert!(query.contains("FROM \"products\""));
     Ok(())
+}
+
+#[cfg(feature = "aspnetcore-mvc-testing")]
+#[tokio::test]
+async fn microsoft_asp_net_core_mvc_testing() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::asp_net_core::builder::{IEndpointRouteBuilder, WebApplication};
+    use rustnet::microsoft::asp_net_core::mvc::testing::WebApplicationFactory;
+    use rustnet::microsoft::asp_net_core::test_host::{HostBuilderTestServerExtensions, WebHostBuilderExtensions};
+
+    let mut builder = WebApplication::create_builder();
+    builder.web_host().use_test_server();
+    let app = builder.build()?;
+    app.map_get("/", || "server");
+    app.start_async().await?;
+    assert_eq!(app.get_test_client()?.get_string_async("/").await?, "server");
+    app.stop_async().await?;
+
+    let factory = WebApplicationFactory::new(|| {
+        let app = WebApplication::create()?;
+        app.map_get("/", || "factory");
+        app.run()
+    });
+    assert_eq!(factory.create_client()?.get_string_async("/").await?, "factory");
+    factory.dispose_async().await
 }

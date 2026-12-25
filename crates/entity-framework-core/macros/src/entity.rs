@@ -7,7 +7,7 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Attribute, DeriveInput, Field, Ident, LitInt, LitStr, Path, Token, Type, Visibility};
 
-use crate::{crate_path, named_fields};
+use crate::{crate_path, last_segment, named_fields};
 
 struct Property<'a> {
     ident: &'a Ident,
@@ -18,8 +18,17 @@ struct Property<'a> {
     config: TokenStream,
 }
 
+/// A field that refers to other entities. The fields are those of a property.
+struct Navigation<'a>(Property<'a>);
+
 const PROPERTY_ATTRIBUTES: [&str; 8] =
     ["key", "column", "required", "max_length", "precision", "database_generated", "concurrency_check", "timestamp"];
+const NAVIGATION_ATTRIBUTES: [&str; 4] = ["foreign_key", "inverse_property", "delete_behavior", "required"];
+
+/// Whether the type is `Reference<T>` or `Collection<T>`.
+fn is_navigation(ty: &Type) -> bool {
+    last_segment(ty).is_some_and(|s| (s.ident == "Reference" || s.ident == "Collection") && !s.arguments.is_empty())
+}
 
 pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let krate = crate_path(&input, "entity")?;
@@ -29,17 +38,19 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     }
 
     let mut properties = Vec::new();
+    let mut navigations = Vec::new();
     let mut not_mapped = Vec::new();
     for field in &fields.named {
         let ident = field.ident.as_ref().expect("fields are named");
         if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("not_mapped")) {
             attr.meta.require_path_only()?;
-            if let Some(other) =
-                field.attrs.iter().find(|a| PROPERTY_ATTRIBUTES.iter().any(|name| a.path().is_ident(name)))
-            {
+            let names = PROPERTY_ATTRIBUTES.iter().chain(&NAVIGATION_ATTRIBUTES);
+            if let Some(other) = field.attrs.iter().find(|a| names.clone().any(|name| a.path().is_ident(name))) {
                 return Err(syn::Error::new_spanned(other, "a `#[not_mapped]` field can't have a mapping"));
             }
             not_mapped.push(ident);
+        } else if is_navigation(&field.ty) {
+            navigations.push(navigation(field, ident, &krate)?);
         } else {
             properties.push(property(field, ident, &krate)?);
         }
@@ -67,6 +78,36 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         let Property { ty, name, config, .. } = p;
         quote_spanned!(ty.span()=> #krate::metadata::PropertyDefinition::new::<#ty>(#name) #config)
     });
+    let navigation_definitions = navigations.iter().map(|Navigation(n)| {
+        let Property { ty, name, config, .. } = n;
+        quote_spanned!(ty.span()=> #krate::metadata::NavigationDefinition::new::<#ty>(#name) #config)
+    });
+    let navigation_count = navigations.len();
+    let navigation_index: Vec<usize> = (0..navigations.len()).collect();
+    let navigation_ident: Vec<_> = navigations.iter().map(|n| n.0.ident).collect();
+    let navigation_vis: Vec<_> = navigations.iter().map(|n| n.0.vis).collect();
+    let navigation_ty: Vec<_> = navigations.iter().map(|n| n.0.ty).collect();
+    let navigation_name: Vec<_> = navigations.iter().map(|n| &n.0.name).collect();
+    // The defaults are right for a type without navigations.
+    let navigation_access = (!navigations.is_empty()).then(|| {
+        quote! {
+            const NAVIGATIONS: usize = #navigation_count;
+
+            fn navigation(&self, index: usize) -> &dyn #krate::__private::NavigationValue {
+                match index {
+                    #(#navigation_index => &self.#navigation_ident,)*
+                    _ => ::core::panic!("'{}' has no navigation with index {}", #name_text, index),
+                }
+            }
+
+            fn navigation_mut(&mut self, index: usize) -> &mut dyn #krate::__private::NavigationValue {
+                match index {
+                    #(#navigation_index => &mut self.#navigation_ident,)*
+                    _ => ::core::panic!("'{}' has no navigation with index {}", #name_text, index),
+                }
+            }
+        }
+    });
     let members_doc = format!("The properties of [`{name_text}`].");
 
     Ok(quote! {
@@ -75,6 +116,8 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             #[allow(dead_code, missing_docs)]
             pub struct #members #impl_generics #where_clause {
                 #(#vis #ident: #krate::MemberExpression<#name #ty_generics, #ty>,)*
+                #(#navigation_vis #navigation_ident:
+                    #krate::NavigationExpression<#name #ty_generics, #navigation_ty>,)*
                 __entity: ::core::marker::PhantomData<fn() -> #name #ty_generics>,
             }
 
@@ -92,13 +135,19 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 fn properties() -> Self::Properties {
                     #members {
                         #(#ident: #krate::MemberExpression::new(#index, #property_name),)*
+                        #(#navigation_ident:
+                            #krate::NavigationExpression::new(#navigation_index, #navigation_name),)*
                         __entity: ::core::marker::PhantomData,
                     }
                 }
 
                 fn definition() -> #krate::metadata::EntityDefinition {
-                    #krate::metadata::EntityDefinition::new(#name_text, ::std::vec![#(#definitions),*]) #table
+                    #krate::metadata::EntityDefinition::new(#name_text, ::std::vec![#(#definitions),*])
+                        .navigations(::std::vec![#(#navigation_definitions),*])
+                        #table
                 }
+
+                #navigation_access
 
                 fn get_value(&self, index: usize) -> #krate::DbValue {
                     match index {
@@ -132,6 +181,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 fn from_values(values: &[#krate::DbValue]) -> #krate::__private::Result<Self> {
                     ::core::result::Result::Ok(Self {
                         #(#ident: #krate::__private::read_property(values, #index, #name_text, #property_name)?,)*
+                        #(#navigation_ident: ::core::default::Default::default(),)*
                         #(#not_mapped: ::core::default::Default::default(),)*
                     })
                 }
@@ -164,7 +214,9 @@ fn table(attrs: &[Attribute]) -> syn::Result<TokenStream> {
                 calls.extend(quote!(.schema(#schema)));
                 Ok(())
             })?;
-        } else if let Some(name) = PROPERTY_ATTRIBUTES.iter().find(|name| attr.path().is_ident(name)) {
+        } else if let Some(name) =
+            PROPERTY_ATTRIBUTES.iter().chain(&NAVIGATION_ATTRIBUTES).find(|name| attr.path().is_ident(name))
+        {
             return Err(syn::Error::new_spanned(attr, format!("`#[{name}]` belongs on a field")));
         }
     }
@@ -234,6 +286,11 @@ fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result
             if let Some(type_name) = type_name {
                 config.extend(quote!(.column_type(#type_name)));
             }
+        } else if let Some(name) = NAVIGATION_ATTRIBUTES.iter().find(|name| path.is_ident(name)) {
+            return Err(syn::Error::new_spanned(
+                attr,
+                format!("`#[{name}]` belongs on a navigation: a field of type `Reference<T>` or `Collection<T>`"),
+            ));
         } else if path.is_ident("keyless") {
             return Err(syn::Error::new_spanned(attr, "`#[keyless]` belongs on the struct"));
         } else if path.is_ident("table") {
@@ -241,4 +298,32 @@ fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result
         }
     }
     Ok(Property { ident, vis: &field.vis, ty: &field.ty, name: ident.unraw().to_string(), config })
+}
+
+fn navigation<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result<Navigation<'a>> {
+    let mut config = TokenStream::new();
+    for attr in &field.attrs {
+        let path = attr.path();
+        if path.is_ident("foreign_key") {
+            let names = attr.parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?;
+            if names.is_empty() {
+                return Err(syn::Error::new_spanned(attr, "expected the name of a property"));
+            }
+            let names = names.iter().map(|n| n.unraw().to_string());
+            config.extend(quote!(.foreign_key(&[#(#names),*])));
+        } else if path.is_ident("inverse_property") {
+            let name = attr.parse_args::<Ident>()?.unraw().to_string();
+            config.extend(quote!(.inverse_property(#name)));
+        } else if path.is_ident("delete_behavior") {
+            let behavior: Ident = attr.parse_args()?;
+            config.extend(quote!(.delete_behavior(#krate::metadata::DeleteBehavior::#behavior)));
+        } else if path.is_ident("required") {
+            attr.meta.require_path_only()?;
+            config.extend(quote!(.required()));
+        } else if let Some(name) = PROPERTY_ATTRIBUTES.iter().find(|name| path.is_ident(name)) {
+            return Err(syn::Error::new_spanned(attr, format!("`#[{name}]` can't be used on a navigation")));
+        }
+    }
+    let name = ident.unraw().to_string();
+    Ok(Navigation(Property { ident, vis: &field.vis, ty: &field.ty, name, config }))
 }

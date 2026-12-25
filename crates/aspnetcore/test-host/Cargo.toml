@@ -1,0 +1,32 @@
+[package]
+name = "rustnet-aspnetcore-test-host"
+description = "Microsoft.AspNetCore.TestHost for rustnet: TestServer, which runs a web application in memory and hands out HttpClients for it, without opening a port."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-threading.workspace = true
+rustnet-uri.workspace = true
+rustnet-net-http.workspace = true
+rustnet-extensions-hosting-abstractions.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-aspnetcore-http.workspace = true
+rustnet-aspnetcore.workspace = true
+bytes = "1.7"
+http = "1.1"
+http-body = "1"
+http-body-util = "0.1.2"
+futures-core.workspace = true
+parking_lot.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "macros"] }
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+rustnet-net-http-json.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "test-util"] }

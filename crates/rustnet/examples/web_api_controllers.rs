@@ -3,10 +3,13 @@
 //! `curl http://localhost:5000/api/todos`.
 
 use rustnet::microsoft::asp_net_core::http::HttpResult;
+use rustnet::microsoft::asp_net_core::mvc::filters::*;
+use rustnet::microsoft::asp_net_core::mvc::type_filter;
 use rustnet::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
 #[derive(Serialize, Clone)]
 struct Todo {
@@ -56,6 +59,38 @@ impl ITodoStore for TodoStore {
     }
 }
 
+/// Refuses a todo without a title.
+struct TitleIsRequired;
+
+impl IActionFilter for TitleIsRequired {
+    fn on_action_executing(&self, context: &mut ActionExecutingContext) -> Result<()> {
+        if context.action_arguments.get::<NewTodo>("todo")?.title.trim().is_empty() {
+            context.result = Some(Results::validation_problem([("title", ["The title field is required."])]));
+        }
+        Ok(())
+    }
+}
+
+/// Says how long each action took, in the log.
+#[derive(Injectable)]
+struct Timing {
+    logger: Logger<Timing>,
+}
+
+impl IAsyncActionFilter for Timing {
+    async fn on_action_execution_async(
+        &self,
+        context: &mut ActionExecutingContext,
+        next: ActionExecutionDelegate<'_>,
+    ) -> Result<()> {
+        let started = Instant::now();
+        let executed = next.invoke(context).await?;
+        let action = executed.action_descriptor.action_name;
+        log_information!(self.logger, "{Action} took {Elapsed} us", action, started.elapsed().as_micros() as u64);
+        Ok(())
+    }
+}
+
 #[derive(Injectable)]
 struct TodosController {
     store: Arc<dyn ITodoStore>,
@@ -87,6 +122,7 @@ impl TodosController {
 
     /// `POST api/todos` with `{"title": "Buy milk"}`
     #[http_post]
+    #[filter(TitleIsRequired)]
     async fn create(&self, todo: NewTodo) -> HttpResult {
         let todo = self.store.add(todo);
         log_information!(self.logger, "Added todo {Id}: {Title}", todo.id, &todo.title);
@@ -102,7 +138,9 @@ impl TodosController {
 
 fn main() -> Result<()> {
     let mut builder = WebApplication::create_builder_with_args(std::env::args().skip(1));
-    builder.services.add_controllers();
+    builder.services.add_controllers_with(|options| {
+        options.filters.add(type_filter!(Timing));
+    });
     builder.services.add_singleton::<dyn ITodoStore, TodoStore>();
     let app = builder.build()?;
 
