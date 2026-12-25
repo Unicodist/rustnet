@@ -16,7 +16,7 @@
 //! | `Endpoint`, `EndpointMetadataCollection` | [`Endpoint`], [`EndpointMetadataCollection`] |
 //! | `HttpContext.User`, `ClaimsPrincipal` | [`HttpContext::user`], [`ClaimsPrincipal`] |
 //! | `[Authorize]`, `[AllowAnonymous]` | [`AuthorizeAttribute`], [`AllowAnonymousAttribute`] |
-//! | `IResult`, `Results` | [`IResult`], [`Results`], [`Json`] |
+//! | `IResult`, `Results`, `ActionResult<T>` | [`IResult`], [`Results`], [`Json`], [`ActionResult`] |
 //! | `ProblemDetails`, `HttpValidationProblemDetails`, `AddProblemDetails`, `IProblemDetailsService`, `IProblemDetailsWriter` | [`ProblemDetails`], [`HttpValidationProblemDetails`], [`ProblemDetailsServiceCollectionExtensions`], [`IProblemDetailsService`], [`IProblemDetailsWriter`] |
 //! | `ReasonPhrases` | [`ReasonPhrases`] |
 //! | `StatusCodes`, `BadHttpRequestException` | [`StatusCodes`], [`bad_http_request_exception`] |
@@ -82,7 +82,9 @@ pub use problem_details::{
     ProblemDetailsExtensions, ProblemDetailsOptions, ProblemDetailsServiceCollectionExtensions, ProblemDetailsTask,
     accepted_media_types,
 };
-pub use results::{HttpResult, IResult, Json, Results};
+#[doc(hidden)]
+pub use results::object_result;
+pub use results::{ActionResult, HttpResult, IResult, Json, Results};
 pub use rustnet_security_claims::{Claim, ClaimTypes, ClaimValueTypes, ClaimsIdentity, ClaimsPrincipal};
 pub use server::IServer;
 pub use status_codes::{ReasonPhrases, StatusCodes};

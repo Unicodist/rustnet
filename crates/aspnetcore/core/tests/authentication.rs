@@ -3,6 +3,7 @@
 
 use rustnet_aspnetcore::*;
 use rustnet_aspnetcore_authentication_jwt_bearer::*;
+use rustnet_extensions_dependency_injection::Injectable;
 use rustnet_net_http::{HttpClient, HttpMethod, HttpRequestMessage, SocketsHttpHandler};
 use rustnet_system::Result;
 use std::net::Ipv4Addr;
@@ -134,4 +135,59 @@ async fn a_forgotten_service_does_not_open_endpoints() -> Result<()> {
     assert_eq!(status(&app, "/me", None).await, 500);
     assert_eq!(status(&app, "/admin", Some(&token("admin"))).await, 500);
     app.stop_async().await
+}
+
+#[derive(Injectable)]
+struct SecretController;
+
+#[api_controller]
+#[route("[controller]")]
+#[authorize]
+impl SecretController {
+    #[http_get]
+    fn me(&self, user: ClaimsPrincipal) -> String {
+        user.name().unwrap_or("-").to_owned()
+    }
+
+    #[http_get("admin")]
+    #[authorize(roles = "admin")]
+    fn admin(&self) -> &'static str {
+        "admin"
+    }
+
+    #[http_get("policy")]
+    #[authorize("Admins", authentication_schemes = "Bearer")]
+    fn policy(&self) -> &'static str {
+        "policy"
+    }
+
+    #[http_get("open")]
+    #[allow_anonymous]
+    fn open(&self) -> &'static str {
+        "open"
+    }
+}
+
+#[tokio::test]
+async fn controllers() {
+    let mut builder = builder();
+    builder.services.add_controllers();
+    builder.services.add_authorization_with(|options| {
+        options.add_policy("Admins", |policy| policy.require_role(["admin"]));
+    });
+    let app = builder.build().unwrap();
+    app.map_controllers();
+    app.start_async().await.unwrap();
+    let (user, admin) = (token("user"), token("admin"));
+    for (path, statuses) in [
+        ("/secret/open", [200, 200, 200]),
+        ("/secret", [401, 200, 200]),
+        ("/secret/admin", [401, 403, 200]),
+        ("/secret/policy", [401, 403, 200]),
+    ] {
+        assert_eq!(status(&app, path, None).await, statuses[0], "{path}");
+        assert_eq!(status(&app, path, Some(&user)).await, statuses[1], "{path}");
+        assert_eq!(status(&app, path, Some(&admin)).await, statuses[2], "{path}");
+    }
+    app.stop_async().await.unwrap();
 }
