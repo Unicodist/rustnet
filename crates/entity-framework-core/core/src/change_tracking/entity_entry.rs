@@ -135,10 +135,8 @@ impl<T: Entity> EntityEntry<T> {
         let Some(values) = values else {
             return if state.state_of(address) == EntityState::Added { Ok(()) } else { state.detach(address) };
         };
-        // So that navigations which have changed aren't taken for changes that
-        // were made later.
-        state.detect_changes_of(address)?;
         self.entity.as_cell().set_values(&mut values.values.iter().enumerate())?;
+        state.discard_reference_changes(address)?;
         if let Some(entry) = state.find_mut(address) {
             // Foreign keys to entities that aren't stored yet.
             entry.temporary.retain(|(index, _)| self.entity_type.key_set.contains(*index));

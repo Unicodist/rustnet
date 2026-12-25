@@ -197,7 +197,7 @@ impl StateManager {
             return self.set_state(entity, entity_type, target, CurrentValues::Accept);
         }
         if !entity_type.has_relationships() {
-            let state = self.state_in_graph(&entity, entity_type, GraphStates::all(target))?;
+            let state = self.state_in_graph(&entity, entity_type, GraphStates::all(target), &Inherited::new())?;
             return self.start_tracking(entity, entity_type, state, &Inherited::new()).map(drop);
         }
         let mut ids = Vec::new();
@@ -623,6 +623,11 @@ impl StateManager {
         // real one later.
         let entry = &self.entries[&id];
         entity.set_values(&mut values.iter().copied().filter(|(i, v)| entry.temporary_value(*i) != Some(*v)))?;
+        // Other values replace a temporary foreign key, also null, which the
+        // entity shows until the principal is saved.
+        let entry = self.entries.get_mut(&id).expect("found above");
+        let is_key = |index: &usize| entry.entity_type.key_set.contains(*index);
+        entry.temporary.retain(|(i, old)| is_key(i) || values.iter().all(|(index, v)| index != i || *v == old));
         self.detect_changes_of(address)
     }
 
@@ -876,7 +881,8 @@ impl StateManager {
                 // It is part of the new baseline too.
                 update.modified.insert(index);
                 update.current[index] = value.clone();
-                if update.state == EntityState::Added {
+                let is_inherited = update.principals.iter().any(|v| v.property == index);
+                if update.state == EntityState::Added && !is_inherited {
                     entry.not_accepted.retain(|(i, _)| *i != index);
                     entry.not_accepted.push((index, value));
                 }
@@ -910,7 +916,9 @@ impl StateManager {
             self.leave_key(*id);
         }
         for (id, key, old, followers) in new_keys {
-            let entity_type = self.entries[&id].entity_type.clone();
+            // One whose key couldn't follow that of its principal is gone.
+            let Some(entry) = self.entries.get(&id) else { continue };
+            let entity_type = entry.entity_type.clone();
             let occupant = self.identity_map.get(&(entity_type.index, key.clone()));
             if occupant.is_some_and(|other| self.entries[other].state != EntityState::Deleted) {
                 let conflict = identity_conflict(&entity_type, self.sensitive.then(|| key.values()));
@@ -1058,7 +1066,7 @@ pub(super) fn being_saved(entity_type: &EntityType) -> Exception {
 }
 
 /// `LocalDetectChanges` for an entity that is stored.
-fn detect_entry_changes(entry: &mut Entry) -> Result<()> {
+pub(super) fn detect_entry_changes(entry: &mut Entry) -> Result<()> {
     if entry.state == EntityState::Deleted && entry.shared.is_some() {
         return Ok(());
     }

@@ -1195,7 +1195,9 @@ fn check(db: &Db) -> Result<()> {
                 principal = Some(blog);
             }
         }
-        let reference = post.read().blog.get();
+        // It can also be a blog that is about to be deleted, with the post.
+        let is_deleted = |b: &Tracked<Blog>| db.blogs.entry(b).unwrap().state() == EntityState::Deleted;
+        let reference = post.read().blog.get().filter(|b| !is_deleted(b));
         assert_eq!(reference.as_ref().map(|b| b.read().url.clone()), principal.map(|b| b.read().url.clone()));
         for blog in &blogs {
             let is_principal = principal.is_some_and(|p| Tracked::ptr_eq(p, blog));
@@ -1208,7 +1210,11 @@ fn check(db: &Db) -> Result<()> {
     }
     for person in &people {
         let key = db.people.entry(person)?.property(|p| p.manager_id).current_value()?;
+        let is_deleted = |p: &Tracked<Person>| db.people.entry(p).unwrap().state() == EntityState::Deleted;
         let manager = person.read().manager.get();
+        if manager.as_ref().is_some_and(is_deleted) {
+            continue;
+        }
         assert_eq!(manager.is_some(), key.is_some());
         for other in &people {
             let is_manager = manager.as_ref().is_some_and(|m| Tracked::ptr_eq(m, other));
@@ -1240,62 +1246,99 @@ async fn compare_with_database(database: &Database, db: &Db) -> Result<()> {
     Ok(())
 }
 
+/// Doesn't look for changes, so that several are found together.
+fn state<T: Entity>(db: &Db, entity: &Tracked<T>) -> EntityState {
+    db.change_tracker().set_auto_detect_changes_enabled(false);
+    let state = db.entry(entity).unwrap().state();
+    db.change_tracker().set_auto_detect_changes_enabled(true);
+    state
+}
+
+fn seeds() -> std::ops::RangeInclusive<u64> {
+    1..=std::env::var("SEEDS").map_or(12, |s| s.parse().unwrap())
+}
+
 #[tokio::test]
 async fn random_changes() -> Result<()> {
-    for seed in 1..=12_u64 {
+    for seed in seeds() {
         for database in databases().await? {
+            eprintln!("seed {seed} {}", database.file.is_some());
             let mut random = Random(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
             let mut db = database.context();
             let mut number = 0;
             for _ in 0..150 {
                 number += 1;
                 let (blogs, posts, people) = (local::<Blog>(&db), local::<Post>(&db), local::<Person>(&db));
-                let (blog_, post_, person_) = (random.pick(&blogs), random.pick(&posts), random.pick(&people));
-                let other = random.pick(&people);
-                match (random.next(16), blog_, post_, person_, other) {
-                    (0, ..) => drop(db.blogs.add(blog(&number.to_string()))?),
-                    (1, Some(blog), ..) => blog.write().posts.add(post(&number.to_string())),
-                    (2, Some(blog), ..) => {
-                        drop(db.posts.add(Post { blog: (&blog).into(), ..post(&number.to_string()) })?);
+                // Several changes at once are only found together.
+                for _ in 0..=random.next(3) {
+                    let op = random.next(19);
+                    if let 7 | 8 | 13 = op {
+                        // A new entity that is removed, but was just put into a
+                        // navigation, is found again there.
+                        db.change_tracker().detect_changes()?;
                     }
-                    (3, Some(blog), Some(post), ..) => post.write().blog.set(&blog),
-                    (4, Some(blog), Some(post), ..) => blog.write().posts.add(&post),
-                    (5, Some(blog), Some(post), ..) if blog.read().blog_id != 0 => {
-                        let id = blog.read().blog_id;
-                        post.write().blog_id = id;
-                    }
-                    (6, _, Some(post), ..) => post.write().blog.clear(),
-                    (7, _, Some(post), ..) => drop(db.posts.remove(&post)?),
-                    // Removing a blog that was never saved detaches the posts
-                    // that moved there, as in .NET, so they aren't compared.
-                    (8, Some(blog), ..) if db.blogs.entry(&blog)?.state() != EntityState::Added => {
-                        if random.next(3) == 0 {
-                            db.blogs.remove(&blog)?;
+                    // One that was removed before it was saved has a key in
+                    // memory, so it would be taken for a stored one.
+                    let blog_ = random.pick(&blogs).filter(|b| state(&db, b) != EntityState::Detached);
+                    let post_ = random.pick(&posts).filter(|p| state(&db, p) != EntityState::Detached);
+                    let [person_, other] =
+                        [0; 2].map(|_| random.pick(&people).filter(|p| state(&db, p) != EntityState::Detached));
+
+                    match (op, blog_, post_, person_, other) {
+                        (0, ..) => drop(db.blogs.add(blog(&number.to_string()))?),
+                        (1, Some(blog), ..) => blog.write().posts.add(post(&number.to_string())),
+                        (2, Some(blog), ..) => {
+                            drop(db.posts.add(Post { blog: (&blog).into(), ..post(&number.to_string()) })?);
                         }
-                    }
-                    (9, ..) => drop(db.people.add(person(&number.to_string()))?),
-                    // Managers were hired before their reports, so there are
-                    // no circles.
-                    (10 | 11, _, _, Some(a), Some(b)) => {
-                        let number = |p: &Tracked<Person>| p.read().name.parse::<i32>().unwrap();
-                        if number(&a) < number(&b) {
-                            if random.next(2) == 0 { b.write().manager.set(&a) } else { a.write().reports.add(&b) }
+                        (3, Some(blog), Some(post), ..) => post.write().blog.set(&blog),
+                        (4, Some(blog), Some(post), ..) => blog.write().posts.add(&post),
+                        (5, Some(blog), Some(post), ..) if blog.read().blog_id != 0 => {
+                            let id = blog.read().blog_id;
+                            post.write().blog_id = id;
                         }
+                        (6, _, Some(post), ..) => post.write().blog.clear(),
+                        (7, _, Some(post), ..) => drop(db.posts.remove(&post)?),
+                        // Removing a blog that was never saved detaches the posts
+                        // that moved there, as in .NET, so they aren't compared.
+                        (8, Some(blog), ..) if db.blogs.entry(&blog)?.state() != EntityState::Added => {
+                            if random.next(3) == 0 {
+                                db.blogs.remove(&blog)?;
+                            }
+                        }
+                        (9, ..) => drop(db.people.add(person(&number.to_string()))?),
+                        // Managers were hired before their reports, so there are
+                        // no circles.
+                        (10 | 11, _, _, Some(a), Some(b)) => {
+                            let number = |p: &Tracked<Person>| p.read().name.parse::<i32>().unwrap();
+                            if number(&a) < number(&b) {
+                                if random.next(2) == 0 { b.write().manager.set(&a) } else { a.write().reports.add(&b) }
+                            }
+                        }
+                        (12, _, _, Some(person), _) => person.write().manager.clear(),
+                        (13, _, _, Some(person), _) => drop(db.people.remove(&person)?),
+                        (14, ..) => {
+                            db.save_changes_async().await?;
+                            compare_with_database(&database, &db).await?;
+                        }
+                        (15, ..) if random.next(3) == 0 => {
+                            db.save_changes_async().await?;
+                            db = database.context();
+                            db.posts.load_async().await?;
+                            db.people.load_async().await?;
+                            db.blogs.load_async().await?;
+                            break;
+                        }
+                        (16, _, Some(post), ..) if state(&db, &post) != EntityState::Added => {
+                            db.posts.entry(&post)?.set_state(EntityState::Unchanged)?;
+                        }
+                        (17, _, Some(post), ..) if state(&db, &post) != EntityState::Added => {
+                            db.posts.entry(&post)?.reload_async().await?;
+                        }
+                        (18, _, _, Some(person), _) if state(&db, &person) != EntityState::Added => {
+                            db.people.entry(&person)?.reload_async().await?;
+                        }
+                        _ => {}
                     }
-                    (12, _, _, Some(person), _) => person.write().manager.clear(),
-                    (13, _, _, Some(person), _) => drop(db.people.remove(&person)?),
-                    (14, ..) => {
-                        db.save_changes_async().await?;
-                        compare_with_database(&database, &db).await?;
-                    }
-                    (15, ..) if random.next(3) == 0 => {
-                        db.save_changes_async().await?;
-                        db = database.context();
-                        db.posts.load_async().await?;
-                        db.people.load_async().await?;
-                        db.blogs.load_async().await?;
-                    }
-                    _ => {}
                 }
                 check(&db)?;
             }
@@ -1485,5 +1528,278 @@ async fn keys_that_can_not_follow() -> Result<()> {
     assert!(db.change_tracker().detect_changes().is_err());
     db.change_tracker().detect_changes().ok();
     assert_eq!(db.entry(&third)?.state(), EntityState::Detached);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deleted_dependent_can_get_another_principal() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let blogs = db.blogs.order_by(|b| b.blog_id).include(|b| b.posts).then_include(|p| p.comments);
+        let blogs = blogs.to_list_async().await?;
+        let [moved, replaced] = [0, 1].map(|i| blogs[0].read().posts.get(i).unwrap());
+        let comment = moved.read().comments.get(0).unwrap();
+        db.blogs.remove(&blogs[0])?;
+        assert_eq!(db.entry(&moved)?.state(), EntityState::Deleted);
+        moved.write().blog_id = 2;
+        db.change_tracker().detect_changes()?;
+        assert_eq!(db.entry(&moved)?.state(), EntityState::Modified);
+        assert_eq!(db.entry(&comment)?.state(), EntityState::Unchanged);
+        assert!(is(&moved.read().blog, &blogs[1]));
+
+        // A new post has the key of the other one, so that can't come back.
+        let post_id = replaced.read().post_id;
+        let new = db.posts.add(Post { post_id, blog_id: 2, title: "new".into(), ..Default::default() })?.entity();
+        blogs[1].write().posts.add(&replaced);
+        let error = db.change_tracker().detect_changes().unwrap_err();
+        assert!(error.message().contains("another instance with the same key value"), "{error}");
+        blogs[1].write().posts.remove(&replaced);
+        db.save_changes_async().await?;
+        assert_eq!(db.entry(&new)?.state(), EntityState::Unchanged);
+        let titles: Vec<_> = database
+            .context()
+            .posts
+            .order_by(|p| p.post_id)
+            .to_list_async()
+            .await?
+            .iter()
+            .map(|p| p.read().title.clone())
+            .collect();
+        assert_eq!(titles, ["a1", "new", "b1", "b2"]);
+    }
+    Ok(())
+}
+
+/// Two foreign keys that have a property in common.
+#[tokio::test]
+async fn foreign_keys_that_share_a_property() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Folder {
+        #[key]
+        tenant: i32,
+        #[key]
+        number: i32,
+    }
+    #[derive(Debug, Entity, Default)]
+    struct Owner {
+        #[key]
+        tenant: i32,
+        #[key]
+        number: i32,
+    }
+    #[derive(Debug, Entity, Default)]
+    struct Doc {
+        doc_id: i32,
+        tenant: i32,
+        folder_number: i32,
+        owner_number: Option<i32>,
+        #[foreign_key(tenant, folder_number)]
+        folder: Reference<Folder>,
+        #[foreign_key(tenant, owner_number)]
+        owner: Reference<Owner>,
+    }
+    #[derive(DbContext)]
+    struct Docs {
+        context: DbContext,
+        folders: DbSet<Folder>,
+        owners: DbSet<Owner>,
+        docs: DbSet<Doc>,
+    }
+    let file = TempDatabase::new();
+    let db = Docs::new(file.options())?;
+    db.database().ensure_created_async().await?;
+    for tenant in [1, 2] {
+        db.folders.add(Folder { tenant, number: 1 })?;
+        db.owners.add(Owner { tenant, number: 1 })?;
+    }
+    let doc = Doc { tenant: 1, folder_number: 1, owner_number: Some(1), ..Default::default() };
+    let doc = db.docs.add(doc)?.entity();
+    db.save_changes_async().await?;
+    assert_eq!(doc.read().owner.get().unwrap().read().tenant, 1);
+    let folder = db.folders.find_async((2, 1)).await?.unwrap();
+    doc.write().folder.set(&folder);
+    db.save_changes_async().await?;
+    assert_eq!(doc.read().tenant, 2);
+    assert_eq!(doc.read().owner.get().unwrap().read().tenant, 2);
+    // The one of the owner that isn't shared becomes null.
+    doc.write().owner.clear();
+    db.save_changes_async().await?;
+    assert_eq!((doc.read().tenant, doc.read().owner_number), (2, None));
+    assert!(is(&doc.read().folder, &folder));
+    Ok(())
+}
+
+#[tokio::test]
+async fn null_instead_of_an_unsaved_principal() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let blog = db.blogs.find_async(1).await?.unwrap();
+        let person = db.people.add(person("p"))?.entity();
+        blog.write().owner.set(&person);
+        db.change_tracker().detect_changes()?;
+        db.entry(&blog)?.property(|b| b.owner_id).set_current_value(None)?;
+        assert_eq!(db.entry(&blog)?.property(|b| b.owner_id).current_value()?, None);
+        assert!(blog.read().owner.get().is_none());
+        db.save_changes_async().await?;
+        assert_eq!(database.context().blogs.find_async(1).await?.unwrap().read().owner_id, None);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn zero_as_a_foreign_key_in_a_key() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Status {
+        #[key]
+        #[database_generated(none)]
+        id: i32,
+    }
+    #[derive(Debug, Entity, Default)]
+    struct Rule {
+        #[key]
+        status_id: i32,
+        #[key]
+        number: i32,
+        note: String,
+        status: Reference<Status>,
+    }
+    #[derive(DbContext)]
+    struct Rules {
+        context: DbContext,
+        statuses: DbSet<Status>,
+        rules: DbSet<Rule>,
+    }
+    let file = TempDatabase::new();
+    let db = Rules::new(file.options())?;
+    db.database().ensure_created_async().await?;
+    db.statuses.add(Status { id: 0 })?;
+    db.rules.add(Rule { number: 1, ..Default::default() })?;
+    db.save_changes_async().await?;
+    let db = Rules::new(file.options())?;
+    let rule = db.rules.update(Rule { number: 1, note: "b".into(), ..Default::default() })?;
+    assert_eq!(rule.state(), EntityState::Modified);
+    // This one gets its key from the status.
+    let status = Status { id: 5 };
+    let rule = db.rules.update(Rule { number: 1, status: status.into(), ..Default::default() })?;
+    assert_eq!(rule.state(), EntityState::Added);
+    db.statuses.entry(&rule.entity().read().status.get().unwrap())?.set_state(EntityState::Added)?;
+    db.save_changes_async().await?;
+    assert_eq!(rule.entity().read().status_id, 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reloading_discards_mistakes() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let post = db.posts.where_(|p| p.post_id.eq(1)).include(|p| p.blog).first_async().await?;
+        let blog = post.read().blog.get().unwrap();
+        let entry = db.entry(&post)?;
+        post.write().post_id = 99;
+        post.write().blog.clear();
+        entry.reload_async().await?;
+        assert_eq!((post.read().post_id, entry.state()), (1, EntityState::Unchanged));
+        assert!(is(&post.read().blog, &blog));
+        assert!(!db.change_tracker().has_changes()?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_item_is_replaced_by_one_with_the_same_key() -> Result<()> {
+    for database in databases().await? {
+        let db = database.context();
+        let blog = db.blogs.add(blog("a"))?.entity();
+        let tag = db.tags.add(Tag::default())?.entity();
+        let tagged = |order| PostTag { tag: (&tag).into(), order, ..Default::default() };
+        let mut new = post("1");
+        new.post_tags.add(tagged(1));
+        blog.write().posts.add(new);
+        db.save_changes_async().await?;
+        let post = blog.read().posts.get(0).unwrap();
+        post.write().post_tags.clear();
+        post.write().post_tags.add(tagged(2));
+        db.save_changes_async().await?;
+        assert_eq!(database.context().post_tags.single_async().await?.read().order, 2);
+        blog.write().posts = [Post { post_id: 1, title: "2".into(), ..Default::default() }].into();
+        db.save_changes_async().await?;
+        let other = database.context();
+        let post = other.posts.include(|p| p.blog).single_async().await?;
+        assert_eq!((post.read().title.as_str(), post.read().blog_id), ("2", 1));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repeated_save_keeps_foreign_keys_of_stored_principals() -> Result<()> {
+    for database in databases().await? {
+        let db = database.context();
+        let blog = db.blogs.add(Blog { posts: [post("1")].into(), ..Default::default() })?.entity();
+        db.save_changes_async_accepting(false).await?;
+        if database.file.is_none() {
+            continue; // It has the post already.
+        }
+        db.entry(&blog)?.set_state(EntityState::Unchanged)?;
+        db.save_changes_async().await?;
+        assert_eq!(blog.read().posts.get(0).unwrap().read().blog_id, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn undoing_puts_an_entity_back() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let desk =
+            Desk { profile: Profile { person: person("a").into(), ..Default::default() }.into(), ..Default::default() };
+        let desk = db.desks.add(desk)?.entity();
+        db.save_changes_async().await?;
+        let old = desk.read().profile.get().unwrap();
+        let new = db.profiles.add(Profile { person: person("b").into(), ..Default::default() })?.entity();
+        desk.write().profile.set(&new);
+        db.change_tracker().detect_changes()?;
+        assert_eq!(old.read().desk_id, None);
+        db.entry(&old)?.set_state(EntityState::Unchanged)?;
+        assert!(is(&desk.read().profile, &old));
+        assert!(new.read().desk.get().is_none() && new.read().desk_id.is_none());
+        db.save_changes_async().await?;
+
+        let blog = db.blogs.where_(|b| b.blog_id.eq(1)).include(|b| b.posts).single_async().await?;
+        let post = blog.read().posts.get(0).unwrap();
+        db.posts.remove(&post)?;
+        blog.write().posts.clear();
+        blog.write().posts.add(&post);
+        blog.write().posts.remove(&post);
+        db.entry(&post)?.set_state(EntityState::Unchanged)?;
+        assert!(is(&post.read().blog, &blog) && blog.read().posts.contains(&post));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_one_collection_gets_an_entity() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let blogs = db.blogs.order_by(|b| b.blog_id).include(|b| b.posts).to_list_async().await?;
+        let new = db.blogs.add(blog("new"))?.entity();
+        let post = blogs[0].read().posts.get(0).unwrap();
+        // The reference counts more than the collection.
+        post.write().blog.set(&new);
+        blogs[1].write().posts.add(&post);
+        db.change_tracker().detect_changes()?;
+        assert!(is(&post.read().blog, &new) && new.read().posts.contains(&post));
+        assert!(!blogs[0].read().posts.contains(&post) && !blogs[1].read().posts.contains(&post));
+        // So does a deletion.
+        db.posts.remove(&post)?;
+        blogs[1].write().posts.add(&post);
+        db.save_changes_async().await?;
+        assert!(!blogs[1].read().posts.contains(&post));
+        assert!(!db.change_tracker().has_changes()?);
+    }
     Ok(())
 }
