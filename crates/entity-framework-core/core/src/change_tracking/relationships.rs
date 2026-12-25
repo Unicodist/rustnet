@@ -8,7 +8,8 @@
 //! `blog.posts` has the tracked posts with that foreign key.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use hashbrown::{HashMap, HashSet};
@@ -23,9 +24,28 @@ use crate::navigation::{AnyTracked, LinkChange, Snapshot, break_cycles};
 use crate::property_set::PropertySet;
 use crate::value::DbValue;
 
-/// The relationships of an [`Entry`].
-#[derive(Debug, Default)]
-pub(crate) struct Links {
+/// The relationships of an [`Entry`]. Takes no space for an entity that can't
+/// have any.
+#[derive(Default)]
+pub(crate) struct Links(Option<Box<LinkState>>);
+
+impl Deref for Links {
+    type Target = LinkState;
+
+    fn deref(&self) -> &LinkState {
+        static NONE: LazyLock<LinkState> = LazyLock::new(LinkState::default);
+        self.0.as_deref().unwrap_or_else(|| &NONE)
+    }
+}
+
+impl DerefMut for Links {
+    fn deref_mut(&mut self) -> &mut LinkState {
+        self.0.get_or_insert_default()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LinkState {
     /// The principal's key, or `None` for null, as it was when changes were
     /// last looked for. By the position of the foreign key.
     foreign_keys: Box<[Option<Key>]>,
@@ -42,17 +62,23 @@ pub(crate) struct Links {
 
 impl Links {
     pub(super) fn new(entity_type: &EntityType) -> Self {
-        Self {
-            foreign_keys: vec![None; entity_type.foreign_keys.len()].into(),
-            navigations: entity_type.navigations.iter().map(|n| Snapshot::new(n.is_collection)).collect(),
-            ..Self::default()
+        if !entity_type.has_relationships() {
+            return Self::default();
         }
+        Self(Some(Box::new(LinkState {
+            foreign_keys: vec![None; entity_type.foreign_keys.len()].into(),
+            navigations: snapshots(entity_type),
+            ..LinkState::default()
+        })))
     }
+}
 
-    pub(super) fn navigations(&self) -> &[Snapshot] {
-        &self.navigations
-    }
+/// Of an entity whose navigations are empty.
+pub(super) fn snapshots(entity_type: &EntityType) -> Box<[Snapshot]> {
+    entity_type.navigations.iter().map(|n| Snapshot::new(n.is_collection)).collect()
+}
 
+impl LinkState {
     pub(crate) fn is_loaded(&self, navigation: usize) -> bool {
         // A reference that has a value was read.
         self.loaded.contains(navigation)
@@ -365,7 +391,7 @@ impl StateManager {
             if self.id_of(&entity).is_some() {
                 continue;
             }
-            let empty = Links::new(&entity_type).navigations;
+            let empty = snapshots(&entity_type);
             let navigations = if empty.is_empty() { Vec::new() } else { entity.changed_navigations(&empty)? };
             if visited.insert(address_of(&entity)) {
                 let principals = navigations.iter().filter(|(n, _)| entity_type.navigations[*n].is_on_dependent);
@@ -740,7 +766,7 @@ impl StateManager {
     ) -> Result<()> {
         let foreign_key = self.entries[&owner].entity_type.navigations[navigation].foreign_key.clone();
         let entity_type = self.type_of(foreign_key.dependent);
-        let navigations = entity.changed_navigations(&Links::new(entity_type).navigations)?;
+        let navigations = entity.changed_navigations(&snapshots(entity_type))?;
         let inherited = self.inherited_key(entity_type, &navigations, Some((owner, navigation)));
         let mut values = entity.values(entity_type.properties.len())?;
         if self.state_in_graph(entity, entity_type, GraphStates::DETECTED, &inherited)? == EntityState::Added {

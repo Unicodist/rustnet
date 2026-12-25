@@ -9,7 +9,7 @@ use hashbrown::HashMap;
 use rustnet_system::{Exception, ExceptionKind, Guid, Result};
 
 use crate::change_tracking::EntityState;
-use crate::change_tracking::relationships::{GraphStates, Inherited, Links, Relationships};
+use crate::change_tracking::relationships::{GraphStates, Inherited, Links, Relationships, snapshots};
 use crate::entity::{EntityCell, address_of};
 use crate::errors::{identity_conflict, key_read_only};
 use crate::metadata::{EntityType, Model, Property};
@@ -310,6 +310,9 @@ impl StateManager {
             entry.modified = entity_type.updatable.clone();
         }
         if old == state {
+            if !entity_type.has_relationships() {
+                return Ok(());
+            }
             entry.links.is_cascaded = false;
             // Ending a required relationship doesn't change the state.
             return if is_unchanged { self.restore_relationships(id) } else { self.flush_links() };
@@ -367,8 +370,7 @@ impl StateManager {
         if !entity_type.has_relationships() {
             return self.start_tracking(entity, entity_type, state, &Inherited::new()).map(drop);
         }
-        let empty = Links::new(entity_type);
-        let navigations = entity.changed_navigations(empty.navigations())?;
+        let navigations = entity.changed_navigations(&snapshots(entity_type))?;
         let inherited = self.inherited_key(entity_type, &navigations, None);
         let id = self.start_tracking(entity, entity_type, state, &inherited)?;
         self.detect_relationships(vec![id], 0)
