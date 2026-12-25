@@ -317,6 +317,8 @@ struct Text {
     /// How much of the buffer the output has already, after a flush that
     /// failed.
     flushed: usize,
+    /// An asynchronous flush is running, or stopped halfway.
+    is_flushing: bool,
     options: JsonWriterOptions,
     is_disposed: bool,
     /// Not known with `skip_validation`.
@@ -340,6 +342,7 @@ impl Text {
         Self {
             buffer: String::new(),
             flushed: 0,
+            is_flushing: false,
             options,
             is_disposed: false,
             containers: Containers::default(),
@@ -705,6 +708,14 @@ fn disposed() -> Exception {
 }
 
 #[cold]
+fn incomplete_output() -> Exception {
+    Exception::invalid_operation(
+        "An asynchronous flush failed or was canceled, so a part of the JSON text may be missing in the output. Call \
+         reset to start a new text.",
+    )
+}
+
+#[cold]
 fn within_string() -> Exception {
     Exception::invalid_operation(
         "Writing a JSON property or value before writing the final string value segment is not supported.",
@@ -750,6 +761,9 @@ impl<W: Write> Utf8JsonWriter<W> {
     pub fn flush(&mut self) -> Result<()> {
         let Some(output) = &mut self.output else { return Err(disposed()) };
         let text = &mut self.text;
+        if text.is_flushing {
+            return Err(incomplete_output());
+        }
         while let Some(rest @ [_, ..]) = text.buffer.as_bytes().get(text.flushed..) {
             match output.write(rest) {
                 Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into()),
@@ -1046,8 +1060,10 @@ impl<W: Stream> Utf8JsonWriter<W> {
     /// it, without blocking. For the overload with a `CancellationToken`, add
     /// `.with_token(&token)`.
     ///
-    /// If it fails or is canceled on the way, a part may have been written.
-    /// Nobody knows how much, so a later flush doesn't write any of it again.
+    /// If writing fails or is canceled on the way, a part of the text may be in
+    /// the stream, and nobody knows how much. It isn't written again, and every
+    /// later flush fails with `InvalidOperationException` until
+    /// [`reset`](Self::reset).
     ///
     /// ```
     /// use rustnet_io::MemoryStream;
@@ -1071,9 +1087,14 @@ impl<W: Stream> Utf8JsonWriter<W> {
         IoFuture::new(async move {
             let Some(output) = &mut self.output else { return Err(disposed()) };
             let text = &mut self.text;
+            if text.is_flushing {
+                return Err(incomplete_output());
+            }
             if text.flushed < text.buffer.len() {
                 let start = std::mem::replace(&mut text.flushed, text.buffer.len());
+                text.is_flushing = true;
                 output.write_async(&text.buffer.as_bytes()[start..]).await?;
+                text.is_flushing = false;
                 self.bytes_committed += (text.buffer.len() - start) as u64;
             }
             text.buffer.clear();

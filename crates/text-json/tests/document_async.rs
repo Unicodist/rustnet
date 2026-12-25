@@ -201,9 +201,23 @@ async fn a_flush_that_stops_halfway() {
         let kind = if then == Then::Fails { ExceptionKind::IOException } else { ExceptionKind::TaskCanceledException };
         assert_eq!(result.unwrap_err().kind(), &kind);
         assert_eq!((writer.bytes_pending(), writer.bytes_committed()), (0, 0));
-        // Would panic if it still had something to write.
+        // Later text would come after a hole.
+        writer.write_comment_value("x").unwrap();
+        assert_eq!(writer.flush_async().await.unwrap_err().kind(), &ExceptionKind::InvalidOperationException);
+        assert_eq!(writer.flush().unwrap_err().kind(), &ExceptionKind::InvalidOperationException);
+        // Would panic if it wrote anything.
         drop(writer);
         assert_eq!(stream.text(), "\"abc");
+
+        stream.then = Then::Hangs;
+        let mut writer = Utf8JsonWriter::new(&mut stream);
+        writer.write_null_value().unwrap();
+        let timeout = tokio::time::timeout(std::time::Duration::from_millis(5), writer.flush_async());
+        assert!(timeout.await.is_err());
+        writer.reset().unwrap();
+        writer.flush_async().await.unwrap();
+        drop(writer);
+        assert_eq!(stream.text(), "\"abcnu");
     }
 
     // Canceled before it starts, nothing is lost.
