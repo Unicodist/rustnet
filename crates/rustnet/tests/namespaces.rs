@@ -393,3 +393,27 @@ async fn npgsql_entity_framework_core_postgresql() -> rustnet::system::Result<()
     assert!(query.contains("FROM \"products\""));
     Ok(())
 }
+
+#[cfg(feature = "aspnetcore-mvc-testing")]
+#[tokio::test]
+async fn microsoft_asp_net_core_mvc_testing() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::asp_net_core::builder::{IEndpointRouteBuilder, WebApplication};
+    use rustnet::microsoft::asp_net_core::mvc::testing::WebApplicationFactory;
+    use rustnet::microsoft::asp_net_core::test_host::{HostBuilderTestServerExtensions, WebHostBuilderExtensions};
+
+    let mut builder = WebApplication::create_builder();
+    builder.web_host().use_test_server();
+    let app = builder.build()?;
+    app.map_get("/", || "server");
+    app.start_async().await?;
+    assert_eq!(app.get_test_client()?.get_string_async("/").await?, "server");
+    app.stop_async().await?;
+
+    let factory = WebApplicationFactory::new(|| {
+        let app = WebApplication::create()?;
+        app.map_get("/", || "factory");
+        app.run()
+    });
+    assert_eq!(factory.create_client()?.get_string_async("/").await?, "factory");
+    factory.dispose_async().await
+}

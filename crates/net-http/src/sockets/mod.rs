@@ -13,7 +13,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::header::{self, HeaderMap, HeaderName, HeaderValue};
+use http::header::{self, HeaderMap, HeaderValue};
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
@@ -35,10 +35,10 @@ use crate::CookieContainer;
 use crate::content::{BoxBody, HttpContent, RequestBody, wrap_stream_copy};
 use crate::error::{HttpRequestError, http_io_exception, http_request_exception};
 use crate::handler::{HttpFuture, HttpMessageHandler};
-use crate::headers::{HttpContentHeaders, HttpResponseHeaders, decode, is_content_header, lookup_known};
+use crate::headers::{HttpContentHeaders, decode, lookup_known};
 use crate::proxy::{self, IWebProxy, ProxyRoute};
 use crate::util::{cancellable, split_zone};
-use crate::{HttpMethod, HttpRequestMessage, HttpResponseMessage, HttpStatusCode, HttpVersion, HttpVersionPolicy};
+use crate::{HttpMethod, HttpRequestMessage, HttpResponseMessage, HttpVersionPolicy};
 
 type HyperClient = Client<Connector, RequestBody>;
 
@@ -676,31 +676,11 @@ impl State {
         response: http::Response<Incoming>,
         permit: Option<Arc<OwnedSemaphorePermit>>,
     ) -> HttpResponseMessage {
-        let (parts, body) = response.into_parts();
-        let mut message = HttpResponseMessage::with_status(HttpStatusCode::from(parts.status));
-        message.version = match parts.version {
-            http::Version::HTTP_09 => Version::from_major_minor(0, 9),
-            http::Version::HTTP_10 => HttpVersion::VERSION10,
-            http::Version::HTTP_2 => HttpVersion::VERSION20,
-            http::Version::HTTP_3 => HttpVersion::VERSION30,
-            _ => HttpVersion::VERSION11,
-        };
+        let (mut parts, body) = response.into_parts();
+        let mut content_headers = HeaderMap::new();
+        let mut message = HttpResponseMessage::from_parts(&mut parts, &mut content_headers);
         if let Some(reason) = parts.extensions.get::<hyper::ext::ReasonPhrase>() {
             message.set_reason_phrase(Some(String::from_utf8_lossy(reason.as_bytes()).into_owned()));
-        }
-        let mut response_headers = HeaderMap::with_capacity(parts.headers.len());
-        let mut content_headers = HeaderMap::new();
-        let mut current: Option<HeaderName> = None;
-        for (name, value) in parts.headers {
-            if let Some(name) = name {
-                current = Some(name);
-            }
-            let name = current.clone().expect("the first entry has a name");
-            if is_content_header(name.as_str()) {
-                content_headers.append(name, value);
-            } else {
-                response_headers.append(name, value);
-            }
         }
         let mut body: BoxBody = ResponseBody { inner: body, _permit: permit }.boxed_unsync();
         let decoder = content_headers
@@ -715,7 +695,6 @@ impl State {
             remove_last_encoding(&mut content_headers);
             content_headers.remove(header::CONTENT_LENGTH);
         }
-        message.headers = HttpResponseHeaders::from_map(response_headers);
         message.content = HttpContent::streaming(body, HttpContentHeaders::from_map(content_headers));
         message
     }
@@ -756,7 +735,7 @@ fn remove_last_encoding(headers: &mut HeaderMap) {
 
 /// Copies headers, joining repeated ones into a single line with the
 /// separator .NET uses (`, `, or ` ` for `User-Agent`, `; ` for `Cookie`).
-fn coalesce_into(out: &mut HeaderMap, from: &HeaderMap) {
+pub(crate) fn coalesce_into(out: &mut HeaderMap, from: &HeaderMap) {
     for name in from.keys() {
         let mut values = from.get_all(name).iter();
         let first = values.next().expect("keys have values");

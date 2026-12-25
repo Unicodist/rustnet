@@ -131,6 +131,8 @@ container.
 | [`rustnet-aspnetcore-authentication-jwt-bearer`](crates/aspnetcore/authentication-jwt-bearer) | `Microsoft.AspNetCore.Authentication.JwtBearer` | `add_jwt_bearer()`, `JwtBearerEvents` (feature `aspnetcore-jwt-bearer`, with `rustnet-identity-model`) |
 | [`rustnet-aspnetcore-data-protection`](crates/aspnetcore/data-protection) | `Microsoft.AspNetCore.DataProtection` | `add_data_protection()`, `IDataProtector`, time-limited data, keys that rotate by themselves and can be shared with .NET (feature `aspnetcore-data-protection`) |
 | [`rustnet-identity-model`](crates/identity-model) | `Microsoft.IdentityModel.Tokens`, `.JsonWebTokens` | `JsonWebTokenHandler` creates and validates JWTs; HMAC, RSA and ECDSA keys, JSON Web Keys |
+| [`rustnet-aspnetcore-test-host`](crates/aspnetcore/test-host) | `Microsoft.AspNetCore.TestHost` | `TestServer`: runs a web application in memory, without a port (feature `aspnetcore-test-host`) |
+| [`rustnet-aspnetcore-mvc-testing`](crates/aspnetcore/mvc-testing) | `Microsoft.AspNetCore.Mvc.Testing` | `WebApplicationFactory`: tests a whole application from its `main` function (feature `aspnetcore-mvc-testing`) |
 | [`rustnet-security-claims`](crates/security-claims) | `System.Security.Claims` | `ClaimsPrincipal`, `ClaimsIdentity`, `Claim` (with `aspnetcore`) |
 | [`rustnet-x509-certificates`](crates/x509-certificates) | `System.Security.Cryptography.X509Certificates` | `X509Certificate2`, `X509CertificateLoader`: certificates and keys from PEM and PKCS#12 files (feature `x509-certificates`) |
 

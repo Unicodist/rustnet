@@ -2217,6 +2217,8 @@ dependencies = [
  "rustnet-aspnetcore",
  "rustnet-aspnetcore-authentication-jwt-bearer",
  "rustnet-aspnetcore-data-protection",
+ "rustnet-aspnetcore-mvc-testing",
+ "rustnet-aspnetcore-test-host",
  "rustnet-collections",
  "rustnet-collections-concurrent",
  "rustnet-collections-immutable",
@@ -2494,6 +2496,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnet-aspnetcore-mvc-testing"
+version = "0.1.0"
+dependencies = [
+ "parking_lot",
+ "rustnet-aspnetcore",
+ "rustnet-aspnetcore-test-host",
+ "rustnet-extensions-hosting",
+ "rustnet-net-http",
+ "rustnet-net-http-json",
+ "rustnet-system",
+ "rustnet-threading",
+ "rustnet-uri",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "rustnet-aspnetcore-routing"
 version = "0.1.0"
 dependencies = [
@@ -2566,6 +2585,31 @@ dependencies = [
  "rustnet-system",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-test-host"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "http",
+ "http-body",
+ "http-body-util",
+ "parking_lot",
+ "rustnet-aspnetcore",
+ "rustnet-aspnetcore-http",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-hosting-abstractions",
+ "rustnet-net-http",
+ "rustnet-net-http-json",
+ "rustnet-system",
+ "rustnet-threading",
+ "rustnet-uri",
+ "serde",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

@@ -10,7 +10,7 @@
 //! `logging-configuration` and `text-json` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, `efcore-postgresql`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
 //! the generic host, `file-providers` and `health-checks` add those extensions, and `aspnetcore` adds
-//! `WebApplication`, minimal APIs and static files, with `x509-certificates`), so an
+//! `WebApplication`, minimal APIs and static files, with `x509-certificates` (and `aspnetcore-mvc-testing` for tests)), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -397,6 +397,17 @@ pub mod microsoft {
                 ParameterDescriptor, api_controller, filter, service_filter, type_filter,
             };
 
+            /// `Microsoft.AspNetCore.Mvc.Testing`: tests of a whole
+            /// application, in memory. Needs the feature
+            /// `aspnetcore-mvc-testing`.
+            #[cfg(feature = "aspnetcore-mvc-testing")]
+            pub mod testing {
+                pub use rustnet_aspnetcore_mvc_testing::{
+                    EntryPoint, EntryPointResult, WebApplicationFactory, WebApplicationFactoryClientOptions,
+                    WebHostBuilder, handlers,
+                };
+            }
+
             /// `Microsoft.AspNetCore.Mvc.Filters`
             pub mod filters {
                 pub use rustnet_aspnetcore::{
@@ -416,6 +427,16 @@ pub mod microsoft {
                 DefaultFilesOptions, FileExtensionContentTypeProvider, FileServerOptions, IContentTypeProvider,
                 PrepareResponse, PrepareResponseAsync, StaticFileOptions, StaticFileResponseContext,
                 StaticFilesApplicationBuilderExtensions, StaticFilesEndpointRouteBuilderExtensions,
+            };
+        }
+
+        /// `Microsoft.AspNetCore.TestHost`: a server in memory, for tests.
+        /// Needs the feature `aspnetcore-test-host`.
+        #[cfg(feature = "aspnetcore-test-host")]
+        pub mod test_host {
+            pub use rustnet_aspnetcore_test_host::{
+                ClientHandler, HostBuilderTestServerExtensions, RequestBuilder, TestServer, TestServerOptions,
+                WebHostBuilderExtensions,
             };
         }
 
@@ -640,10 +661,16 @@ pub mod prelude {
         ProblemDetailsServiceCollectionExtensions, RequestDelegate, Results, SameSiteMode, SendFileResponseExtensions,
         StatusCodes,
     };
+    #[cfg(feature = "aspnetcore-mvc-testing")]
+    pub use crate::microsoft::asp_net_core::mvc::testing::{WebApplicationFactory, WebApplicationFactoryClientOptions};
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::mvc::{
         ActionResult, FromBody, FromHeader, FromQuery, FromRoute, FromServices, MvcServiceCollectionExtensions,
         api_controller,
+    };
+    #[cfg(feature = "aspnetcore-test-host")]
+    pub use crate::microsoft::asp_net_core::test_host::{
+        HostBuilderTestServerExtensions, TestServer, WebHostBuilderExtensions,
     };
     #[cfg(feature = "efcore-in-memory")]
     pub use crate::microsoft::entity_framework_core::InMemoryDbContextOptionsExtensions;

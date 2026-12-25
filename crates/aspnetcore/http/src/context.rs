@@ -54,7 +54,7 @@ struct Inner {
     response: Mutex<ResponseState>,
     /// `Items` and `Features`.
     entries: Mutex<Vec<(EntryKey, Arc<dyn Any + Send + Sync>)>>,
-    connection: Arc<ConnectionInfo>,
+    connection: Mutex<Arc<ConnectionInfo>>,
     request_number: u64,
     services: ServiceScopes,
     /// Which of `services` is in use, and how many there are after the first.
@@ -94,6 +94,8 @@ pub(crate) struct ResponseState {
     pub started: bool,
     /// The response failed after it started, so it must not look complete.
     pub failed: bool,
+    /// Why, when the server wants to know instead of having it logged.
+    pub exception: Option<Exception>,
     /// Nobody will read the body: a `HEAD` request or a lost connection.
     pub discard: bool,
     /// Total body bytes written, and the `Content-Length` they must match.
@@ -292,6 +294,7 @@ impl HttpContext {
                     headers: HeaderMap::new(),
                     started: false,
                     failed: false,
+                    exception: None,
                     discard,
                     written: 0,
                     declared_length: None,
@@ -303,7 +306,7 @@ impl HttpContext {
                     server: None,
                 }),
                 entries: Mutex::new(Vec::new()),
-                connection,
+                connection: Mutex::new(connection),
                 request_number,
                 services: ServiceScopes::default(),
                 current_scope: AtomicUsize::new(0),
@@ -333,15 +336,22 @@ impl HttpContext {
         HttpResponse { context: self.clone() }
     }
 
-    /// `Connection`
-    pub fn connection(&self) -> &ConnectionInfo {
-        &self.inner.connection
+    /// `Connection`: a snapshot. Use [`set_connection`](Self::set_connection)
+    /// to change it.
+    pub fn connection(&self) -> Arc<ConnectionInfo> {
+        self.inner.connection.lock().clone()
+    }
+
+    /// `Connection.RemoteIpAddress = address` and so on, for tests and for
+    /// middleware that knows the client's address better than the server.
+    pub fn set_connection(&self, connection: ConnectionInfo) {
+        *self.inner.connection.lock() = Arc::new(connection);
     }
 
     /// `TraceIdentifier`: identifies the request in logs, as
     /// `{connection id}:{request number}`.
     pub fn trace_identifier(&self) -> String {
-        format!("{}:{:08X}", self.inner.connection.id, self.inner.request_number)
+        format!("{}:{:08X}", self.inner.connection.lock().id, self.inner.request_number)
     }
 
     /// `RequestServices`: the request's own service scope, created on first
@@ -378,6 +388,13 @@ impl HttpContext {
             source.cancel();
         }
         source.token()
+    }
+
+    /// The exception that ended a request started with
+    /// [`HostingApplication::process_context`](crate::HostingApplication::process_context),
+    /// once.
+    pub fn take_unhandled_exception(&self) -> Option<Exception> {
+        self.lock_response().exception.take()
     }
 
     pub(crate) fn is_aborted(&self) -> bool {

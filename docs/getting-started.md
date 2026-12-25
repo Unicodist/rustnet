@@ -243,6 +243,32 @@ There are more samples in `crates/rustnet/examples/`. Run them from the repo wit
 `cargo run --example web_api_auth --features aspnetcore-jwt-bearer`,
 or `cargo run --example web_api_cookies --features aspnetcore-data-protection`.
 
+### Testing a web API
+
+`WebApplicationFactory` starts an application from its own `main` function, in memory, as in .NET. Add it for
+tests only with `rustnet add package Microsoft.AspNetCore.Mvc.Testing --dev`, then write tests at the end of
+`src/main.rs`:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustnet::system::net::http::json::HttpClientJsonExtensions;
+
+    #[tokio::test]
+    async fn forecasts_five_days() -> Result<()> {
+        let factory = WebApplicationFactory::new(main);
+        let client = factory.create_client()?;
+        let forecast: Vec<serde_json::Value> = client.get_from_json_async("/weatherforecast").await?;
+        assert_eq!(forecast.len(), 5);
+        Ok(())
+    }
+}
+```
+
+This one also needs `cargo add --dev serde_json` and `cargo add --dev tokio --features macros,rt`.
+`crates/rustnet/examples/web_api_testing.rs` shows how to replace services and settings.
+
 ## 6. HTTPS on localhost
 
 A web app (`rustnet new webapi`) serves HTTPS on any `https://` address. On `localhost` it uses a development

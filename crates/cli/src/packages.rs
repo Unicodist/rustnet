@@ -84,6 +84,8 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.AspNetCore.DataProtection", "aspnetcore-data-protection"),
     ("Microsoft.AspNetCore.DataProtection.Abstractions", "aspnetcore-data-protection"),
     ("Microsoft.AspNetCore.DataProtection.Extensions", "aspnetcore-data-protection"),
+    ("Microsoft.AspNetCore.TestHost", "aspnetcore-test-host"),
+    ("Microsoft.AspNetCore.Mvc.Testing", "aspnetcore-mvc-testing"),
     ("Microsoft.IdentityModel.Tokens", "aspnetcore-jwt-bearer"),
     ("Microsoft.IdentityModel.JsonWebTokens", "aspnetcore-jwt-bearer"),
 ];
@@ -153,6 +155,8 @@ const IMPLIED_FEATURES: &[(&str, &[&str])] = &[
     ("aspnetcore", &["hosting", "json", "file-providers", "health-checks", "x509-certificates"]),
     ("aspnetcore-jwt-bearer", &["aspnetcore"]),
     ("aspnetcore-data-protection", &["aspnetcore"]),
+    ("aspnetcore-test-host", &["aspnetcore", "http-json"]),
+    ("aspnetcore-mvc-testing", &["aspnetcore-test-host"]),
 ];
 
 /// The rustnet feature for a .NET package name (case-insensitive).

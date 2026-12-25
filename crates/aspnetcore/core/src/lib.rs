@@ -44,6 +44,7 @@
 //! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
 //! | `builder.Services.AddCors()`, `app.UseCors()`, `RequireCors()` | [`CorsServiceCollectionExtensions`], [`CorsMiddlewareExtensions`], [`CorsEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
+//! | `WebApplicationFactory<Program>`, `UseTestServer()` | crates `rustnet-aspnetcore-mvc-testing` and `rustnet-aspnetcore-test-host` |
 //!
 //! ## Addresses
 //!
@@ -159,6 +160,8 @@
 mod application;
 mod builder;
 mod environment;
+#[doc(hidden)]
+pub mod host_factory;
 mod web_host_service;
 
 pub use application::{ServerAddresses, WebApplication};

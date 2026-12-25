@@ -3,6 +3,7 @@
 use crate::WebApplication;
 use crate::application::Parts;
 use crate::environment::{WEB_ROOT_KEY, WebHostEnvironment, WebRoot};
+use crate::host_factory;
 use crate::web_host_service::{GenericWebHostService, Pipeline};
 use rustnet_aspnetcore_authentication::{AuthenticationBuilder, AuthenticationServiceCollectionExtensions};
 use rustnet_aspnetcore_http::IServer;
@@ -68,6 +69,7 @@ impl WebApplicationBuilder {
     pub(crate) fn new(options: WebApplicationOptions) -> Self {
         let WebApplicationOptions { args, environment_name, application_name, content_root_path, web_root_path } =
             options;
+        let args = host_factory::arguments(args);
         let mut configuration = ConfigurationManager::new();
         configuration.add_environment_variables_with_prefix("ASPNETCORE_");
         let mut host = HostApplicationBuilder::with_settings(HostApplicationBuilderSettings {
@@ -112,7 +114,15 @@ impl WebApplicationBuilder {
 
     /// `Build()`: builds the application. Fails if a configuration source
     /// failed to load or, in Development, if a service can't be created.
-    pub fn build(self) -> Result<WebApplication> {
+    pub fn build(mut self) -> Result<WebApplication> {
+        let Some(interceptor) = host_factory::take() else { return self.build_application() };
+        (interceptor.building)(&mut self)?;
+        let application = self.build_application()?;
+        (interceptor.built)(&application);
+        Ok(application)
+    }
+
+    fn build_application(self) -> Result<WebApplication> {
         let mut host = self.host;
         let pipeline = Arc::new(Pipeline::default());
         let configuration = host.configuration.as_configuration();

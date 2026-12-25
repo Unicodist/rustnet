@@ -164,6 +164,12 @@ aspnetcore-jwt-bearer = ["aspnetcore", "dep:rustnet-aspnetcore-authentication-jw
 ## `Microsoft.AspNetCore.DataProtection`: `add_data_protection()`, for data that only the application
 ## can read and make, such as cookies; implies `aspnetcore`
 aspnetcore-data-protection = ["aspnetcore", "dep:rustnet-aspnetcore-data-protection"]
+## `Microsoft.AspNetCore.TestHost`: `TestServer`, which runs a web application in memory, for tests;
+## implies `aspnetcore` and `http-json`
+aspnetcore-test-host = ["aspnetcore", "http-json", "dep:rustnet-aspnetcore-test-host"]
+## `Microsoft.AspNetCore.Mvc.Testing`: `WebApplicationFactory`, which starts one from its `main`
+## function; implies `aspnetcore-test-host`. For `[dev-dependencies]`
+aspnetcore-mvc-testing = ["aspnetcore-test-host", "dep:rustnet-aspnetcore-mvc-testing"]
 ## Browser randomness for `Guid` on `wasm32-unknown-unknown` (see rustnet-system).
 wasm_js = ["rustnet-system/wasm_js"]
 
@@ -210,6 +216,8 @@ rustnet-aspnetcore = { workspace = true, optional = true }
 rustnet-x509-certificates = { workspace = true, optional = true }
 rustnet-aspnetcore-authentication-jwt-bearer = { workspace = true, optional = true }
 rustnet-aspnetcore-data-protection = { workspace = true, optional = true }
+rustnet-aspnetcore-mvc-testing = { workspace = true, optional = true }
+rustnet-aspnetcore-test-host = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
@@ -381,6 +389,11 @@ required-features = ["aspnetcore-jwt-bearer"]
 [[example]]
 name = "web_api_cookies"
 required-features = ["aspnetcore-data-protection"]
+
+[[example]]
+name = "web_api_testing"
+required-features = ["aspnetcore-mvc-testing"]
+test = true
 
 [[bench]]
 name = "aspnetcore_auth"
