@@ -2418,6 +2418,7 @@ dependencies = [
  "http",
  "http-body-util",
  "inventory",
+ "parking_lot",
  "rustnet-aspnetcore-http",
  "rustnet-aspnetcore-mvc-macros",
  "rustnet-aspnetcore-routing",

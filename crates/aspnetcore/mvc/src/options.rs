@@ -1,5 +1,6 @@
 //! `AddControllers` and `ApiBehaviorOptions`.
 
+use crate::FilterCollection;
 use rustnet_aspnetcore_http::{HttpContext, HttpResult, HttpValidationProblemDetails};
 use rustnet_extensions_dependency_injection_abstractions::ServiceCollection;
 use rustnet_extensions_options::OptionsServiceCollectionExtensions;
@@ -30,17 +31,57 @@ impl fmt::Debug for ApiBehaviorOptions {
     }
 }
 
+/// `MvcOptions`: what applies to every controller. Set them with
+/// [`add_controllers_with`](MvcServiceCollectionExtensions::add_controllers_with).
+#[derive(Debug, Clone, Default)]
+pub struct MvcOptions {
+    /// `Filters`: the filters of every action.
+    pub filters: FilterCollection,
+}
+
 /// `MvcServiceCollectionExtensions`
 pub trait MvcServiceCollectionExtensions {
     /// `AddControllers()`: the services of API controllers, and a builder to
     /// configure them with.
     fn add_controllers(&mut self) -> IMvcBuilder<'_>;
+
+    /// `AddControllers(options => ...)`
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_mvc::*;
+    /// use rustnet_extensions_dependency_injection_abstractions::ServiceCollection;
+    ///
+    /// struct NoStore;
+    ///
+    /// impl IResultFilter for NoStore {
+    ///     fn on_result_executing(&self, context: &mut ResultExecutingContext) -> rustnet_system::Result<()> {
+    ///         context.http_context.response().headers().set("Cache-Control", "no-store")
+    ///     }
+    /// }
+    ///
+    /// let mut services = ServiceCollection::new();
+    /// services.add_controllers_with(|options| {
+    ///     options.filters.add(NoStore);
+    /// });
+    /// ```
+    fn add_controllers_with<F>(&mut self, configure: F) -> IMvcBuilder<'_>
+    where
+        F: Fn(&mut MvcOptions) + Send + Sync + 'static;
 }
 
 impl MvcServiceCollectionExtensions for ServiceCollection {
     fn add_controllers(&mut self) -> IMvcBuilder<'_> {
         self.add_options::<ApiBehaviorOptions>();
+        self.add_options::<MvcOptions>();
         IMvcBuilder { services: self }
+    }
+
+    fn add_controllers_with<F>(&mut self, configure: F) -> IMvcBuilder<'_>
+    where
+        F: Fn(&mut MvcOptions) + Send + Sync + 'static,
+    {
+        self.configure::<MvcOptions>(configure);
+        self.add_controllers()
     }
 }
 

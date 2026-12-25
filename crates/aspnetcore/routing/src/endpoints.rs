@@ -1,10 +1,12 @@
 //! `IEndpointRouteBuilder`, route groups and endpoint conventions.
 
-use crate::binding::IRouteHandler;
+use crate::binding::{IRouteHandler, NoServices};
+use crate::filters::{EndpointBuild, EndpointFilterFactory, RequestDelegateFactory, handler_factory};
 use crate::matcher::{Matcher, Route};
 use crate::{RouteOptions, RoutePattern};
 use parking_lot::Mutex;
 use rustnet_aspnetcore_http::{Endpoint, EndpointMetadataCollection, RequestDelegate};
+use rustnet_extensions_dependency_injection_abstractions::IServiceProvider;
 use rustnet_system::{Exception, Result};
 use std::collections::HashSet;
 use std::fmt;
@@ -42,7 +44,7 @@ struct Entry {
     methods: Option<Vec<String>>,
     order: i32,
     /// An error is reported when the application starts.
-    request_delegate: Result<RequestDelegate>,
+    request_delegate: Result<RequestDelegateFactory>,
     body_parameters: usize,
     conventions: Arc<Conventions>,
 }
@@ -63,6 +65,13 @@ struct ConventionState {
     metadata: EndpointMetadataCollection,
     display_name: Option<String>,
     order: Option<i32>,
+    filters: Vec<EndpointFilterFactory>,
+}
+
+impl Conventions {
+    pub(crate) fn add_filter(&self, filter: EndpointFilterFactory) {
+        self.state.lock().filters.push(filter);
+    }
 }
 
 impl EndpointDataSource {
@@ -78,16 +87,19 @@ impl EndpointDataSource {
 
     /// `Endpoints`: builds the endpoints. Fails on a malformed template or
     /// a handler that reads the body twice.
+    ///
+    /// The application builds its own when it starts. These are for looking
+    /// at: filters that need the application's services don't find them.
     pub fn endpoints(&self) -> Result<Vec<Arc<Endpoint>>> {
-        Ok(self.routes()?.into_iter().map(|route| route.endpoint).collect())
+        Ok(self.routes(&NoServices)?.into_iter().map(|route| route.endpoint).collect())
     }
 
-    fn routes(&self) -> Result<Vec<Route>> {
-        self.entries.lock().iter().map(Entry::build).collect()
+    fn routes(&self, services: &dyn IServiceProvider) -> Result<Vec<Route>> {
+        self.entries.lock().iter().map(|entry| entry.build(services)).collect()
     }
 
-    pub(crate) fn matcher(&self, options: &RouteOptions) -> Result<Matcher> {
-        Matcher::new(self.routes()?, options)
+    pub(crate) fn matcher(&self, options: &RouteOptions, services: &dyn IServiceProvider) -> Result<Matcher> {
+        Matcher::new(self.routes(services)?, options)
     }
 }
 
@@ -98,7 +110,7 @@ impl fmt::Debug for EndpointDataSource {
 }
 
 impl Entry {
-    fn build(&self) -> Result<Route> {
+    fn build(&self, services: &dyn IServiceProvider) -> Result<Route> {
         let mut text = String::new();
         for part in self.prefixes.iter().map(|group| &group.prefix).chain([&self.pattern]) {
             // `RoutePatternFactory.Combine`: one slash between the parts.
@@ -132,11 +144,13 @@ impl Entry {
             metadata.add(HttpMethodMetadata(methods.clone()));
         }
         let (mut display_name, mut order) = (None, None);
+        let mut filters = Vec::new();
         for conventions in self.prefixes.iter().map(|group| &group.conventions).chain([&self.conventions]) {
             let state = conventions.state.lock();
             metadata.extend(&state.metadata);
             display_name = state.display_name.clone().or(display_name);
             order = state.order.or(order);
+            filters.extend(state.filters.iter().cloned());
         }
         let display_name = display_name.unwrap_or_else(|| match &self.methods {
             Some(methods) => format!("HTTP: {} {text}", methods.join(", ")),
@@ -147,7 +161,8 @@ impl Entry {
                 "The handler of '{display_name}' has more than one parameter that reads the request body."
             )));
         }
-        let endpoint = Endpoint::new(Some(self.request_delegate.clone()?), metadata, display_name);
+        let request_delegate = self.request_delegate.clone()?(&EndpointBuild { services, filters })?;
+        let endpoint = Endpoint::new(Some(request_delegate), metadata, display_name);
         Ok(Route {
             pattern,
             methods: self.methods.clone(),
@@ -254,18 +269,32 @@ impl EndpointRoutes {
         order: i32,
         request_delegate: Result<RequestDelegate>,
     ) -> RouteHandlerBuilder {
-        self.add_entry(pattern, methods, order, request_delegate, 0)
+        let factory = request_delegate
+            .map(|delegate| -> RequestDelegateFactory { Arc::new(move |build| Ok(build.request_delegate(&delegate))) });
+        self.add_entry(pattern, methods, order, factory, 0)
     }
 
-    fn add(
+    /// Like [`add_delegate`](Self::add_delegate), for a delegate that runs
+    /// the endpoint's filters itself.
+    #[doc(hidden)]
+    pub fn add_delegate_factory(
         &self,
         pattern: &str,
         methods: Option<Vec<String>>,
         order: i32,
-        request_delegate: RequestDelegate,
-        body_parameters: usize,
+        factory: Result<RequestDelegateFactory>,
     ) -> RouteHandlerBuilder {
-        self.add_entry(pattern, methods, order, Ok(request_delegate), body_parameters)
+        self.add_entry(pattern, methods, order, factory, 0)
+    }
+
+    fn add<M, H: IRouteHandler<M>>(
+        &self,
+        pattern: &str,
+        methods: Option<Vec<String>>,
+        order: i32,
+        handler: H,
+    ) -> RouteHandlerBuilder {
+        self.add_entry(pattern, methods, order, Ok(handler_factory(handler)), H::BODY_PARAMETERS)
     }
 
     fn add_entry(
@@ -273,7 +302,7 @@ impl EndpointRoutes {
         pattern: &str,
         methods: Option<Vec<String>>,
         order: i32,
-        request_delegate: Result<RequestDelegate>,
+        request_delegate: Result<RequestDelegateFactory>,
         body_parameters: usize,
     ) -> RouteHandlerBuilder {
         let conventions = Arc::<Conventions>::default();
@@ -353,7 +382,7 @@ pub trait IEndpointRouteBuilder {
         handler: H,
     ) -> RouteHandlerBuilder {
         let methods = methods.into_iter().map(str::to_ascii_uppercase).collect();
-        self.routes().add(pattern, Some(methods), 0, handler.into_request_delegate(), H::BODY_PARAMETERS)
+        self.routes().add(pattern, Some(methods), 0, handler)
     }
 
     map_method! {
@@ -366,7 +395,7 @@ pub trait IEndpointRouteBuilder {
 
     /// `Map(pattern, handler)`: an endpoint for every method.
     fn map<M, H: IRouteHandler<M>>(&self, pattern: &str, handler: H) -> RouteHandlerBuilder {
-        self.routes().add(pattern, None, 0, handler.into_request_delegate(), H::BODY_PARAMETERS)
+        self.routes().add(pattern, None, 0, handler)
     }
 
     /// `MapFallback(handler)`: handles requests no other endpoint matches,
@@ -377,7 +406,7 @@ pub trait IEndpointRouteBuilder {
 
     /// `MapFallback(pattern, handler)`
     fn map_fallback_with_pattern<M, H: IRouteHandler<M>>(&self, pattern: &str, handler: H) -> RouteHandlerBuilder {
-        let builder = self.routes().add(pattern, None, i32::MAX, handler.into_request_delegate(), H::BODY_PARAMETERS);
+        let builder = self.routes().add(pattern, None, i32::MAX, handler);
         builder.with_display_name(format!("Fallback {pattern}"));
         builder
     }
