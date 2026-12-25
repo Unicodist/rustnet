@@ -3,13 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use hashbrown::HashMap;
 use rustnet_system::{Exception, ExceptionKind, Guid, Result};
 
 use crate::change_tracking::EntityState;
-use crate::change_tracking::relationships::{GraphStates, Inherited, Links, Relationships, snapshots};
+use crate::change_tracking::relationships::{BRIEFLY, GraphStates, Inherited, Links, Relationships, snapshots};
 use crate::entity::{EntityCell, address_of};
 use crate::errors::{identity_conflict, key_read_only};
 use crate::metadata::{EntityType, Model, Property};
@@ -210,7 +209,7 @@ impl StateManager {
         self.relate(ids, 0)?;
         // Everything is tracked. Navigations of entities that are borrowed
         // change when changes are looked for next.
-        let _ = self.flush_links_within(Duration::from_millis(10));
+        let _ = self.flush_links_within(BRIEFLY);
         Ok(())
     }
 
@@ -230,7 +229,15 @@ impl StateManager {
             self.attach(entity.clone(), entity_type, EntityState::Unchanged)?;
         }
         let target = if initial == EntityState::Added { EntityState::Detached } else { EntityState::Deleted };
-        self.set_state(entity, entity_type, target, CurrentValues::Reject)
+        let outcome = self.set_state(entity.clone(), entity_type, target, CurrentValues::Reject);
+        if let (Err(_), EntityState::Detached, Some(&id)) =
+            (&outcome, initial, self.by_address.get(&address_of(&entity)))
+        {
+            // It wasn't tracked before, so it can't stay.
+            self.remove_entry(id);
+            let _ = self.flush_links_within(BRIEFLY);
+        }
+        outcome
     }
 
     /// `InternalEntityEntry.SetEntityState`
@@ -327,6 +334,14 @@ impl StateManager {
                         entry.temporary.clear();
                     }
                     _ => {}
+                }
+                // It refers to an unsaved entity, which isn't a value that the
+                // row can have, so it refers to its old one again.
+                let is_unsaved = |index: &usize| !entity_type.key_set.contains(*index);
+                let unsaved: Vec<_> = entry.temporary.iter().map(|(index, _)| *index).filter(is_unsaved).collect();
+                if !unsaved.is_empty() {
+                    entry.entity.set_values(&mut unsaved.iter().map(|index| (*index, &entry.original[*index])))?;
+                    entry.temporary.retain(|(index, _)| !is_unsaved(index));
                 }
                 entry.modified.clear();
             }

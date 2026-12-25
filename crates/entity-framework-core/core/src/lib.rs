@@ -119,9 +119,11 @@
 //! guard of `read()` or `write()` while you call a method of the context.
 //!
 //! Entities that refer to each other are freed when their context is dropped.
-//! In a circle, one link becomes weak then. If you go on using such entities,
-//! keep all of them that you need, and not only one. A circle of entities that
-//! no context has ever tracked isn't freed; empty one of the navigations.
+//! In a circle, one link becomes weak then. The entities that you hold keep
+//! what they refer to: every post of a list still has its blog. But a post that
+//! you drop can disappear from `blog.posts` of a blog that you hold, so keep
+//! all entities that you need. A circle of entities that no context has ever
+//! tracked isn't freed; empty one of the navigations.
 //!
 //! ## Mistakes are compile errors
 //!

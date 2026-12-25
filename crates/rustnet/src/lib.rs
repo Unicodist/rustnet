@@ -6,9 +6,9 @@
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
 //! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `numerics`, `dependency-injection`, `options`, `configuration` with its JSON,
-//! environment-variable and command-line providers, `options-configuration`, `logging` and
-//! `logging-configuration` are on by default; `threading` adds `Task`, `CancellationToken` and
-//! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
+//! environment-variable and command-line providers, `options-configuration`, `logging`,
+//! `logging-configuration` and `text-json` are on by default; `threading` adds `Task`, `CancellationToken` and
+//! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, `efcore-postgresql`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
 //! the generic host, and `aspnetcore` adds `WebApplication` and minimal APIs), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
@@ -59,6 +59,24 @@ pub mod system {
     /// `System.Text`
     pub mod text {
         pub use rustnet_system::{CompositeFormat, Decoder, Encoding, StringBuilder};
+
+        /// `System.Text.Json`: `JsonSerializer` and its options.
+        #[cfg(feature = "text-json")]
+        pub mod json {
+            pub use rustnet_text_json::{
+                JsonCommentHandling, JsonExceptionExt, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling,
+                JsonSerializer, JsonSerializerOptions, JsonUnmappedMemberHandling,
+            };
+        }
+
+        /// `System.Text.Encodings`
+        #[cfg(feature = "text-json")]
+        pub mod encodings {
+            /// `System.Text.Encodings.Web`
+            pub mod web {
+                pub use rustnet_text_json::JavaScriptEncoder;
+            }
+        }
     }
 
     /// `System.Collections`
@@ -339,13 +357,16 @@ pub mod microsoft {
     /// `Microsoft.EntityFrameworkCore`: `DbContext`, `DbSet`,
     /// `#[derive(Entity)]`, LINQ queries, change tracking and
     /// `services.add_db_context::<T>(...)`. Database providers are features,
-    /// `efcore-sqlite` and `efcore-in-memory`; their `use_*` methods are re-exported here, as
-    /// .NET puts `UseInMemoryDatabase` in this namespace.
+    /// `efcore-sqlite`, `efcore-postgresql` and `efcore-in-memory`; their
+    /// `use_*` methods are re-exported here, as .NET puts
+    /// `UseInMemoryDatabase` in this namespace.
     #[cfg(feature = "efcore")]
     pub mod entity_framework_core {
         pub use rustnet_entity_framework_core::*;
         #[cfg(feature = "efcore-in-memory")]
         pub use rustnet_entity_framework_core_in_memory::*;
+        #[cfg(feature = "efcore-postgresql")]
+        pub use rustnet_entity_framework_core_postgresql::*;
         #[cfg(feature = "efcore-sqlite")]
         pub use rustnet_entity_framework_core_sqlite::*;
     }
@@ -516,15 +537,21 @@ pub mod prelude {
     };
     #[cfg(feature = "efcore-in-memory")]
     pub use crate::microsoft::entity_framework_core::InMemoryDbContextOptionsExtensions;
+    #[cfg(any(feature = "efcore-sqlite", feature = "efcore-postgresql"))]
+    pub use crate::microsoft::entity_framework_core::RelationalDatabaseFacadeExtensions;
     #[cfg(feature = "efcore")]
     pub use crate::microsoft::entity_framework_core::{
         Collection, DbContext, DbContextOptions, DbContextOptionsBuilder, DbSet, Entity,
         EntityFrameworkServiceCollectionExtensions, EntityState, IDbContext, IDbContextFactory, ModelBuilder,
         Queryable, Reference, Tracked,
     };
+    #[cfg(feature = "efcore-postgresql")]
+    pub use crate::microsoft::entity_framework_core::{
+        NpgsqlDbContextOptionsExtensions, NpgsqlServiceCollectionExtensions,
+    };
     #[cfg(feature = "efcore-sqlite")]
     pub use crate::microsoft::entity_framework_core::{
-        RelationalDatabaseFacadeExtensions, SqliteDbContextOptionsExtensions, SqliteServiceCollectionExtensions,
+        SqliteDbContextOptionsExtensions, SqliteServiceCollectionExtensions,
     };
     #[cfg(feature = "configuration-command-line")]
     pub use crate::microsoft::extensions::configuration::CommandLineConfigurationExtensions;

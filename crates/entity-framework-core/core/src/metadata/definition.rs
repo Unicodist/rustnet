@@ -59,6 +59,8 @@ pub struct PropertyDefinition {
     pub(crate) column: Option<&'static str>,
     pub(crate) column_type: Option<&'static str>,
     pub(crate) max_length: Option<usize>,
+    pub(crate) precision: Option<u32>,
+    pub(crate) scale: Option<u32>,
     pub(crate) value_generated: Option<ValueGenerated>,
     pub(crate) is_concurrency_token: bool,
 }
@@ -75,6 +77,8 @@ impl PropertyDefinition {
             column: None,
             column_type: None,
             max_length: None,
+            precision: None,
+            scale: None,
             value_generated: None,
             is_concurrency_token: false,
         }
@@ -108,6 +112,18 @@ impl PropertyDefinition {
     pub fn max_length(mut self, length: usize) -> Self {
         self.max_length = Some(length);
         self
+    }
+
+    /// `[Precision(precision)]`
+    pub fn precision(mut self, precision: u32) -> Self {
+        self.precision = Some(precision);
+        self
+    }
+
+    /// `[Precision(precision, scale)]`
+    pub fn precision_and_scale(mut self, precision: u32, scale: u32) -> Self {
+        self.scale = Some(scale);
+        self.precision(precision)
     }
 
     /// `[DatabaseGenerated(...)]`

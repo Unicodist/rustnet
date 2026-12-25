@@ -21,8 +21,8 @@ struct Property<'a> {
 /// A field that refers to other entities. The fields are those of a property.
 struct Navigation<'a>(Property<'a>);
 
-const PROPERTY_ATTRIBUTES: [&str; 7] =
-    ["key", "column", "required", "max_length", "database_generated", "concurrency_check", "timestamp"];
+const PROPERTY_ATTRIBUTES: [&str; 8] =
+    ["key", "column", "required", "max_length", "precision", "database_generated", "concurrency_check", "timestamp"];
 const NAVIGATION_ATTRIBUTES: [&str; 4] = ["foreign_key", "inverse_property", "delete_behavior", "required"];
 
 /// Whether the type is `Reference<T>` or `Collection<T>`.
@@ -261,6 +261,14 @@ fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result
             let length: LitInt = attr.parse_args()?;
             let length: usize = length.base10_parse()?;
             config.extend(quote!(.max_length(#length)));
+        } else if path.is_ident("precision") {
+            let numbers = attr.parse_args_with(Punctuated::<LitInt, Token![,]>::parse_terminated)?;
+            let numbers = numbers.iter().map(LitInt::base10_parse).collect::<syn::Result<Vec<u32>>>()?;
+            config.extend(match numbers[..] {
+                [precision] => quote!(.precision(#precision)),
+                [precision, scale] => quote!(.precision_and_scale(#precision, #scale)),
+                _ => return Err(syn::Error::new_spanned(attr, "expected `precision(18)` or `precision(18, 2)`")),
+            });
         } else if path.is_ident("database_generated") {
             let option: Ident = attr.parse_args_with(Ident::parse_any)?;
             let value = match option.to_string().as_str() {

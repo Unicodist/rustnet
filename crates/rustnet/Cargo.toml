@@ -26,10 +26,21 @@ default = [
     "options-configuration",
     "logging",
     "logging-configuration",
+    "text-json",
 ]
 ## serde support for `Guid`, `DateTime`, `Decimal`, `TimeSpan`, `Uri` and the other value
-## types, in the formats of `System.Text.Json`; on with `configuration`
-serde = ["rustnet-system/serde", "rustnet-uri?/serde"]
+## types, in the formats of `System.Text.Json`, and for the collections; on with
+## `configuration` and `text-json`
+serde = [
+    "rustnet-system/serde",
+    "rustnet-uri?/serde",
+    "rustnet-collections?/serde",
+    "rustnet-collections-immutable?/serde",
+    "rustnet-collections-concurrent?/serde",
+]
+## `System.Text.Json`: `JsonSerializer` with `JsonSerializerOptions`, over serde types (add
+## `serde` with its `derive` feature to your crate)
+text-json = ["serde", "dep:rustnet-text-json"]
 ## `serde`, and `Decimal` as an exact number in `serde_json`; on with `http-json`
 ## and `aspnetcore`
 json = ["serde", "rustnet-system/json"]
@@ -122,7 +133,7 @@ http-json = ["http", "json", "dep:rustnet-net-http-json"]
 ## typed clients, handler lifetimes and request logging; implies `http` and `logging`.
 http-client-factory = ["http", "logging", "dep:rustnet-extensions-http"]
 ## `Microsoft.EntityFrameworkCore`: `DbContext`, `DbSet`, `#[derive(Entity)]`, change tracking
-## and `services.add_db_context::<T>(...)`; add a provider such as `efcore-sqlite`.
+## and `services.add_db_context::<T>(...)`; add a provider: `efcore-sqlite` or `efcore-postgresql`.
 ## Implies `threading`, `collections` and `dependency-injection`
 efcore = ["threading", "collections", "dependency-injection", "dep:rustnet-entity-framework-core"]
 ## `Microsoft.EntityFrameworkCore.InMemory`: `use_in_memory_database(name)`, for tests; implies `efcore`
@@ -130,6 +141,8 @@ efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
 ## `Microsoft.EntityFrameworkCore.Sqlite`: `use_sqlite("Data Source=app.db")`; implies `efcore`.
 ## Compiles SQLite, which needs a C compiler
 efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-entity-framework-core-sqlite/bundled"]
+## `Npgsql.EntityFrameworkCore.PostgreSQL`: `use_npgsql("Host=localhost;Database=app")`; implies `efcore`
+efcore-postgresql = ["efcore", "dep:rustnet-entity-framework-core-postgresql"]
 ## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing and minimal APIs
 ## (`app.map_get(...)`) on the Kestrel server; implies `hosting`
 aspnetcore = ["hosting", "json", "dep:rustnet-aspnetcore"]
@@ -147,6 +160,7 @@ rustnet-collections-concurrent = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
 rustnet-io = { workspace = true, optional = true }
 rustnet-uri = { workspace = true, optional = true }
+rustnet-text-json = { workspace = true, optional = true }
 rustnet-runtime-numerics = { workspace = true, optional = true }
 rustnet-net-http = { workspace = true, optional = true }
 rustnet-net-http-json = { workspace = true, optional = true }
@@ -173,6 +187,7 @@ rustnet-extensions-hosting-abstractions = { workspace = true, optional = true }
 rustnet-entity-framework-core = { workspace = true, optional = true }
 rustnet-entity-framework-core-in-memory = { workspace = true, optional = true }
 rustnet-entity-framework-core-sqlite = { workspace = true, optional = true }
+rustnet-entity-framework-core-postgresql = { workspace = true, optional = true }
 rustnet-aspnetcore = { workspace = true, optional = true }
 rustnet-aspnetcore-authentication-jwt-bearer = { workspace = true, optional = true }
 
@@ -259,7 +274,7 @@ harness = false
 [[bench]]
 name = "system_json"
 harness = false
-required-features = ["json"]
+required-features = ["json", "text-json", "collections"]
 
 [[bench]]
 name = "system_time"
@@ -362,3 +377,7 @@ required-features = ["efcore-in-memory", "logging-console"]
 [[example]]
 name = "entity_framework_core_sqlite"
 required-features = ["efcore-sqlite", "logging-console"]
+
+[[example]]
+name = "entity_framework_core_postgresql"
+required-features = ["efcore-postgresql", "logging-console"]

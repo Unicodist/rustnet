@@ -6,7 +6,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::{Arc, Weak};
 
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use parking_lot::RwLock;
 
 use crate::entity::{Entity, EntityCell, Tracked, address_of};
@@ -515,6 +515,9 @@ pub trait NavigationValue: Any + Send + Sync {
     fn apply(&mut self, changes: &[LinkChange], snapshot: Option<&mut Snapshot>);
     /// Makes the links to an entity weak.
     fn weaken(&mut self, address: usize);
+    /// Makes the links of a collection to some entities weak.
+    fn weaken_collection(&mut self, _addresses: &HashSet<usize>) {}
+    fn as_any(&self) -> &dyn Any;
 }
 
 fn link_to<T: Entity>(entity: &Arc<dyn EntityCell>) -> Option<Link<T>> {
@@ -566,6 +569,10 @@ impl<T: Entity> NavigationValue for Reference<T> {
                 None => {}
             }
         }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 
     fn weaken(&mut self, address: usize) {
@@ -634,6 +641,14 @@ impl<T: Entity> NavigationValue for Collection<T> {
         }
     }
 
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn weaken_collection(&mut self, addresses: &HashSet<usize>) {
+        self.links.iter_mut().filter(|l| addresses.contains(&l.address())).for_each(Link::weaken);
+    }
+
     fn weaken(&mut self, address: usize) {
         self.links.iter_mut().filter(|l| l.address() == address).for_each(Link::weaken);
     }
@@ -644,8 +659,9 @@ impl<T: Entity> NavigationValue for Collection<T> {
 /// collector: the link that closes a circle becomes weak.
 ///
 /// It starts from the entities that the application holds, so everything they
-/// refer to stays alive. Only an application that holds several entities of one
-/// circle, and drops some of them, can find a navigation empty.
+/// refer to stays alive. If it holds several entities of one circle, the
+/// collections among these don't keep them alive, so each of them keeps its
+/// reference when the others are dropped.
 pub(crate) fn break_cycles(entities: Vec<Arc<dyn EntityCell>>) {
     struct Step {
         entity: Arc<dyn EntityCell>,
@@ -658,18 +674,28 @@ pub(crate) fn break_cycles(entities: Vec<Arc<dyn EntityCell>>) {
     }
 
     // How many references come from navigations and from the list.
-    let mut known: HashMap<usize, usize> = entities.iter().map(|e| (address_of(e), 1)).collect();
+    let positions: HashMap<usize, usize> = entities.iter().enumerate().map(|(i, e)| (address_of(e), i)).collect();
+    let mut known = vec![1; entities.len()];
+    let mut links: Vec<Vec<usize>> = Vec::with_capacity(entities.len());
     for entity in &entities {
-        for target in entity.owned_links() {
-            *known.entry(address_of(&target)).or_default() += 1;
+        let targets = entity.owned_links();
+        links.push(targets.iter().filter_map(|t| positions.get(&address_of(t)).copied()).collect());
+        links[links.len() - 1].iter().for_each(|target| known[*target] += 1);
+    }
+    let is_held: Vec<bool> = entities.iter().zip(known).map(|(e, known)| Arc::strong_count(e) > known).collect();
+    let circles = circles(&links);
+    for (position, targets) in links.iter().enumerate() {
+        let targets = targets.iter().filter(|t| is_held[**t] && circles[**t] == circles[position]);
+        let targets: HashSet<usize> = targets.map(|t| address_of(&entities[*t])).collect();
+        if !targets.is_empty() {
+            entities[position].weaken_collections(&targets);
         }
     }
-    let (held, rest): (Vec<_>, Vec<_>) =
-        entities.into_iter().partition(|e| Arc::strong_count(e) > known.get(&address_of(e)).copied().unwrap_or(0));
+    let (held, rest): (Vec<_>, Vec<_>) = entities.into_iter().zip(is_held).partition(|(_, is_held)| *is_held);
 
     let mut marks: HashMap<usize, Mark> = HashMap::new();
     let mut path: Vec<Step> = Vec::new();
-    for root in held.into_iter().chain(rest) {
+    for (root, _) in held.into_iter().chain(rest) {
         if marks.contains_key(&address_of(&root)) {
             continue;
         }
@@ -707,6 +733,52 @@ pub(crate) fn break_cycles(entities: Vec<Arc<dyn EntityCell>>) {
             }
         }
     }
+}
+
+/// A number for every node of a graph, which is the same for two nodes if each
+/// can be reached from the other one (Tarjan's algorithm).
+fn circles(links: &[Vec<usize>]) -> Vec<usize> {
+    const NEW: usize = usize::MAX;
+    // The order of the visits, and the earliest node on the stack that a node
+    // reaches.
+    let (mut visited, mut lowest) = (vec![NEW; links.len()], vec![0; links.len()]);
+    let mut circles = vec![NEW; links.len()];
+    let (mut count, mut stack, mut path) = (0, Vec::new(), Vec::new());
+    for root in 0..links.len() {
+        if visited[root] == NEW {
+            path.push((root, 0));
+        }
+        while let Some((node, next)) = path.last_mut() {
+            let node = *node;
+            if *next == 0 {
+                (visited[node], lowest[node]) = (count, count);
+                count += 1;
+                stack.push(node);
+            }
+            if let Some(&target) = links[node].get(*next) {
+                *next += 1;
+                if visited[target] == NEW {
+                    path.push((target, 0));
+                } else if circles[target] == NEW {
+                    lowest[node] = lowest[node].min(visited[target]);
+                }
+                continue;
+            }
+            path.pop();
+            if let Some((parent, _)) = path.last() {
+                lowest[*parent] = lowest[*parent].min(lowest[node]);
+            }
+            if lowest[node] == visited[node] {
+                while let Some(member) = stack.pop() {
+                    circles[member] = node;
+                    if member == node {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    circles
 }
 
 /// `INavigationBase` before it is part of a model: what `#[derive(Entity)]`

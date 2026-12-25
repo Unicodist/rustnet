@@ -73,6 +73,8 @@ pub(super) struct EntityDraft {
 struct PropertyDraft {
     is_required: Option<bool>,
     max_length: Option<usize>,
+    precision: Option<u32>,
+    scale: Option<u32>,
     column_name: Option<String>,
     column_type: Option<String>,
     value_generated: Option<ValueGenerated>,
@@ -357,6 +359,9 @@ impl PropertyDraft {
             value_generated: self.value_generated.or(definition.value_generated).unwrap_or(default_generation),
             is_concurrency_token: self.is_concurrency_token.unwrap_or(definition.is_concurrency_token),
             max_length: self.max_length.or(definition.max_length),
+            // A precision without a scale also replaces the scale.
+            precision: self.precision.or(definition.precision),
+            scale: if self.precision.is_some() { self.scale } else { definition.scale },
             column_name: self.column_name.unwrap_or_else(|| definition.column.unwrap_or(name).to_owned()),
             column_type: self.column_type.or_else(|| definition.column_type.map(str::to_owned)),
         })
@@ -502,6 +507,23 @@ impl<P: PropertyValue> PropertyBuilder<'_, P> {
     /// database; rustnet doesn't check it, like .NET.
     pub fn has_max_length(&mut self, length: usize) -> &mut Self {
         self.draft.max_length = Some(length);
+        self
+    }
+
+    /// `HasPrecision(precision)`: how many digits a `Decimal` has, or how many
+    /// digits the seconds of a time have after the point. The database rounds
+    /// to it; the entity keeps its value.
+    pub fn has_precision(&mut self, precision: u32) -> &mut Self {
+        self.draft.precision = Some(precision);
+        self.draft.scale = None;
+        self
+    }
+
+    /// `HasPrecision(precision, scale)`: how many digits a `Decimal` has, and
+    /// how many of them come after the point. `(18, 2)` is common for money.
+    pub fn has_precision_and_scale(&mut self, precision: u32, scale: u32) -> &mut Self {
+        self.has_precision(precision);
+        self.draft.scale = Some(scale);
         self
     }
 

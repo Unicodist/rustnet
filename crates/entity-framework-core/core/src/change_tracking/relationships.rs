@@ -24,6 +24,9 @@ use crate::navigation::{AnyTracked, LinkChange, Snapshot, break_cycles};
 use crate::property_set::PropertySet;
 use crate::value::DbValue;
 
+/// How long to wait for a borrowed entity if its navigations can change later.
+pub(super) const BRIEFLY: Duration = Duration::from_millis(10);
+
 /// The relationships of an [`Entry`]. Takes no space for an entity that can't
 /// have any.
 #[derive(Default)]
@@ -90,7 +93,7 @@ impl LinkState {
     }
 
     /// The key of the principal, unless the relationship has ended.
-    pub(super) fn foreign_key(&self, foreign_key: &ForeignKey) -> Option<&Key> {
+    pub(crate) fn foreign_key(&self, foreign_key: &ForeignKey) -> Option<&Key> {
         self.foreign_keys[foreign_key.position].as_ref().filter(|_| !self.severed.contains(foreign_key.position))
     }
 }
@@ -324,7 +327,7 @@ impl StateManager {
 
     /// `InitialFixup` for rows that a query has read: their foreign keys say
     /// what they refer to.
-    pub(crate) fn link_rows(&mut self, ids: &[u64]) -> Result<()> {
+    pub(crate) fn link_rows(&mut self, ids: &[u64]) {
         self.link_new_principals(ids);
         for id in ids {
             let Some(entry) = self.entries.get(id) else { continue };
@@ -335,7 +338,9 @@ impl StateManager {
                 self.follow_value(*id, foreign_key, key);
             }
         }
-        self.flush_links()
+        // The rows are read, and the application can still hold a guard of an
+        // entity whose key the query has.
+        let _ = self.flush_links_within(BRIEFLY);
     }
 
     /// Links the entities that are tracked already and refer to new ones.
@@ -1228,9 +1233,20 @@ impl StateManager {
 
     /// Before an entity is read again: its references are what the context
     /// knows, whatever the application has done to them.
-    pub(crate) fn discard_reference_changes(&mut self, entity: usize) -> Result<()> {
+    pub(crate) fn discard_reference_changes(
+        &mut self,
+        entity: &Arc<dyn EntityCell>,
+        entity_type: &EntityType,
+    ) -> Result<()> {
         self.flush_links()?;
-        let Some(&id) = self.by_address.get(&entity) else { return Ok(()) };
+        let Some(id) = self.id_of(entity) else {
+            for (navigation, _) in entity.changed_navigations(&snapshots(entity_type))? {
+                if entity_type.navigations[navigation].is_on_dependent {
+                    entity.set_navigation(navigation, Vec::new())?;
+                }
+            }
+            return Ok(());
+        };
         let entry = &self.entries[&id];
         let changed = entry.entity.changed_navigations(&entry.links.navigations)?;
         for (navigation, _) in changed {

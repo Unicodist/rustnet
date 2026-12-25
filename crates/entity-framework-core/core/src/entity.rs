@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hashbrown::HashSet;
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use rustnet_system::{Exception, Result};
 
@@ -37,6 +38,7 @@ use crate::value::{DbValue, PropertyValue};
 /// | `[Column("blog_url", TypeName = "varchar(200)")]` | `#[column("blog_url", type_name = "varchar(200)")]` |
 /// | `[Required]` | `#[required]`, on an `Option` that must have a value when it is saved |
 /// | `[MaxLength(200)]` | `#[max_length(200)]` |
+/// | `[Precision(18, 2)]` | `#[precision(18, 2)]`, above all for a `Decimal` |
 /// | `[Keyless]` | `#[keyless]` on the struct: its rows can only be read |
 /// | `[NotMapped]` | `#[not_mapped]`; the field gets its `Default` when an entity is read |
 /// | `[DatabaseGenerated(DatabaseGeneratedOption.Identity)]` | `#[database_generated(identity)]`, `(computed)` or `(none)` |
@@ -276,6 +278,9 @@ pub(crate) trait EntityCell: Send + Sync {
     fn set_navigation(&self, navigation: usize, entities: Vec<AnyTracked>) -> Result<()>;
     /// The entities that this one keeps alive. None if it is being written.
     fn owned_links(&self) -> Vec<Arc<dyn EntityCell>>;
+    /// Makes the links of collections to some entities weak, unless the entity
+    /// is borrowed.
+    fn weaken_collections(&self, targets: &HashSet<usize>);
     /// Makes the links to an entity weak. Doesn't wait: returns `false` if the
     /// entity is borrowed.
     fn weaken(&self, target: usize) -> bool;
@@ -355,6 +360,12 @@ impl<T: Entity> EntityCell for RwLock<T> {
         }
         let Some(entity) = self.try_read_recursive() else { return Vec::new() };
         (0..T::NAVIGATIONS).flat_map(|i| cells(entity.navigation(i).owned_entities())).collect()
+    }
+
+    fn weaken_collections(&self, targets: &HashSet<usize>) {
+        if let Some(mut entity) = self.try_write() {
+            (0..T::NAVIGATIONS).for_each(|i| entity.navigation_mut(i).weaken_collection(targets));
+        }
     }
 
     fn weaken(&self, target: usize) -> bool {

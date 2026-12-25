@@ -13,7 +13,7 @@ use super::node::{BinaryOperator, ExpressionNode, NodeRef};
 use super::queryable::Queryable;
 use crate::change_tracking::state_manager::Key;
 use crate::context::ContextInner;
-use crate::entity::{Entity, Tracked};
+use crate::entity::{Entity, Tracked, address_of};
 use crate::metadata::{EntityType, Navigation};
 use crate::navigation::{AnyTracked, NavigationExpression, NavigationField};
 use crate::storage::{Query, QueryOperator};
@@ -220,20 +220,28 @@ pub(crate) fn has_key(entity_type: &EntityType, properties: &[usize], keys: &[&K
 
 /// The entities of rows, tracked by the context. They refer to each other.
 pub(crate) fn track<T: Entity>(context: &ContextInner, sets: Vec<RowSet>) -> Result<Vec<Tracked<T>>> {
-    let is_parent: HashSet<usize> = sets.iter().filter_map(|s| Some(s.parent.as_ref()?.0)).collect();
     let parents: Vec<_> = sets.iter().map(|s| s.parent.clone()).collect();
     let mut entities = Vec::with_capacity(sets[0].rows.len());
-    let mut addresses = vec![Vec::new(); sets.len()];
+    // The entities whose navigations were read, and the key that they had.
+    let mut loaded = vec![Vec::new(); sets.len()];
     let mut ids = Vec::new();
     let mut state = context.state.lock();
     let track = || -> Result<()> {
         for (position, RowSet { entity_type, rows, .. }) in sets.into_iter().enumerate() {
-            let is_parent = is_parent.contains(&position);
+            let children: Vec<_> = parents
+                .iter()
+                .enumerate()
+                .filter_map(|(child, parent)| {
+                    parent.as_ref().filter(|(parent, _)| *parent == position).map(|(_, navigation)| (child, navigation))
+                })
+                .collect();
             for row in rows {
+                let keys: Vec<_> =
+                    children.iter().map(|(child, navigation)| (*child, key_of(&row, sides(navigation).0))).collect();
                 let cell =
                     state.track_row(&entity_type, row, &mut ids, |values| Ok((entity_type.create)(values)?.0))?;
-                if is_parent {
-                    addresses[position].push(crate::entity::address_of(&cell));
+                for (child, key) in keys {
+                    loaded[child].push((address_of(&cell), key));
                 }
                 if position == 0 {
                     let entity = Tracked::from_cell(&cell);
@@ -245,10 +253,13 @@ pub(crate) fn track<T: Entity>(context: &ContextInner, sets: Vec<RowSet>) -> Res
     };
     let tracked = track();
     // Also those that were tracked before an error.
-    state.link_rows(&ids).and(tracked)?;
-    for (parent, navigation) in parents.into_iter().flatten() {
-        for address in &addresses[parent] {
-            if let Some(entry) = state.find_mut(*address) {
+    state.link_rows(&ids);
+    tracked?;
+    for ((_, navigation), loaded) in parents.iter().zip(loaded).filter_map(|(p, loaded)| Some((p.as_ref()?, loaded))) {
+        for (address, key) in loaded {
+            let Some(entry) = state.find_mut(address) else { continue };
+            // The application can have changed the foreign key.
+            if !navigation.is_on_dependent || entry.links.foreign_key(&navigation.foreign_key) == key.as_ref() {
                 entry.links.set_loaded(navigation.index, true);
             }
         }

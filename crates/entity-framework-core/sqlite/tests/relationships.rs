@@ -1,5 +1,7 @@
-//! Foreign keys and navigations, on SQLite and in memory. SQLite checks the
-//! foreign keys, and generates keys only when rows are written.
+//! Foreign keys and navigations, on SQLite and in memory, and on PostgreSQL if
+//! `RUSTNET_TEST_POSTGRES` is a connection string without a database (see the
+//! tests of its provider). SQL databases check the foreign keys, and generate
+//! keys only when rows are written.
 
 mod common;
 
@@ -8,8 +10,9 @@ use std::sync::Arc;
 use common::{Lines, TempDatabase};
 use rustnet_entity_framework_core::*;
 use rustnet_entity_framework_core_in_memory::*;
+use rustnet_entity_framework_core_postgresql::*;
 use rustnet_entity_framework_core_sqlite::*;
-use rustnet_system::{Exception, ExceptionKind, Result};
+use rustnet_system::{Exception, ExceptionKind, Guid, Result};
 
 #[derive(Debug, Entity, Default)]
 struct Blog {
@@ -132,29 +135,73 @@ impl Db {
 struct Database {
     options: DbContextOptions<Db>,
     lines: Lines,
-    file: Option<TempDatabase>,
+    kind: Kind,
+}
+
+enum Kind {
+    Sqlite(#[allow(dead_code)] TempDatabase),
+    InMemory,
+    PostgreSql,
+}
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        if let Kind::PostgreSql = self.kind {
+            // The runtime of the test can't wait here.
+            let db = self.context();
+            let delete = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                runtime.block_on(async { db.database().ensure_deleted_async().await.map(drop) })
+            });
+            let result = delete.join().unwrap();
+            if !std::thread::panicking() {
+                result.unwrap();
+            }
+        }
+    }
 }
 
 impl Database {
     fn context(&self) -> Db {
         Db::new(self.options.clone()).unwrap()
     }
+
+    fn is_in_memory(&self) -> bool {
+        matches!(self.kind, Kind::InMemory)
+    }
+
+    /// Creates the tables, and logs the SQL.
+    async fn create(options: &mut DbContextOptionsBuilder, kind: Kind) -> Result<Self> {
+        let lines = Lines::default();
+        let database = Self { options: options.use_logger_factory(Arc::new(lines.clone())).options(), lines, kind };
+        database.context().database().ensure_created_async().await?;
+        database.lines.sql();
+        Ok(database)
+    }
 }
 
-async fn databases() -> Result<[Database; 2]> {
-    let (file, lines) = (TempDatabase::new(), Lines::default());
-    let sqlite = DbContextOptionsBuilder::new()
-        .use_sqlite(file.connection_string())
-        .use_logger_factory(Arc::new(lines.clone()))
-        .options();
-    Db::new(sqlite.clone())?.database().ensure_created_async().await?;
-    lines.sql();
+async fn sqlite() -> Result<Database> {
+    let file = TempDatabase::new();
+    Database::create(DbContextOptionsBuilder::new().use_sqlite(file.connection_string()), Kind::Sqlite(file)).await
+}
+
+/// `None` without a server.
+fn postgresql() -> Option<String> {
+    let mut settings: NpgsqlConnectionStringBuilder = std::env::var("RUSTNET_TEST_POSTGRES").ok()?.parse().unwrap();
+    settings.database = Some(format!("rustnet_{}", Guid::new_guid().to_string().replace('-', "")));
+    Some(settings.to_string())
+}
+
+async fn databases() -> Result<Vec<Database>> {
     let mut in_memory = DbContextOptionsBuilder::new();
     in_memory.use_in_memory_database_with("test", |o| o.database_root(&InMemoryDatabaseRoot::new()));
-    Ok([
-        Database { options: sqlite, lines, file: Some(file) },
-        Database { options: in_memory.options(), lines: Lines::default(), file: None },
-    ])
+    let in_memory = Database { options: in_memory.options(), lines: Lines::default(), kind: Kind::InMemory };
+    let mut databases = vec![sqlite().await?, in_memory];
+    if let Some(connection_string) = postgresql() {
+        let mut options = DbContextOptionsBuilder::new();
+        databases.push(Database::create(options.use_npgsql(connection_string), Kind::PostgreSql).await?);
+    }
+    Ok(databases)
 }
 
 fn blog(url: &str) -> Blog {
@@ -220,7 +267,7 @@ async fn a_graph_is_saved_with_generated_keys() -> Result<()> {
             assert!(is(&post.read().blog, &blog));
         }
         assert!(tag.read().post_tags.get(0).unwrap().read().post.is_some());
-        if database.file.is_some() {
+        if !database.is_in_memory() {
             let first = blog.read().posts.get(0).unwrap();
             assert_eq!((blog.read().blog_id, first.read().blog_id), (0, 0));
             let entry = db.posts.entry(&first)?;
@@ -256,7 +303,7 @@ async fn a_graph_is_saved_with_generated_keys() -> Result<()> {
 
 #[tokio::test]
 async fn statements_of_a_graph() -> Result<()> {
-    let [database, _] = databases().await?;
+    let database = sqlite().await?;
     seed(&database).await?;
     let db = database.context();
     let old = db.blogs.find_async(1).await?.unwrap();
@@ -623,9 +670,14 @@ async fn include_of_filtered_queries() -> Result<()> {
         database.lines.sql();
         let post = query.include(|p| p.comments).include(|p| p.blog).single_async().await?;
         let sql = database.lines.sql();
-        if database.file.is_some() {
+        if !database.is_in_memory() {
             assert_eq!(sql.len(), 3);
-            assert!(sql[1].contains(r#"WHERE "c"."post_id" = @p0"#) || sql[1].contains("IN (@p0)"), "{}", sql[1]);
+            let condition = sql[1].lines().last().unwrap();
+            let is_expected = match database.kind {
+                Kind::PostgreSql => condition == r#"WHERE "c"."post_id" = ANY($1);"#,
+                _ => condition.ends_with(r#""post_id" = @p0;"#) || condition.contains("IN (@p0)"),
+            };
+            assert!(is_expected, "{condition}");
         }
         assert_eq!(post.read().comments.len(), 1);
         assert_eq!(post.read().blog.get().unwrap().read().url, "b");
@@ -781,7 +833,7 @@ async fn setting_the_key_of_an_added_principal() -> Result<()> {
 
 #[tokio::test]
 async fn saves_that_are_not_accepted_can_be_repeated() -> Result<()> {
-    let [database, _] = databases().await?;
+    let database = sqlite().await?;
     let db = database.context();
     let blog = db.blogs.add(Blog { posts: [post("1")].into(), ..blog("a") })?.entity();
     let post = blog.read().posts.get(0).unwrap();
@@ -803,7 +855,7 @@ async fn saves_that_are_not_accepted_can_be_repeated() -> Result<()> {
 
 #[tokio::test]
 async fn a_failed_save_keeps_the_relationships() -> Result<()> {
-    let [database, _] = databases().await?;
+    let database = sqlite().await?;
     let db = database.context();
     let blog = db.blogs.add(Blog { posts: [post("1")].into(), ..blog("a") })?.entity();
     let wrong = db.posts.add(Post { blog_id: 99, ..post("wrong") })?.entity();
@@ -876,13 +928,13 @@ async fn a_borrowed_entity() -> Result<()> {
         seed(&database).await?;
         let db = database.context();
         let blog = db.blogs.first_async().await?;
-        let error: Exception;
         {
             let _guard = blog.read();
-            error = db.posts.to_list_async().await.unwrap_err();
+            assert_eq!(db.posts.to_list_async().await?.len(), 4);
+            let error = db.change_tracker().detect_changes().unwrap_err();
+            assert!(error.message().contains("is still borrowed"), "{error}");
         }
-        assert!(error.message().contains("is still borrowed"), "{error}");
-        // The link isn't lost.
+        // The links aren't lost.
         db.change_tracker().detect_changes()?;
         assert_eq!(titles(&blog), ["a1", "a2"]);
         assert!(!db.change_tracker().has_changes()?);
@@ -979,7 +1031,7 @@ async fn tables_that_refer_to_each_other() -> Result<()> {
 
 #[tokio::test]
 async fn the_script_has_constraints_and_indexes() -> Result<()> {
-    let [database, _] = databases().await?;
+    let database = sqlite().await?;
     let script = database.context().database().generate_create_script()?;
     let has = |text: &str| assert!(script.contains(text), "{text}\n{script}");
     has(
@@ -1262,7 +1314,7 @@ fn seeds() -> std::ops::RangeInclusive<u64> {
 async fn random_changes() -> Result<()> {
     for seed in seeds() {
         for database in databases().await? {
-            eprintln!("seed {seed} {}", database.file.is_some());
+            eprintln!("seed {seed} {}", !database.is_in_memory());
             let mut random = Random(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
             let mut db = database.context();
             let mut number = 0;
@@ -1395,7 +1447,7 @@ async fn reloading_after_a_new_principal() -> Result<()> {
         db.entry(&old)?.reload_async().await?;
         assert_eq!(old.read().owner_id, owner);
         assert!(old.read().owner.get().is_none_or(|o| !Tracked::ptr_eq(&o, &person)));
-        if database.file.is_none() {
+        if database.is_in_memory() {
             continue; // It has no temporary keys.
         }
         // Attaching would make the new blog's temporary key a stored value.
@@ -1739,7 +1791,7 @@ async fn a_repeated_save_keeps_foreign_keys_of_stored_principals() -> Result<()>
         let db = database.context();
         let blog = db.blogs.add(Blog { posts: [post("1")].into(), ..Default::default() })?.entity();
         db.save_changes_async_accepting(false).await?;
-        if database.file.is_none() {
+        if database.is_in_memory() {
             continue; // It has the post already.
         }
         db.entry(&blog)?.set_state(EntityState::Unchanged)?;
@@ -1950,5 +2002,136 @@ async fn reloading_a_deleted_principal() -> Result<()> {
         assert_eq!(db.save_changes_async().await?, 1);
         assert_eq!(new.read().blog_id, 2);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn undoing_a_new_principal_can_be_saved() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let post = db.posts.find_async(1).await?.unwrap();
+        let new = db.blogs.add(blog("new"))?.entity();
+        post.write().blog.set(&new);
+        db.posts.remove(&post)?;
+        let entry = db.entry(&post)?;
+        entry.set_state(EntityState::Unchanged)?;
+        assert!(!entry.property(|p| p.blog_id).is_temporary());
+        post.write().title = "changed".into();
+        db.save_changes_async().await?;
+        let stored = database.context().posts.find_async(1).await?.unwrap();
+        assert_eq!(stored.read().title, "changed");
+        assert_eq!(stored.read().blog_id, post.read().blog_id);
+        // The new blog has its key at once in memory, so that value stays.
+        let is_moved = database.is_in_memory();
+        assert_eq!(post.read().blog_id == 1, !is_moved);
+        assert_eq!(post.read().blog.get().is_some(), is_moved);
+        assert_eq!(new.read().posts.len(), usize::from(is_moved));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn held_entities_keep_their_references() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let posts = db.posts.include(|p| p.blog).order_by(|p| p.title).to_list_async().await?;
+        drop(db);
+        let blog = posts[0].read().blog.get().unwrap();
+        let mut names = Vec::new();
+        for post in posts {
+            names.push(post.read().blog.get().unwrap().read().url.clone());
+        }
+        assert_eq!(names, ["a", "a", "b", "b"]);
+        // Nothing else holds the blog now.
+        assert_eq!(blog.try_into_inner().unwrap().url, "a");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_untracked_entity_that_can_not_be_removed() -> Result<()> {
+    for database in databases().await? {
+        let db = database.context();
+        let link = Tracked::new(PostTag { order: 1, ..Default::default() });
+        if db.post_tags.remove(&link).is_err() {
+            assert_eq!(db.entry(&link)?.state(), EntityState::Detached);
+        }
+        assert_eq!(db.save_changes_async().await?, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reloading_an_untracked_entity() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let other = db.blogs.find_async(2).await?.unwrap();
+        let post = Tracked::new(Post { post_id: 1, blog: (&other).into(), ..Default::default() });
+        db.entry(&post)?.reload_async().await?;
+        assert_eq!((post.read().title.as_str(), post.read().blog_id), ("a1", 1));
+        assert!(post.read().blog.get().is_none());
+        assert!(!db.change_tracker().has_changes()?);
+        assert_eq!(post.read().blog_id, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn included_references_of_a_changed_foreign_key() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let post = db.posts.find_async(1).await?.unwrap();
+        post.write().blog_id = 2;
+        db.posts.where_(|p| p.post_id.eq(1)).include(|p| p.blog).load_async().await?;
+        let entry = db.entry(&post)?;
+        // The query has read the blog of the row, and not this one.
+        assert!(post.read().blog.get().is_none());
+        assert!(!entry.reference(|p| p.blog).is_loaded());
+        entry.reference(|p| p.blog).load_async().await?;
+        assert_eq!(post.read().blog.get().unwrap().read().url, "b");
+    }
+    Ok(())
+}
+
+/// PostgreSQL shortens names without saying so, and then they aren't unique.
+#[tokio::test]
+async fn long_names_of_constraints() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Target {
+        id: i32,
+    }
+    #[derive(Debug, Entity, Default)]
+    #[table("a_table_with_a_name_that_is_really_long")]
+    struct Source {
+        id: i32,
+        the_first_of_two_long_columns_id: Option<i32>,
+        #[foreign_key(the_first_of_two_long_columns_id)]
+        first: Reference<Target>,
+        the_first_of_two_long_columns_too_id: Option<i32>,
+        #[foreign_key(the_first_of_two_long_columns_too_id)]
+        second: Reference<Target>,
+    }
+    #[derive(DbContext)]
+    struct Long {
+        context: DbContext,
+        sources: DbSet<Source>,
+        targets: DbSet<Target>,
+    }
+    let Some(connection_string) = postgresql() else { return Ok(()) };
+    let db = Long::new(DbContextOptionsBuilder::new().use_npgsql(connection_string).options())?;
+    let created = db.database().ensure_created_async().await;
+    let script = db.database().generate_create_script()?;
+    let target = db.targets.add(Target::default())?.entity();
+    db.sources.add(Source { first: (&target).into(), second: (&target).into(), ..Default::default() })?;
+    let saved = db.save_changes_async().await;
+    db.database().ensure_deleted_async().await?;
+    assert!(created?);
+    assert_eq!(saved?, 2);
+    assert!(script.contains("\"IX_a_table_with_a_name_that_is_really_long_the_first_of_two_lo~\""), "{script}");
+    assert!(script.contains("\"IX_a_table_with_a_name_that_is_really_long_the_first_of_two_l~1\""), "{script}");
     Ok(())
 }

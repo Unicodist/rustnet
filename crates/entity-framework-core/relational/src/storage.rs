@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use rustnet_entity_framework_core::metadata::Property;
+use rustnet_entity_framework_core::metadata::{EntityType, Property};
 use rustnet_entity_framework_core::query::{BinaryOperator, Method};
-use rustnet_entity_framework_core::storage::DatabaseFuture;
+use rustnet_entity_framework_core::storage::{Aggregate, DatabaseFuture};
 use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
@@ -249,6 +249,18 @@ pub trait ISqlGenerationHelper: Send + Sync {
     }
 }
 
+/// An argument for [`IRelationalProvider::translate_method`].
+#[derive(Debug, Clone)]
+pub struct MethodArgument<'a> {
+    /// The type of the value.
+    pub db_type: DbType,
+    /// The type that `has_column_type` gave the column, if the argument is
+    /// one.
+    pub column_type: Option<&'a str>,
+    /// The SQL.
+    pub sql: SqlExpression,
+}
+
 /// The part of a database provider that differs between SQL databases. Pass
 /// it to [`RelationalDatabaseProvider::new`](crate::RelationalDatabaseProvider::new).
 pub trait IRelationalProvider: Send + Sync {
@@ -267,15 +279,33 @@ pub trait IRelationalProvider: Send + Sync {
         self.type_name(property.db_type()).to_owned()
     }
 
+    /// `GetColumnName()`: the column that a property is stored in.
+    fn column_name<'a>(&self, entity_type: &EntityType, property: &'a Property) -> &'a str {
+        let _ = entity_type;
+        property.column_name()
+    }
+
+    /// Whether the column of a property is created as `NULL`.
+    fn is_column_nullable(&self, property: &Property) -> bool {
+        property.is_nullable()
+    }
+
+    /// Whether every table has the column without declaring it, such as the
+    /// version of a row.
+    fn is_system_column(&self, property: &Property) -> bool {
+        let _ = property;
+        false
+    }
+
     /// The type to convert a value to with `CAST`, and the usual one of a
     /// column.
     fn type_name(&self, db_type: DbType) -> &'static str;
 
     /// `IMethodCallTranslator` and `IMemberTranslator`: the SQL for a method,
-    /// given its arguments with their types, or `None` for the one of standard
+    /// given its arguments, or `None` for the one of standard
     /// SQL. Only `LENGTH`, `LOWER`, `UPPER`, `TRIM` and `LIKE` have one. When
     /// an argument is null, the result must be null too.
-    fn translate_method(&self, method: Method, arguments: &[(DbType, SqlExpression)]) -> Option<SqlExpression>;
+    fn translate_method(&self, method: Method, arguments: &[MethodArgument<'_>]) -> Option<SqlExpression>;
 
     /// The SQL for an arithmetic operator, given its operands and their type,
     /// or `None` for the one of standard SQL.
@@ -287,6 +317,46 @@ pub trait IRelationalProvider: Send + Sync {
         right: &SqlExpression,
     ) -> Option<SqlExpression> {
         let _ = (operator, db_type, left, right);
+        None
+    }
+
+    /// The SQL for a conversion between number types, or `None` for `CAST`.
+    /// Converting to an integer must drop the fraction.
+    fn translate_cast(&self, operand: &SqlExpression, from: DbType, to: DbType) -> Option<SqlExpression> {
+        let _ = (operand, from, to);
+        None
+    }
+
+    /// The SQL for whether a value is one of a list (or none of it, if `is_in`
+    /// is false), or `None` for `IN (...)`. None of the values is null. When
+    /// the operand is null, the result must be null too.
+    fn translate_in(
+        &self,
+        operand: &SqlExpression,
+        db_type: DbType,
+        values: &[DbValue],
+        is_in: bool,
+    ) -> Option<SqlExpression> {
+        let _ = (operand, db_type, values, is_in);
+        None
+    }
+
+    /// What follows a key in `ORDER BY` to say where nulls go, or `None` for
+    /// the default of the database.
+    fn null_ordering(&self, is_descending: bool) -> Option<&'static str> {
+        let _ = is_descending;
+        None
+    }
+
+    /// The SQL for an aggregate of values with this type, or `None` for the
+    /// function of standard SQL.
+    fn translate_aggregate(
+        &self,
+        aggregate: Aggregate,
+        db_type: DbType,
+        value: &SqlExpression,
+    ) -> Option<SqlExpression> {
+        let _ = (aggregate, db_type, value);
         None
     }
 
@@ -325,6 +395,12 @@ pub trait IRelationalProvider: Send + Sync {
         false
     }
 
+    /// `IModel.GetMaxIdentifierLength()`, in bytes: names of constraints and
+    /// indexes that are longer are shortened. `None` if there is no limit.
+    fn max_identifier_length(&self) -> Option<usize> {
+        None
+    }
+
     /// Whether `ALTER TABLE` can add a foreign key, which tables that refer to
     /// each other need. If not, `CREATE TABLE` must accept a foreign key to a
     /// table that doesn't exist yet.
@@ -336,16 +412,40 @@ pub trait IRelationalProvider: Send + Sync {
     /// generates, such as ` GENERATED BY DEFAULT AS IDENTITY`.
     fn identity_clause(&self, table: &Table, property: &Property) -> &str;
 
+    /// `EnsureSchemaOperation`: the statement that creates a schema if there is
+    /// none, or `None` if the database has no schemas.
+    fn create_schema_statement(&self, name: &str) -> Option<String> {
+        let _ = name;
+        None
+    }
+
+    /// The statement that keeps other connections from creating tables until
+    /// the transaction ends, or `None` if starting a transaction does.
+    fn lock_command(&self) -> Option<DbCommand> {
+        None
+    }
+
     /// A query that returns one `Boolean`: whether the database has tables.
     fn has_tables_command(&self) -> DbCommand;
 
     /// `RelationalDatabaseCreator.Exists()`: whether the database exists. The
     /// connection may be open already.
-    fn exists<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken)
-    -> DatabaseFuture<'a, bool>;
+    fn exists<'a>(
+        &'a self,
+        connection: &'a dyn DbConnection,
+        timeout: Duration,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, bool>;
 
-    /// `RelationalDatabaseCreator.Create()`: creates an empty database.
-    fn create<'a>(&'a self, connection: &'a dyn DbConnection, token: &'a CancellationToken) -> DatabaseFuture<'a, ()>;
+    /// `RelationalDatabaseCreator.Create()`: creates an empty database. The
+    /// connection isn't open, because there was nothing to connect to. Returns
+    /// false if somebody else has created it meanwhile.
+    fn create<'a>(
+        &'a self,
+        connection: &'a dyn DbConnection,
+        timeout: Duration,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, bool>;
 
     /// Prepares a database that has no tables yet, before the first are
     /// created. Not called in a transaction of the application. `timeout` is

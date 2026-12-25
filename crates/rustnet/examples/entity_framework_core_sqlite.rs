@@ -77,7 +77,8 @@ async fn main() -> Result<()> {
     let moved = other.posts.first_where_async(|p| p.title.eq("Hello")).await?;
     let new_blog = other.blogs.add(Blog { url: "https://c.example".into(), ..Default::default() })?.entity();
     moved.write().blog = (&new_blog).into();
-    let old_blog = other.blogs.find_async(blog.read().blog_id).await?.expect("saved above");
+    let id = blog.read().blog_id;
+    let old_blog = other.blogs.find_async(id).await?.expect("saved above");
     other.blogs.remove(&old_blog)?;
     other.save_changes_async().await?;
     println!("{} post is left, in blog {}", other.posts.count_async().await?, moved.read().blog_id);

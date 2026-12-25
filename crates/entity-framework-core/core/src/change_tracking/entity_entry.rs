@@ -136,7 +136,7 @@ impl<T: Entity> EntityEntry<T> {
             return if state.state_of(address) == EntityState::Added { Ok(()) } else { state.detach(address) };
         };
         self.entity.as_cell().set_values(&mut values.values.iter().enumerate())?;
-        state.discard_reference_changes(address)?;
+        state.discard_reference_changes(&self.entity.as_cell(), &self.entity_type)?;
         if let Some(entry) = state.find_mut(address) {
             // Foreign keys to entities that aren't stored yet.
             entry.temporary.retain(|(index, _)| self.entity_type.key_set.contains(*index));

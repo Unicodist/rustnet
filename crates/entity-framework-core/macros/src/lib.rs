@@ -27,6 +27,7 @@ mod entity;
         column,
         required,
         max_length,
+        precision,
         not_mapped,
         database_generated,
         concurrency_check,

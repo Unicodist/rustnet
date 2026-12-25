@@ -158,7 +158,7 @@ impl<T: Entity, N: NavigationField + Clone> NavigationEntry<'_, T, N> {
     /// `post.write().blog.set(&blog)`.
     pub fn current_value(&self) -> Result<N> {
         let entity = self.entry.entity.try_read()?;
-        let navigation = entity.navigation(self.index) as &dyn std::any::Any;
+        let navigation = entity.navigation(self.index).as_any();
         Ok(navigation.downcast_ref::<N>().expect("the index belongs to a navigation of this type").clone())
     }
 }

@@ -1,13 +1,13 @@
 //! `RelationalModel`: the tables of a model, and the SQL that doesn't change.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use rustnet_entity_framework_core::DbType;
 use rustnet_entity_framework_core::metadata::{DeleteBehavior, EntityType, ForeignKey, Model, Property};
 use rustnet_system::{Exception, Result};
 
-use crate::storage::{IRelationalProvider, ISqlGenerationHelper};
+use crate::storage::IRelationalProvider;
 
 /// `IRelationalModel`: the tables that the entity types map to.
 #[derive(Debug)]
@@ -30,13 +30,14 @@ pub struct Table {
 }
 
 impl RelationalModel {
-    pub(crate) fn new(model: &Model, sql: &dyn ISqlGenerationHelper) -> Result<Self> {
+    pub(crate) fn new(model: &Model, provider: &dyn IRelationalProvider) -> Result<Self> {
+        let sql = provider.sql_generation_helper();
         let normalize =
             |name: &str| if sql.are_identifiers_case_sensitive() { name.to_owned() } else { name.to_ascii_lowercase() };
         let mut by_name: HashMap<String, &EntityType> = HashMap::new();
         let mut tables = Vec::with_capacity(model.entity_types().len());
         for entity_type in model.entity_types() {
-            let table = Table::new(entity_type, sql);
+            let table = Table::new(entity_type, provider);
             // Several types can read from one view, or with `to_view` from the
             // table of another type.
             let is_table = !entity_type.is_view();
@@ -54,7 +55,7 @@ impl RelationalModel {
             }
             let mut columns: HashMap<String, &Property> = HashMap::new();
             for property in entity_type.properties() {
-                if let Some(other) = columns.insert(normalize(property.column_name()), property) {
+                if let Some(other) = columns.insert(normalize(provider.column_name(entity_type, property)), property) {
                     // RelationalStrings.DuplicateColumnNameSameHierarchy
                     let name = entity_type.name();
                     return Err(Exception::invalid_operation(format!(
@@ -63,7 +64,7 @@ impl RelationalModel {
                          different columns.",
                         other.name(),
                         property.name(),
-                        property.column_name(),
+                        provider.column_name(entity_type, property),
                         entity_type.table_name()
                     )));
                 }
@@ -90,12 +91,13 @@ impl RelationalModel {
     }
 
     /// The statements that create the whole model, without its views: the
-    /// tables, each after those that it refers to, and then the indexes.
+    /// schemas, the tables, each after those that it refers to, and then the indexes.
     pub(crate) fn create_statements(&self, provider: &dyn IRelationalProvider) -> Vec<String> {
-        let helper = provider.sql_generation_helper();
         let order = self.creation_order();
         let mut is_created = vec![false; self.tables.len()];
-        let mut statements = Vec::with_capacity(order.len());
+        let schemas: BTreeSet<_> = order.iter().filter_map(|i| self.tables[*i].entity_type.schema()).collect();
+        let schemas = schemas.into_iter().filter_map(|name| provider.create_schema_statement(name));
+        let mut statements: Vec<_> = schemas.collect();
         let mut later = Vec::new();
         // Of constraints per table, and of indexes in the whole database.
         let mut names = HashSet::new();
@@ -104,7 +106,7 @@ impl RelationalModel {
             is_created[*index] = true;
             let mut constraints = Vec::new();
             for foreign_key in self.foreign_keys.iter().filter(|fk| fk.declaring_entity_type() == *index) {
-                let constraint = self.constraint(foreign_key, helper, &mut names);
+                let constraint = self.constraint(foreign_key, provider, &mut names);
                 if is_created[foreign_key.principal_entity_type()] || !provider.supports_add_constraint() {
                     constraints.push(constraint);
                 } else {
@@ -117,7 +119,7 @@ impl RelationalModel {
         statements.append(&mut later);
         names.clear();
         for index in order {
-            statements.extend(self.create_indexes(index, helper, &mut names));
+            statements.extend(self.create_indexes(index, provider, &mut names));
         }
         statements
     }
@@ -145,15 +147,17 @@ impl RelationalModel {
     fn constraint(
         &self,
         foreign_key: &ForeignKey,
-        helper: &dyn ISqlGenerationHelper,
+        provider: &dyn IRelationalProvider,
         names: &mut HashSet<String>,
     ) -> String {
+        let helper = provider.sql_generation_helper();
         let table = &self.tables[foreign_key.declaring_entity_type()];
         let principal = &self.tables[foreign_key.principal_entity_type()];
         let name = foreign_key.constraint_name().map_or_else(
             || {
                 let columns = table.column_names(foreign_key.properties());
-                unique_name(format!("FK_{}_{}_{columns}", table.name(), principal.name()), names)
+                let name = format!("FK_{}_{}_{columns}", table.name(), principal.name());
+                unique_name(&name, provider.max_identifier_length(), names)
             },
             str::to_owned,
         );
@@ -177,7 +181,7 @@ impl RelationalModel {
     fn create_indexes(
         &self,
         table: usize,
-        helper: &dyn ISqlGenerationHelper,
+        provider: &dyn IRelationalProvider,
         names: &mut HashSet<String>,
     ) -> Vec<String> {
         let foreign_keys = self.foreign_keys.iter().filter(|fk| fk.declaring_entity_type() == table);
@@ -198,11 +202,12 @@ impl RelationalModel {
                 continue;
             }
             let (columns, is_unique) = *index;
-            let name = unique_name(format!("IX_{}_{}", table.name(), table.column_names(columns)), names);
+            let name = format!("IX_{}_{}", table.name(), table.column_names(columns));
+            let name = unique_name(&name, provider.max_identifier_length(), names);
             statements.push(format!(
                 "CREATE {}INDEX {} ON {} ({});",
                 if is_unique { "UNIQUE " } else { "" },
-                helper.delimit_identifier(&name),
+                provider.sql_generation_helper().delimit_identifier(&name),
                 table.delimited_name,
                 table.delimited_columns(columns),
             ));
@@ -211,23 +216,43 @@ impl RelationalModel {
     }
 }
 
-/// `Uniquifier.Uniquify`: adds a number to a name that is taken. Databases
+/// `Uniquifier.Uniquify`: adds a number to a name that is taken, and shortens
+/// one that is too long, so that it ends with `~` and the number. Databases
 /// don't distinguish case everywhere.
-fn unique_name(name: String, names: &mut HashSet<String>) -> String {
-    let mut unique = name.clone();
+fn unique_name(name: &str, max_length: Option<usize>, names: &mut HashSet<String>) -> String {
+    let mut unique = truncate(name, max_length, None);
     let mut number = 0;
     while !names.insert(unique.to_lowercase()) {
         number += 1;
-        unique = format!("{name}{number}");
+        unique = truncate(name, max_length, Some(number));
     }
     unique
 }
 
+/// `Uniquifier.Truncate`
+fn truncate(name: &str, max_length: Option<usize>, number: Option<u32>) -> String {
+    let number = number.map_or_else(String::new, |n| n.to_string());
+    match max_length {
+        Some(max) if name.len() + number.len() > max => {
+            let mut end = max.saturating_sub(number.len() + 1);
+            while !name.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}~{number}", &name[..end])
+        }
+        _ => format!("{name}{number}"),
+    }
+}
+
 impl Table {
-    fn new(entity_type: &Arc<EntityType>, sql: &dyn ISqlGenerationHelper) -> Self {
+    fn new(entity_type: &Arc<EntityType>, provider: &dyn IRelationalProvider) -> Self {
+        let sql = provider.sql_generation_helper();
         let delimited_name = sql.delimit_table(entity_type.table_name(), entity_type.schema());
-        let columns: Vec<_> =
-            entity_type.properties().iter().map(|p| sql.delimit_identifier(p.column_name())).collect();
+        let columns: Vec<_> = entity_type
+            .properties()
+            .iter()
+            .map(|p| sql.delimit_identifier(provider.column_name(entity_type, p)))
+            .collect();
         let mut select_by_key = format!("SELECT {}\nFROM {delimited_name}\nWHERE ", columns.join(", "));
         for (i, property) in entity_type.key_properties().enumerate() {
             if i > 0 {
@@ -283,9 +308,10 @@ impl Table {
         let mut lines: Vec<String> = key
             .clone()
             .chain(others)
+            .filter(|p| !provider.is_system_column(p))
             .map(|property| {
                 let store_type = property.column_type().map_or_else(|| provider.store_type(property), str::to_owned);
-                let nullability = if property.is_nullable() { "NULL" } else { "NOT NULL" };
+                let nullability = if provider.is_column_nullable(property) { "NULL" } else { "NOT NULL" };
                 let mut line = format!("    {} {store_type} {nullability}", self.columns[property.index()]);
                 if is_inline && property.is_primary_key() {
                     line.push_str(&format!(" CONSTRAINT {constraint} PRIMARY KEY"));
@@ -314,7 +340,7 @@ mod tests {
 
     use super::*;
     use crate::SqlExpression;
-    use crate::storage::{DbCommand, DbConnection};
+    use crate::storage::{DbCommand, DbConnection, ISqlGenerationHelper, MethodArgument};
 
     #[derive(Entity)]
     struct Author {
@@ -361,7 +387,7 @@ mod tests {
             "integer"
         }
 
-        fn translate_method(&self, _: Method, _: &[(DbType, SqlExpression)]) -> Option<SqlExpression> {
+        fn translate_method(&self, _: Method, _: &[MethodArgument<'_>]) -> Option<SqlExpression> {
             None
         }
 
@@ -377,11 +403,21 @@ mod tests {
             unreachable!()
         }
 
-        fn exists<'a>(&'a self, _: &'a dyn DbConnection, _: &'a CancellationToken) -> DatabaseFuture<'a, bool> {
+        fn exists<'a>(
+            &'a self,
+            _: &'a dyn DbConnection,
+            _: Duration,
+            _: &'a CancellationToken,
+        ) -> DatabaseFuture<'a, bool> {
             unreachable!()
         }
 
-        fn create<'a>(&'a self, _: &'a dyn DbConnection, _: &'a CancellationToken) -> DatabaseFuture<'a, ()> {
+        fn create<'a>(
+            &'a self,
+            _: &'a dyn DbConnection,
+            _: Duration,
+            _: &'a CancellationToken,
+        ) -> DatabaseFuture<'a, bool> {
             unreachable!()
         }
 
@@ -416,5 +452,14 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn long_names() {
+        let mut names = HashSet::new();
+        let mut unique = |name: &str| unique_name(name, Some(8), &mut names);
+        assert_eq!([unique("12345678"), unique("12345678")], ["12345678", "123456~1"]);
+        assert_eq!([unique("123456789"), unique("123456789")], ["1234567~", "123456~2"]);
+        assert_eq!([unique("a"), unique("A"), unique("123456é89")], ["a", "A1", "123456~"]);
     }
 }
