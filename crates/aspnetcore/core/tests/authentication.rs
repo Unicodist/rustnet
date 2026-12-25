@@ -39,15 +39,27 @@ fn token(role: &str) -> String {
 }
 
 async fn status(app: &WebApplication, path: &str, token: Option<&str>) -> u16 {
+    let headers = token.map(|token| ("Authorization", format!("Bearer {token}")));
+    send(app, HttpMethod::GET, path, headers).await.0
+}
+
+/// The status, and the origin that may read the response.
+async fn send(
+    app: &WebApplication,
+    method: HttpMethod,
+    path: &str,
+    headers: impl IntoIterator<Item = (&str, String)>,
+) -> (u16, Option<String>) {
     let mut handler = SocketsHttpHandler::new();
     handler.set_use_proxy(false);
     let client = HttpClient::with_handler(handler);
-    let mut request =
-        HttpRequestMessage::with_uri(HttpMethod::GET, format!("{}{path}", app.urls().to_vec()[0])).unwrap();
-    if let Some(token) = token {
-        request.headers.add("Authorization", &format!("Bearer {token}")).unwrap();
+    let mut request = HttpRequestMessage::with_uri(method, format!("{}{path}", app.urls().to_vec()[0])).unwrap();
+    for (name, value) in headers {
+        request.headers.add(name, &value).unwrap();
     }
-    client.send_async(request).await.unwrap().status_code.value()
+    let response = client.send_async(request).await.unwrap();
+    let origin = response.headers.try_get_values("Access-Control-Allow-Origin").map(|values| values.join(","));
+    (response.status_code.value(), origin)
 }
 
 fn map(app: &WebApplication) {
@@ -134,4 +146,32 @@ async fn a_forgotten_service_does_not_open_endpoints() -> Result<()> {
     assert_eq!(status(&app, "/me", None).await, 500);
     assert_eq!(status(&app, "/admin", Some(&token("admin"))).await, 500);
     app.stop_async().await
+}
+
+#[tokio::test]
+async fn cors_goes_before_authorization() {
+    let origin = ("Origin", "https://shop.example.com".to_owned());
+    let preflight = [origin.clone(), ("Access-Control-Request-Method", "GET".to_owned())];
+    for placed in [true, false] {
+        let mut builder = builder();
+        builder.services.add_cors_with(|options| {
+            options.add_default_policy(|policy| policy.with_origins(["https://shop.example.com"]));
+        });
+        let app = builder.build().unwrap();
+        app.use_cors();
+        if placed {
+            app.use_authentication().use_authorization();
+        }
+        app.map_get("/me", || "me").require_cors().require_authorization();
+        app.start_async().await.unwrap();
+        let allowed = placed.then(|| origin.1.clone());
+        let status = if placed { 204 } else { 401 };
+        assert_eq!(send(&app, HttpMethod::OPTIONS, "/me", preflight.clone()).await, (status, allowed.clone()));
+        // So that a script can tell that the user must sign in.
+        assert_eq!(send(&app, HttpMethod::GET, "/me", [origin.clone()]).await, (401, allowed));
+        let token = ("Authorization", format!("Bearer {}", token("user")));
+        let signed_in = send(&app, HttpMethod::GET, "/me", [origin.clone(), token]).await;
+        assert_eq!(signed_in, (200, Some(origin.1.clone())));
+        app.stop_async().await.unwrap();
+    }
 }

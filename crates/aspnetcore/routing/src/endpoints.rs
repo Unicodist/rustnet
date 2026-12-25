@@ -4,7 +4,9 @@ use crate::binding::IRouteHandler;
 use crate::matcher::{Matcher, Route};
 use crate::{RouteOptions, RoutePattern};
 use parking_lot::Mutex;
-use rustnet_aspnetcore_http::{Endpoint, EndpointMetadataCollection, RequestDelegate};
+use rustnet_aspnetcore_http::{
+    CorsMetadata, CorsPolicyMetadata, Endpoint, EndpointMetadataCollection, RequestDelegate,
+};
 use rustnet_system::{Exception, Result};
 use std::fmt;
 use std::sync::Arc;
@@ -133,6 +135,9 @@ impl Entry {
             metadata.extend(&state.metadata);
             display_name = state.display_name.clone().or(display_name);
             order = state.order.or(order);
+        }
+        if let Some(CorsMetadata::Policy(CorsPolicyMetadata(Err(error)))) = metadata.cors() {
+            return Err(error.clone());
         }
         let display_name = display_name.unwrap_or_else(|| match &self.methods {
             Some(methods) => format!("HTTP: {} {text}", methods.join(", ")),

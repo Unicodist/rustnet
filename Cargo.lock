@@ -1578,6 +1578,7 @@ dependencies = [
  "rustnet-aspnetcore-authentication",
  "rustnet-aspnetcore-authentication-jwt-bearer",
  "rustnet-aspnetcore-authorization",
+ "rustnet-aspnetcore-cors",
  "rustnet-aspnetcore-diagnostics",
  "rustnet-aspnetcore-http",
  "rustnet-aspnetcore-routing",
@@ -1585,6 +1586,7 @@ dependencies = [
  "rustnet-extensions-dependency-injection",
  "rustnet-extensions-hosting",
  "rustnet-extensions-hosting-abstractions",
+ "rustnet-extensions-logging-abstractions",
  "rustnet-net-http",
  "rustnet-net-http-json",
  "rustnet-system",
@@ -1653,6 +1655,23 @@ dependencies = [
  "rustnet-extensions-options",
  "rustnet-security-claims",
  "rustnet-system",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-cors"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "http-body-util",
+ "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-routing",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-system",
+ "rustnet-uri",
  "tokio",
 ]
 

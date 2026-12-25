@@ -17,8 +17,10 @@ rustnet-aspnetcore-http.workspace = true
 rustnet-aspnetcore-diagnostics.workspace = true
 rustnet-aspnetcore-routing.workspace = true
 rustnet-aspnetcore-server-kestrel.workspace = true
+rustnet-aspnetcore-cors.workspace = true
 rustnet-aspnetcore-authentication.workspace = true
 rustnet-aspnetcore-authorization.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]

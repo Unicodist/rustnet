@@ -63,6 +63,7 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.AspNetCore.Diagnostics", "aspnetcore"),
     ("Microsoft.AspNetCore.Routing", "aspnetcore"),
     ("Microsoft.AspNetCore.Server.Kestrel", "aspnetcore"),
+    ("Microsoft.AspNetCore.Cors", "aspnetcore"),
     ("Microsoft.AspNetCore.Authentication", "aspnetcore"),
     ("Microsoft.AspNetCore.Authorization", "aspnetcore"),
     ("Microsoft.AspNetCore.Authentication.JwtBearer", "aspnetcore-jwt-bearer"),

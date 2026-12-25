@@ -40,6 +40,9 @@ struct Candidate {
     /// By position among the pattern's parameters.
     constraints: Vec<Vec<Arc<dyn IRouteConstraint>>>,
     methods: Option<Vec<String>>,
+    /// `AcceptCorsPreflight`: whether the endpoint has CORS metadata, so that
+    /// an `OPTIONS` request that asks for one of `methods` is for it.
+    accepts_preflight: bool,
     rank: Rank,
     endpoint: Arc<Endpoint>,
 }
@@ -132,6 +135,7 @@ impl Matcher {
                 segments: route.pattern.segments,
                 constraints,
                 methods: route.methods,
+                accepts_preflight: route.endpoint.metadata().cors().is_some(),
                 rank,
                 endpoint: route.endpoint,
             });
@@ -203,7 +207,14 @@ impl Matcher {
         }
     }
 
-    pub fn find(&self, path: &str, method: &str) -> Result<Match<'_>> {
+    /// The endpoint for `path` and `method`. `preflight_method` says which
+    /// method a CORS preflight request asks for, if this is one.
+    pub fn find(
+        &self,
+        path: &str,
+        method: &str,
+        preflight_method: impl FnOnce() -> Option<String>,
+    ) -> Result<Match<'_>> {
         let mut segments = PathSegments::new(path);
         let mut state = &self.states[0];
         for range in segments.iter_ranges() {
@@ -216,11 +227,19 @@ impl Matcher {
             return Ok(Match::None);
         }
 
+        let candidates = || state.accepts.iter().map(|&i| &self.candidates[i as usize]);
+        // As in .NET, a preflight request only looks for endpoints with CORS
+        // metadata where there are any.
+        let preflight =
+            if candidates().any(|candidate| candidate.accepts_preflight) { preflight_method() } else { None };
+        let method = preflight.as_deref().unwrap_or(method);
         let mut wrong_method = true;
         let mut found: Option<(&Candidate, RouteValueDictionary)> = None;
-        for candidate in state.accepts.iter().map(|&i| &self.candidates[i as usize]) {
+        for candidate in candidates() {
             if let Some(methods) = &candidate.methods {
-                if !methods.iter().any(|m| m.eq_ignore_ascii_case(method)) {
+                if (preflight.is_some() && !candidate.accepts_preflight)
+                    || !methods.iter().any(|m| m.eq_ignore_ascii_case(method))
+                {
                     continue;
                 }
             }
@@ -245,15 +264,11 @@ impl Matcher {
         if let Some((candidate, values)) = found {
             return Ok(Match::Endpoint(&candidate.endpoint, values));
         }
-        if !wrong_method {
+        if !wrong_method || preflight.is_some() {
             return Ok(Match::None);
         }
-        let mut allow: Vec<&str> = state
-            .accepts
-            .iter()
-            .flat_map(|&i| self.candidates[i as usize].methods.iter().flatten())
-            .map(String::as_str)
-            .collect();
+        let mut allow: Vec<&str> =
+            candidates().flat_map(|candidate| candidate.methods.iter().flatten()).map(String::as_str).collect();
         allow.sort_unstable();
         allow.dedup();
         Ok(Match::MethodNotAllowed { allow: allow.join(", ") })
@@ -415,18 +430,24 @@ fn rfind_ignore_case(text: &str, literal: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustnet_aspnetcore_http::EndpointMetadataCollection;
+    use rustnet_aspnetcore_http::{EnableCorsAttribute, EndpointMetadataCollection};
 
     fn matcher(routes: &[&str]) -> Matcher {
         let routes = routes
             .iter()
             .map(|route| {
                 let (method, pattern) = route.split_once(' ').unwrap();
+                // "GET+" accepts preflight requests.
+                let mut metadata = EndpointMetadataCollection::new();
+                if method.ends_with('+') {
+                    metadata.add(EnableCorsAttribute::new());
+                }
+                let method = method.trim_end_matches('+');
                 Route {
                     pattern: RoutePattern::parse(pattern).unwrap(),
                     methods: (method != "*").then(|| method.split(',').map(str::to_owned).collect()),
                     order: 0,
-                    endpoint: Arc::new(Endpoint::new(None, EndpointMetadataCollection::new(), *route)),
+                    endpoint: Arc::new(Endpoint::new(None, metadata, *route)),
                 }
             })
             .collect();
@@ -434,8 +455,13 @@ mod tests {
     }
 
     /// `"{display name} {values}"`, or what else happened.
+    /// The method `CORS GET` is a preflight request for `GET`.
     fn find(matcher: &Matcher, method: &str, path: &str) -> String {
-        match matcher.find(path, method) {
+        let (method, preflight) = match method.strip_prefix("CORS ") {
+            Some(requested) => ("OPTIONS", Some(requested.to_owned())),
+            None => (method, None),
+        };
+        match matcher.find(path, method, || preflight) {
             Err(error) => error.kind().name().to_owned(),
             Ok(Match::None) => "404".to_owned(),
             Ok(Match::MethodNotAllowed { allow }) => format!("405 {allow}"),
@@ -477,6 +503,32 @@ mod tests {
         assert_eq!(find(&m, "HEAD", "/b"), "405 DELETE, GET");
         assert_eq!(find(&m, "POST", "/b/x"), "405 GET");
         assert_eq!(find(&m, "GET", "/b/x"), "404");
+    }
+
+    #[test]
+    fn preflight_requests() {
+        let m = matcher(&[
+            "GET+ /a",
+            "POST /a",
+            "OPTIONS /a",
+            "GET+ /b",
+            "* /b",
+            "GET /c",
+            "GET+ /d/{id:int}",
+            "PUT+ /d/{id}",
+            "GET+ /d/{id}",
+        ]);
+        assert_eq!(find(&m, "CORS get", "/a"), "GET+ /a");
+        // Not the endpoint for OPTIONS, nor 405.
+        assert_eq!(find(&m, "CORS POST", "/a"), "404");
+        assert_eq!(find(&m, "OPTIONS", "/a"), "OPTIONS /a");
+        assert_eq!(find(&m, "CORS GET", "/b"), "GET+ /b");
+        assert_eq!(find(&m, "CORS PUT", "/b"), "* /b");
+        assert_eq!(find(&m, "CORS GET", "/c"), "405 GET");
+        assert_eq!(find(&m, "CORS GET", "/d/5"), "GET+ /d/{id:int} id=5");
+        assert_eq!(find(&m, "CORS GET", "/d/x"), "GET+ /d/{id} id=x");
+        assert_eq!(find(&m, "CORS PUT", "/d/5"), "PUT+ /d/{id} id=5");
+        assert_eq!(find(&m, "OPTIONS", "/d/5"), "405 GET, PUT");
     }
 
     #[test]

@@ -234,11 +234,12 @@ pub mod microsoft {
             pub use rustnet_aspnetcore::{
                 ApplicationBuilder, AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions,
                 AuthorizationEndpointConventionBuilderExtensions, ConfigureWebHostBuilder,
-                DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
-                EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
-                IApplicationBuilder, IEndpointConventionBuilder, IEndpointRouteBuilder, RouteGroupBuilder,
-                RouteHandlerBuilder, ServerAddresses, StatusCodePagesExtensions, StatusCodePagesOptions,
-                WebApplication, WebApplicationBuilder, WebApplicationOptions,
+                CorsEndpointConventionBuilderExtensions, CorsMiddlewareExtensions, DeveloperExceptionPageExtensions,
+                EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions,
+                ExceptionHandlerExtensions, ExceptionHandlerOptions, IApplicationBuilder, IEndpointConventionBuilder,
+                IEndpointRouteBuilder, RouteGroupBuilder, RouteHandlerBuilder, ServerAddresses,
+                StatusCodePagesExtensions, StatusCodePagesOptions, WebApplication, WebApplicationBuilder,
+                WebApplicationOptions,
             };
         }
 
@@ -308,6 +309,16 @@ pub mod microsoft {
                 DefaultAuthorizationPolicyProvider, DenyAnonymousAuthorizationRequirement, IAuthorizationHandler,
                 IAuthorizationPolicyProvider, IAuthorizationRequirement, NameAuthorizationRequirement,
                 OperationAuthorizationRequirement, RolesAuthorizationRequirement,
+            };
+        }
+
+        /// `Microsoft.AspNetCore.Cors`: which websites of other origins may
+        /// use the application.
+        pub mod cors {
+            pub use rustnet_aspnetcore::{
+                CorsConstants, CorsOptions, CorsPolicy, CorsPolicyBuilder, CorsPolicyFuture, CorsResult, CorsService,
+                CorsServiceCollectionExtensions, DefaultCorsPolicyProvider, DisableCorsAttribute, EnableCorsAttribute,
+                ICorsPolicyProvider, ICorsService,
             };
         }
 
@@ -486,10 +497,13 @@ pub mod prelude {
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::builder::{
         AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions, AuthorizationEndpointConventionBuilderExtensions,
-        DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
-        EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
-        IApplicationBuilder, IEndpointRouteBuilder, StatusCodePagesExtensions, WebApplication, WebApplicationBuilder,
+        CorsEndpointConventionBuilderExtensions, CorsMiddlewareExtensions, DeveloperExceptionPageExtensions,
+        EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions,
+        ExceptionHandlerOptions, IApplicationBuilder, IEndpointRouteBuilder, StatusCodePagesExtensions, WebApplication,
+        WebApplicationBuilder,
     };
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::cors::{CorsServiceCollectionExtensions, DisableCorsAttribute};
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::diagnostics::{
         ExceptionHandlerFeature, ExceptionHandlerServiceCollectionExtensions, IExceptionHandler,
