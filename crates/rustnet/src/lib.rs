@@ -246,13 +246,14 @@ pub mod microsoft {
         /// `Microsoft.AspNetCore.Http`
         pub mod http {
             pub use rustnet_aspnetcore::{
-                BadHttpRequestExceptionExt, ConnectionInfo, Endpoint, EndpointMetadataCollection, FeatureCollection,
-                HeaderDictionary, HostString, HttpContext, HttpRequest, HttpResponse, HttpResult, HttpTask,
-                HttpValidationProblemDetails, IBindableFromHttpContext, IMiddleware, IProblemDetailsService,
+                BadHttpRequestExceptionExt, ConnectionInfo, CookieOptions, Endpoint, EndpointMetadataCollection,
+                FeatureCollection, HeaderDictionary, HostString, HttpContext, HttpRequest, HttpResponse, HttpResult,
+                HttpTask, HttpValidationProblemDetails, IBindableFromHttpContext, IMiddleware, IProblemDetailsService,
                 IProblemDetailsWriter, IResult, ItemsDictionary, Json, Method, ParameterBinder, PathString,
                 ProblemDetails, ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
                 ProblemDetailsServiceCollectionExtensions, ProblemDetailsTask, QueryCollection, QueryString,
-                ReasonPhrases, RequestBody, RequestDelegate, Results, StatusCodes, bad_http_request_exception,
+                ReasonPhrases, RequestBody, RequestCookieCollection, RequestDelegate, ResponseCookies, Results,
+                SameSiteMode, StatusCodes, bad_http_request_exception,
             };
         }
 
@@ -297,6 +298,13 @@ pub mod microsoft {
                     TokenValidatedContext,
                 };
             }
+        }
+
+        /// `Microsoft.AspNetCore.DataProtection`: encrypts data that leaves
+        /// the application and comes back, such as cookies.
+        #[cfg(feature = "aspnetcore-data-protection")]
+        pub mod data_protection {
+            pub use rustnet_aspnetcore_data_protection::*;
         }
 
         /// `Microsoft.AspNetCore.Authorization`: decides what a user may do.
@@ -500,14 +508,18 @@ pub mod prelude {
         ExceptionHandlerOptions, IApplicationBuilder, IEndpointRouteBuilder, StatusCodePagesExtensions, WebApplication,
         WebApplicationBuilder,
     };
+    #[cfg(feature = "aspnetcore-data-protection")]
+    pub use crate::microsoft::asp_net_core::data_protection::{
+        DataProtectionServiceCollectionExtensions, DataProtectorExtensions, IDataProtectionProvider, IDataProtector,
+    };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::diagnostics::{
         ExceptionHandlerFeature, ExceptionHandlerServiceCollectionExtensions, IExceptionHandler,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::http::{
-        HttpContext, IMiddleware, IResult, Json, ProblemDetails, ProblemDetailsServiceCollectionExtensions,
-        RequestDelegate, Results, StatusCodes,
+        CookieOptions, HttpContext, IMiddleware, IResult, Json, ProblemDetails,
+        ProblemDetailsServiceCollectionExtensions, RequestDelegate, Results, SameSiteMode, StatusCodes,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::mvc::{

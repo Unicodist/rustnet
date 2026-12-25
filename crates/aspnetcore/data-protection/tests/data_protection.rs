@@ -76,12 +76,9 @@ fn every_algorithm_round_trips_and_keys_keep_theirs() {
     let mut protected = Vec::new();
     for (encryption_algorithm, validation_algorithm, name) in ALGORITHMS {
         let manager_services = services(|builder| {
-            builder
-                .persist_keys_to_file_system(directory.path())
-                .use_cryptographic_algorithms(AuthenticatedEncryptorConfiguration {
-                    encryption_algorithm,
-                    validation_algorithm,
-                })
+            builder.persist_keys_to_file_system(directory.path()).use_cryptographic_algorithms(
+                AuthenticatedEncryptorConfiguration { encryption_algorithm, validation_algorithm },
+            )
         });
         let manager = manager_services.get_required_service::<XmlKeyManager>().unwrap();
         // The only good key, so it is used.
@@ -209,8 +206,7 @@ fn time_limits() {
     let protector = provider.create_protector("a").to_time_limited_data_protector();
     let hour = TimeSpan::from_hms(1, 0, 0);
     let before = DateTimeOffset::utc_now().add(hour).unwrap();
-    let (data, expiration) =
-        protector.unprotect_with_expiration(&protector.protect_for(b"x", hour).unwrap()).unwrap();
+    let (data, expiration) = protector.unprotect_with_expiration(&protector.protect_for(b"x", hour).unwrap()).unwrap();
     assert!(data == b"x" && expiration >= before);
     let expired = protector.protect_string_for("x", TimeSpan::from_hms(0, 0, -1)).unwrap();
     assert_refused(protector.unprotect_string(&expired), "The payload expired at ");
@@ -222,7 +218,7 @@ fn time_limits() {
 
 #[test]
 fn revoked_keys() {
-    let services = services(DataProtectionBuilder::use_ephemeral_data_protection_provider);
+    let services = services(|b| b.use_ephemeral_data_protection_provider());
     let protector = provider_of(&services).create_protector("a");
     let manager = services.get_required_service::<XmlKeyManager>().unwrap();
     let old = protector.protect(b"old").unwrap();
@@ -233,7 +229,10 @@ fn revoked_keys() {
     assert_refused(protector.unprotect(&old), "has been revoked.");
     assert_refused(protector.dangerous_unprotect(&old, false), "has been revoked.");
     let result = protector.dangerous_unprotect(&old, true).unwrap();
-    assert_eq!((result.plaintext.as_slice(), result.requires_migration, result.was_revoked), (b"old".as_slice(), true, true));
+    assert_eq!(
+        (result.plaintext.as_slice(), result.requires_migration, result.was_revoked),
+        (b"old".as_slice(), true, true)
+    );
     assert_eq!(protector.unprotect(&protector.protect(b"new").unwrap()).unwrap(), b"new");
     assert_eq!(manager.get_all_keys().unwrap().len(), 2);
 }

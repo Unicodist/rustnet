@@ -262,7 +262,7 @@ impl CookieOptions {
 /// ```
 ///
 /// Clients can read and change their cookies. Data that must stay secret or
-/// unchanged needs `rustnet-aspnetcore-data-protection`.
+/// unchanged needs protection: see `rustnet-aspnetcore-data-protection`.
 ///
 /// Every method fails once the response has started.
 #[derive(Clone)]

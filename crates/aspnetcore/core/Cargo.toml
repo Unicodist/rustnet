@@ -23,6 +23,8 @@ rustnet-aspnetcore-authorization.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
+rustnet-aspnetcore-data-protection.workspace = true
+tempfile = "3"
 rustnet-aspnetcore-authentication-jwt-bearer.workspace = true
 rustnet-net-http.workspace = true
 rustnet-net-http-json.workspace = true
