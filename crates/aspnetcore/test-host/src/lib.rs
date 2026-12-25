@@ -68,6 +68,8 @@ mod handler;
 mod request_builder;
 mod server;
 
+#[doc(hidden)]
+pub use extensions::NoopHostLifetime;
 pub use extensions::{HostBuilderTestServerExtensions, WebHostBuilderExtensions};
 pub use handler::ClientHandler;
 pub use request_builder::RequestBuilder;

@@ -59,8 +59,9 @@ pub trait HostBuilderTestServerExtensions: IHost {
 
 impl<H: IHost + ?Sized> HostBuilderTestServerExtensions for H {}
 
-/// `NoopHostLifetime`
-struct NoopHostLifetime;
+/// `NoopHostLifetime`: ignores Ctrl+C.
+#[doc(hidden)]
+pub struct NoopHostLifetime;
 
 impl IHostLifetime for NoopHostLifetime {
     fn wait_for_start_async(self: Arc<Self>, _: CancellationToken) -> HostingFuture<'static> {

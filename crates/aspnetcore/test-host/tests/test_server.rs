@@ -503,6 +503,10 @@ async fn request_builder() {
         "{text}"
     );
     assert!(server.create_request("/").send_async("no method").await.is_err());
+    for (name, value) in [("X Key", "secret"), ("X-Key", "two\nlines"), ("Content-Type", "a\r\nb")] {
+        let error = server.create_request("/").add_header(name, value).get_async().await.unwrap_err();
+        assert!(error.is(&ExceptionKind::ArgumentException), "{error:?}");
+    }
     assert!(server.create_request("http://").get_async().await.is_err());
 }
 
@@ -599,4 +603,90 @@ fn a_client_may_be_on_another_runtime() -> Result<()> {
     drop(second);
     assert_eq!(runtime()?.block_on(client.get_string_async("/"))?, "ok");
     first.block_on(app.stop_async())
+}
+
+#[tokio::test]
+async fn an_application_goes_on_while_the_client_does_not_read() {
+    let app = app();
+    let written = Arc::new(AtomicUsize::new(0));
+    let count = written.clone();
+    app.run_terminal(move |context| {
+        let count = count.clone();
+        async move {
+            for _ in 0..10 {
+                context.response().write_async("x").await?;
+                context.response().flush_async().await?;
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+    });
+    let client = start(&app).await;
+    let mut response = client.get_with_option_async("/", HttpCompletionOption::ResponseHeadersRead).await.unwrap();
+    soon(async {
+        while written.load(Ordering::SeqCst) < 10 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    assert_eq!(response.content.read_as_string_async().await.unwrap(), "xxxxxxxxxx");
+}
+
+#[tokio::test]
+async fn an_unread_body_does_not_fill_the_memory() {
+    let app = app();
+    let written = Arc::new(AtomicUsize::new(0));
+    let count = written.clone();
+    app.run_terminal(move |context| {
+        let count = count.clone();
+        async move {
+            for _ in 0..200 {
+                context.response().write_bytes_async(vec![0; 8 * 1024]).await?;
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+    });
+    let client = start(&app).await;
+    let mut response = client.get_with_option_async("/", HttpCompletionOption::ResponseHeadersRead).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(written.load(Ordering::SeqCst) < 60);
+    assert_eq!(soon(response.content.read_as_byte_array_async()).await.unwrap().len(), 200 * 8 * 1024);
+}
+
+#[tokio::test]
+async fn a_context_can_become_a_head_request_and_back() {
+    let app = app();
+    app.run_terminal(|context| async move {
+        for _ in 0..4 {
+            context.response().write_bytes_async(vec![b'x'; 100_000]).await?;
+        }
+        Ok(())
+    });
+    app.start_async().await.unwrap();
+    let server = app.get_test_server().unwrap();
+    let head = server.send_async(|context| context.request().set_method(HttpMethod::HEAD.as_http().clone()));
+    let (context, mut body) = soon(head).await.unwrap();
+    assert_eq!(context.response().status_code(), 200);
+    assert_eq!(body.read_to_end_async().await.unwrap(), b"");
+
+    let handler = server.create_handler_with(|context| context.request().set_method(HttpMethod::GET.as_http().clone()));
+    let request = HttpRequestMessage::with_uri(HttpMethod::HEAD, "http://localhost/").unwrap();
+    assert!(soon(HttpClient::with_handler(handler).send_async(request)).await.is_ok());
+}
+
+#[tokio::test]
+async fn empty_content_is_no_body() {
+    let app = app();
+    app.run_terminal(|context| async move {
+        let request = context.request();
+        let text = format!("{} {:?}", request.body().can_have_body(), request.content_length());
+        context.response().write_async(text).await
+    });
+    let client = start(&app).await;
+    for (content, expected) in [("", "false Some(0)"), ("x", "true Some(1)")] {
+        let mut response = client.post_async("/", StringContent::new(content)).await.unwrap();
+        assert_eq!(response.content.read_as_string_async().await.unwrap(), expected);
+    }
 }

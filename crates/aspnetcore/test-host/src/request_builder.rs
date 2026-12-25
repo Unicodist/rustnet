@@ -2,7 +2,7 @@
 
 use crate::TestServer;
 use rustnet_net_http::{HttpContent, HttpMethod, HttpRequestMessage, HttpResponseMessage};
-use rustnet_system::Result;
+use rustnet_system::{Exception, Result};
 
 /// `RequestBuilder`: builds a request step by step. From
 /// [`TestServer::create_request`].
@@ -18,7 +18,7 @@ use rustnet_system::Result;
 #[must_use = "nothing is sent until `send_async`, `get_async` or `post_async`"]
 pub struct RequestBuilder<'a> {
     server: &'a TestServer,
-    /// An invalid path is reported when the request is sent.
+    /// An invalid path or header is reported when the request is sent.
     request: Result<HttpRequestMessage>,
 }
 
@@ -41,14 +41,19 @@ impl<'a> RequestBuilder<'a> {
     }
 
     /// `AddHeader(name, value)`: adds a header to the request, or to its
-    /// content if it is one of those, such as `Content-Type`.
-    pub fn add_header(self, name: &str, value: &str) -> Self {
-        self.and(|request| {
-            if !request.headers.try_add_without_validation(name, value) {
+    /// content if it is one of those, such as `Content-Type`. Sending fails
+    /// with `ArgumentException` if the header is invalid.
+    pub fn add_header(mut self, name: &str, value: &str) -> Self {
+        if let Ok(request) = &mut self.request {
+            let added = request.headers.try_add_without_validation(name, value) || {
                 let content = request.content.get_or_insert_with(HttpContent::empty);
-                content.headers.try_add_without_validation(name, value);
+                content.headers.try_add_without_validation(name, value)
+            };
+            if !added {
+                self.request = Err(Exception::argument("name", format!("Invalid header name or value: '{name}'.")));
             }
-        })
+        }
+        self
     }
 
     /// `SendAsync(method)`

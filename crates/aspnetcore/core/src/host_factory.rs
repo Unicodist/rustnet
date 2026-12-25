@@ -36,8 +36,12 @@ pub(crate) fn arguments(mut args: Vec<String>) -> Vec<String> {
         if let Some(interceptor) = interceptor {
             // The process is the test runner: its arguments (`--exact`, a
             // test's name) are not for the application.
-            if args == process_arguments() {
+            if is_command_line(&args) {
                 args.clear();
+            }
+            if ends_in_a_switch(&args) {
+                // It has no value and is ignored, but must not take ours.
+                args.pop();
             }
             args.extend_from_slice(&interceptor.args);
         }
@@ -45,6 +49,34 @@ pub(crate) fn arguments(mut args: Vec<String>) -> Vec<String> {
     args
 }
 
-fn process_arguments() -> Vec<String> {
-    std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect()
+/// Whether these are the process's arguments, with or without its name.
+fn is_command_line(args: &[String]) -> bool {
+    let process: Vec<String> = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    args == process || args == process.get(1..).unwrap_or_default()
+}
+
+/// Whether the command line configuration would take one more argument as
+/// the value of the last one.
+fn ends_in_a_switch(args: &[String]) -> bool {
+    let mut switch = false;
+    for arg in args {
+        switch = !switch && (arg.starts_with("--") || arg.starts_with('/')) && !arg.contains('=');
+    }
+    switch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_switch_takes_the_next_argument_unless_it_has_a_value() {
+        let check = |args: &[&str]| ends_in_a_switch(&args.iter().map(ToString::to_string).collect::<Vec<_>>());
+        for args in [&["--verbose"][..], &["/verbose"], &["run", "--a", "--b", "--c"], &["--a=1", "--b"]] {
+            assert!(check(args), "{args:?}");
+        }
+        for args in [&[][..], &["run"], &["-v"], &["--a", "1"], &["--a", "--b"], &["--a=1"], &["/a=1"]] {
+            assert!(!check(args), "{args:?}");
+        }
+    }
 }

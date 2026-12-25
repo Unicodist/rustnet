@@ -111,7 +111,9 @@ async fn to_request(message: &mut HttpRequestMessage, uri: &Uri) -> Result<http:
                     }
                 }
             }
-            if content.is_buffered() {
+            if content.try_compute_length() == Some(0) {
+                RequestBody::empty()
+            } else if content.is_buffered() {
                 RequestBody::from(content.read_as_bytes_async().await?)
             } else {
                 RequestBody::from_body(RequestStream(content.read_as_stream_async().await?))

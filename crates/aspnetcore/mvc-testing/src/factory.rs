@@ -140,8 +140,8 @@ impl WebApplicationFactory {
 
     /// `UseKestrel()`: a factory like this one, for an application on a real
     /// server at a free port of `127.0.0.1`, such as for tests that drive a
-    /// browser. [`client_options`](Self::client_options) has its address
-    /// once it has started, as does [`create_client`](Self::create_client).
+    /// browser. [`base_address`](Self::base_address) says where it is, and
+    /// [`create_client`](Self::create_client) uses it.
     pub fn use_kestrel(self) -> Self {
         self.use_kestrel_with_port(0)
     }

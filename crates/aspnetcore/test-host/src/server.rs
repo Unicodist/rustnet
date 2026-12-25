@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken as AbortToken;
 use tokio_util::task::TaskTracker;
 
-/// How much of a body to collect before the response is handed over.
+/// How much of a body to keep for a client that isn't reading it.
 const MAX_READY: usize = 64 * 1024;
 
 /// `TestServerOptions`: settings for
@@ -332,27 +332,40 @@ async fn serve(request: ProcessRequest, context: HttpContext, mut start: oneshot
         return;
     }
     let Some(sender) = parts_sender else { return };
-    if let Some(Err(())) = end {
-        let _ = sender.send(Err(body_failure(failure()))).await;
-        return;
+    // The application runs only while its body is polled, so it must not have
+    // to wait for the client to read each piece.
+    let (mut queue, mut size) = (VecDeque::new(), 0);
+    let mut ended = end.is_some();
+    if ended {
+        queue.push_back(Err(body_failure(failure())));
     }
-    loop {
-        let part = tokio::select! {
-            biased;
-            frame = body.frame() => match frame {
-                Some(Ok(frame)) => match frame.into_data() {
-                    Ok(data) => Ok(Some(data)),
-                    Err(_) => continue, // trailers
-                },
-                Some(Err(_)) => Err(body_failure(failure())),
-                None => Ok(None),
-            },
-            () = sender.closed() => return,
-            () = abort.cancelled() => return,
-        };
-        let more = matches!(part, Ok(Some(_)));
+    while !(ended && queue.is_empty()) {
         tokio::select! {
-            sent = sender.send(part) => if sent.is_err() || !more { return },
+            biased;
+            permit = sender.reserve(), if !queue.is_empty() => {
+                let Ok(permit) = permit else { return };
+                let part: Part = queue.pop_front().expect("it is not empty");
+                if let Ok(Some(data)) = &part {
+                    size -= data.len();
+                }
+                permit.send(part);
+            }
+            frame = body.frame(), if !ended && size < MAX_READY => {
+                let part = match frame {
+                    Some(Ok(frame)) => match frame.into_data() {
+                        Ok(data) => {
+                            size += data.len();
+                            Ok(Some(data))
+                        }
+                        Err(_) => continue, // trailers
+                    },
+                    Some(Err(_)) => Err(body_failure(failure())),
+                    None => Ok(None),
+                };
+                ended = !matches!(part, Ok(Some(_)));
+                queue.push_back(part);
+            }
+            () = sender.closed() => return,
             () = abort.cancelled() => return,
         }
     }

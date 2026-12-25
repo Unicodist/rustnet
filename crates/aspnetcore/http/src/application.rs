@@ -101,7 +101,9 @@ impl HostingApplication {
     }
 
     fn execute(&self, context: HttpContext, rethrow: bool) -> ProcessRequest {
+        // The method may have changed since the context was created.
         let head = context.lock_request().method == http::Method::HEAD;
+        context.lock_response().discard = head;
         let run = Run {
             context: context.clone(),
             diagnostics: self.diagnostics.clone(),

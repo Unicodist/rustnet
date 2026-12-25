@@ -389,3 +389,77 @@ async fn an_application_that_stops_itself() {
     tokio::time::timeout(Duration::from_secs(20), stopped).await.unwrap();
     factory.dispose_async().await.unwrap();
 }
+
+#[test]
+fn stops_an_application_whose_entry_point_waits_for_something_else() {
+    static STOPPED: AtomicBool = AtomicBool::new(false);
+    let factory = WebApplicationFactory::new(async || {
+        let app = application()?;
+        app.start_async().await?;
+        let lifetime = app.lifetime().clone();
+        let registration = lifetime.application_stopped().register(|| STOPPED.store(true, Ordering::SeqCst));
+        std::future::pending::<()>().await; // such as Ctrl+C
+        drop(registration);
+        app.stop_async().await
+    });
+    factory.start_server().unwrap();
+    let started = std::time::Instant::now();
+    drop(factory);
+    assert!(STOPPED.load(Ordering::SeqCst));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[tokio::test]
+async fn arguments_of_the_application_do_not_hide_the_settings() {
+    for args in [vec!["--verbose"], vec!["--Shop:Name", "app"], vec!["run", "/x"]] {
+        let factory = WebApplicationFactory::new(move || {
+            let mut builder = WebApplication::create_builder_with_args(args.clone());
+            builder.logging().clear_providers();
+            let app = builder.build()?;
+            let environment = app.environment().environment_name().to_owned();
+            app.map_get("/", move || {
+                let environment = environment.clone();
+                async move { environment }
+            });
+            app.run()
+        });
+        assert_eq!(get(&factory, "/").await, "Development");
+    }
+}
+
+/// Runs itself in another process, which Ctrl+C must end.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_the_test_runner() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    const VARIABLE: &str = "RUSTNET_TEST_CTRL_C";
+    if let Ok(server) = std::env::var(VARIABLE) {
+        let factory = WebApplicationFactory::new(main_);
+        let factory = if server == "kestrel" { factory.use_kestrel() } else { factory };
+        factory.start_server().unwrap();
+        println!("\nready");
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    for server in ["test", "kestrel"] {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "ctrl_c_ends_the_test_runner", "--nocapture"])
+            .env(VARIABLE, server)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap() == "ready"));
+        assert!(Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
+        let started = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if started.elapsed() > Duration::from_secs(20) {
+                child.kill().unwrap();
+                panic!("Ctrl+C didn't end the process ({server})");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
