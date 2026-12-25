@@ -1,14 +1,14 @@
 //! `CommandBatchPreparer.TopologicalSort`: the order in which the entries of a
 //! save are written, so that every foreign key refers to a row that exists.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 
 use hashbrown::HashMap;
 use rustnet_system::{Exception, Result};
 
 use crate::change_tracking::EntityState;
 use crate::change_tracking::state_manager::Key;
-use crate::metadata::ForeignKey;
+use crate::metadata::{ForeignKey, Property};
 use crate::storage::{PrincipalValue, UpdateEntry};
 use crate::value::DbValue;
 
@@ -48,11 +48,17 @@ pub(crate) fn sort_entries(mut entries: Vec<UpdateEntry>) -> Result<Vec<UpdateEn
         places = arrange(&entries, &graph)?;
     }
 
+    // Deleting a row can delete others that depend on it, also through rows that
+    // aren't tracked, so all entities of dependent types go first.
+    let place = |entry: usize| {
+        let (phase, depth) = places[entry];
+        (phase, if phase == 0 { Reverse(entries[entry].entity_type.principal_count) } else { Reverse(0) }, depth)
+    };
     let mut order: Vec<usize> = (0..entries.len()).collect();
     order.sort_by(|a, b| {
         let (x, y) = (&entries[*a], &entries[*b]);
-        places[*a]
-            .cmp(&places[*b])
+        place(*a)
+            .cmp(&place(*b))
             .then_with(|| x.entity_type.index.cmp(&y.entity_type.index))
             .then_with(|| rank(x).cmp(&rank(y)))
             .then_with(|| if rank(x) == INSERT { Ordering::Equal } else { compare_keys(x, y) })
@@ -87,6 +93,19 @@ pub(crate) fn sort_entries(mut entries: Vec<UpdateEntry>) -> Result<Vec<UpdateEn
             if entry.principals.iter().all(|v| v.property != *property) {
                 entry.principals.push(PrincipalValue { property: *property, entry: source, principal_property });
             }
+        }
+    }
+    for entry in entries.iter().filter(|e| !e.temporary.is_empty()) {
+        let is_unknown = |p: &&Property| {
+            p.is_foreign_key && p.is_primary_key() && !p.value_generated.for_add() && entry.temporary.contains(p.index)
+        };
+        if let Some(property) = entry.entity_type.properties.iter().find(is_unknown) {
+            // CoreStrings.UnknownKeyValue
+            return Err(Exception::invalid_operation(format!(
+                "The value of '{}.{}' is unknown when attempting to save changes. This is because the property is also \
+                 part of a foreign key for which the principal entity in the relationship is not known.",
+                entry.entity_type.name, property.name
+            )));
         }
     }
     Ok(entries)

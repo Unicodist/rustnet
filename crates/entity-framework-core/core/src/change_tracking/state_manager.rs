@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hashbrown::HashMap;
 use rustnet_system::{Exception, ExceptionKind, Guid, Result};
@@ -206,7 +207,11 @@ impl StateManager {
             let _ = self.flush_links();
             return Err(error);
         }
-        self.detect_relationships(ids, 0)
+        self.relate(ids, 0)?;
+        // Everything is tracked. Navigations of entities that are borrowed
+        // change when changes are looked for next.
+        let _ = self.flush_links_within(Duration::from_millis(10));
+        Ok(())
     }
 
     /// `DbContext.Remove`: an entity that was only added is forgotten.
@@ -257,6 +262,12 @@ impl StateManager {
             // That can have removed the entity.
             if !self.entries.contains_key(&id) {
                 return Ok(());
+            }
+            if is_removed {
+                // Rather now than when the state has changed.
+                for dependent in self.with_dependents(id).into_iter().skip(1) {
+                    self.entries[&dependent].entity.check_writable()?;
+                }
             }
         }
         if state == EntityState::Detached {
@@ -400,6 +411,9 @@ impl StateManager {
                 let (value, is_temporary) = self.generate(entity_type, property)?;
                 original[index] = value.clone();
                 if is_temporary { &mut temporary } else { &mut generated }.push((index, value));
+            } else if let Some(value) = self.unknown_key(entity_type, property, state, &original[index])? {
+                original[index] = value.clone();
+                temporary.push((index, value));
             } else if original[index].is_null() {
                 return Err(null_key(entity_type, property));
             }
@@ -523,7 +537,38 @@ impl StateManager {
                 property.db_type.type_name()
             )));
         }
-        let count = self.temporary_values.entry((entity_type.index, property.index)).or_default();
+        Ok((self.temporary_value(entity_type, property, (entity_type.index, property.index))?, true))
+    }
+
+    /// The value for a part of a key that refers to an entity which isn't known
+    /// yet, if it isn't set: `KeyPropagator` generates one in that case.
+    fn unknown_key(
+        &mut self,
+        entity_type: &EntityType,
+        property: &Property,
+        state: EntityState,
+        value: &DbValue,
+    ) -> Result<Option<DbValue>> {
+        if state != EntityState::Added || !property.is_foreign_key || !property.is_unset(value) {
+            return Ok(None);
+        }
+        match self.generated_key(entity_type, property.index) {
+            Some(_) if property.db_type == DbType::Guid => Ok(Some(DbValue::Guid(Guid::create_version7()))),
+            // Counted together, so that it isn't the key of another entity.
+            Some(source) if property.db_type.is_integer() => {
+                self.temporary_value(entity_type, property, source).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn temporary_value(
+        &mut self,
+        entity_type: &EntityType,
+        property: &Property,
+        source: (usize, usize),
+    ) -> Result<DbValue> {
+        let count = self.temporary_values.entry(source).or_default();
         let value = property.db_type.temporary_value(*count + 1).ok_or_else(|| {
             Exception::of_kind(
                 ExceptionKind::OverflowException,
@@ -537,13 +582,20 @@ impl StateManager {
             )
         })?;
         *count += 1;
-        Ok((value, true))
+        Ok(value)
     }
 
     /// The row of an entity is gone, and so are those that were deleted with
     /// it.
     pub(crate) fn detach(&mut self, entity: usize) -> Result<()> {
         let Some(&id) = self.by_address.get(&entity) else { return Ok(()) };
+        if self.entries[&id].entity_type.has_relationships() {
+            // Some of them can have moved to another principal.
+            self.detect(self.with_dependents(id))?;
+            if !self.entries.contains_key(&id) {
+                return Ok(());
+            }
+        }
         self.detach_with_dependents(id)?;
         self.flush_links()
     }

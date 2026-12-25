@@ -176,6 +176,18 @@ impl ModelBuilder {
             foreign_key
         });
         let foreign_keys: Vec<_> = foreign_keys.collect();
+        for entity in 0..entity_types.len() {
+            let mut principals = vec![false; entity_types.len()];
+            let mut waiting = vec![entity];
+            while let Some(dependent) = waiting.pop() {
+                for foreign_key in &entity_types[dependent].foreign_keys {
+                    if !std::mem::replace(&mut principals[foreign_key.principal], true) {
+                        waiting.push(foreign_key.principal);
+                    }
+                }
+            }
+            entity_types[entity].principal_count = principals.into_iter().filter(|p| *p).count();
+        }
         for (entity, definitions) in navigations.into_iter().enumerate() {
             let finished = definitions.into_iter().enumerate().map(|(index, definition)| {
                 let find = |is_on_dependent: bool| {
@@ -255,6 +267,7 @@ impl EntityDraft {
             key,
             foreign_keys: Vec::new(),
             referencing_foreign_keys: Vec::new(),
+            principal_count: 0,
             navigations: Vec::new(),
         })
     }

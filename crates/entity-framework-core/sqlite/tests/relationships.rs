@@ -1803,3 +1803,152 @@ async fn only_one_collection_gets_an_entity() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the mistake that this is about
+async fn borrowed_entities_while_tracking_and_deleting() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let blog = db.blogs.find_async(1).await?.unwrap();
+        // The guard lives until the end of the statement.
+        let new = db.posts.add(Post { blog_id: blog.read().blog_id, ..post("a3") })?.entity();
+        assert_eq!(db.save_changes_async().await?, 1);
+        assert!(blog.read().posts.contains(&new));
+
+        let error = {
+            let _guard = new.read();
+            db.blogs.remove(&blog).unwrap_err()
+        };
+        assert!(error.message().contains("is still borrowed"), "{error}");
+        assert_eq!(db.save_changes_async().await?, 0);
+        assert!(database.context().blogs.find_async(1).await?.is_some());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_with_an_untracked_entity_between() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Top {
+        id: i32,
+        middles: Collection<Middle>,
+    }
+    #[derive(Debug, Entity, Default)]
+    struct Middle {
+        id: i32,
+        top_id: i32,
+        bottoms: Collection<Bottom>,
+    }
+    #[derive(Debug, Entity, Default)]
+    struct Bottom {
+        id: i32,
+        middle_id: i32,
+        after_id: Option<i32>,
+        after: Reference<Bottom>,
+    }
+    #[derive(DbContext)]
+    struct Levels {
+        context: DbContext,
+        tops: DbSet<Top>,
+        middles: DbSet<Middle>,
+        bottoms: DbSet<Bottom>,
+    }
+    let file = TempDatabase::new();
+    let db = Levels::new(file.options())?;
+    db.database().ensure_created_async().await?;
+    let middle = db.middles.add(Middle { bottoms: [Bottom::default()].into(), ..Default::default() })?.entity();
+    let first = middle.read().bottoms.get(0).unwrap();
+    middle.write().bottoms.add(Bottom { after: (&first).into(), ..Default::default() });
+    db.tops.add(Top { middles: [middle].into(), ..Default::default() })?;
+    db.save_changes_async().await?;
+    let db = Levels::new(file.options())?;
+    db.bottoms.load_async().await?;
+    for bottom in &db.bottoms.local()? {
+        db.bottoms.remove(bottom)?;
+    }
+    db.tops.remove(&db.tops.single_async().await?)?;
+    assert_eq!(db.save_changes_async().await?, 3);
+    assert_eq!(db.middles.count_async().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn keys_of_principals_that_are_not_known_yet() -> Result<()> {
+    for database in databases().await? {
+        let db = database.context();
+        let profiles = [(); 2].map(|()| db.profiles.add(Profile::default()).unwrap().entity());
+        assert_eq!(profiles[0].read().person_id, 0);
+        let error = db.save_changes_async().await.unwrap_err();
+        assert!(error.message().starts_with("The value of 'Profile.person_id' is unknown when attempting"), "{error}");
+        for (profile, name) in profiles.iter().zip(["a", "b"]) {
+            let person = db.people.add(person(name))?.entity();
+            assert!(person.read().profile.get().is_none());
+            profile.write().person.set(&person);
+        }
+        assert_eq!(db.save_changes_async().await?, 4);
+        for profile in &profiles {
+            let person = profile.read().person.get().unwrap();
+            assert_eq!(profile.read().person_id, person.read().person_id);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entity_that_can_not_be_attached() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let person = db.people.add(person("a"))?.entity();
+        db.save_changes_async().await?;
+        let error = db.profiles.attach(Profile { person_id: 7, person: (&person).into(), ..Default::default() });
+        assert!(error.unwrap_err().message().contains("is part of a key"));
+        db.blogs.add(blog("c"))?;
+        assert_eq!(db.save_changes_async().await?, 1);
+        assert!(person.read().profile.get().is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entry_that_is_kept_loads_again() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        db.people.add(person("a"))?;
+        db.save_changes_async().await?;
+        let db = database.context();
+        let blog = db.blogs.find_async(1).await?.unwrap();
+        let entry = db.entry(&blog)?;
+        entry.reference(|b| b.owner).load_async().await?;
+        assert!(blog.read().owner.get().is_none());
+        blog.write().owner_id = Some(1);
+        entry.reference(|b| b.owner).load_async().await?;
+        assert_eq!(blog.read().owner.get().unwrap().read().name, "a");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reloading_a_deleted_principal() -> Result<()> {
+    for database in databases().await? {
+        seed(&database).await?;
+        let db = database.context();
+        let blogs = db.blogs.order_by(|b| b.blog_id).to_list_async().await?;
+        let new = db.posts.add(Post { blog: (&blogs[0]).into(), ..post("new") })?.entity();
+        new.write().blog.set(&blogs[1]);
+        {
+            let other = database.context();
+            let blog = other.blogs.where_(|b| b.blog_id.eq(1)).include(|b| b.posts).then_include(|p| p.comments);
+            other.blogs.remove(&blog.single_async().await?)?;
+            other.save_changes_async().await?;
+        }
+        let entry = db.entry(&blogs[0])?;
+        entry.reload_async().await?;
+        assert_eq!(entry.state(), EntityState::Detached);
+        assert_eq!(db.save_changes_async().await?, 1);
+        assert_eq!(new.read().blog_id, 2);
+    }
+    Ok(())
+}

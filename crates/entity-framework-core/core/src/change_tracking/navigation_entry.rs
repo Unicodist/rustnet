@@ -92,6 +92,8 @@ impl<T: Entity, N: NavigationField> NavigationEntry<'_, T, N> {
 
     /// `LoadAsync(cancellationToken)`
     pub async fn load_async_with_token(&self, token: &CancellationToken) -> Result<()> {
+        // The foreign key can have changed since.
+        self.entry.context.state.lock().detect_changes_of(self.entry.entity.address())?;
         if self.is_loaded() {
             return Ok(());
         }

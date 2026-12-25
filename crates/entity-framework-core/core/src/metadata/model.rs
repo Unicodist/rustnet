@@ -122,6 +122,9 @@ pub struct EntityType {
     pub(crate) updatable: PropertySet,
     pub(crate) foreign_keys: Vec<Arc<ForeignKey>>,
     pub(crate) referencing_foreign_keys: Vec<Arc<ForeignKey>>,
+    /// How many entity types this one depends on, also through others. A type
+    /// has more of them than those that it depends on, except in a circle.
+    pub(crate) principal_count: usize,
     pub(crate) navigations: Vec<Navigation>,
 }
 

@@ -222,6 +222,11 @@ impl StateManager {
     /// Writes the changes of navigations to the entities. What can't be written
     /// because an entity is borrowed is tried again next time.
     pub(crate) fn flush_links(&mut self) -> Result<()> {
+        self.flush_links_within(BORROW_TIMEOUT)
+    }
+
+    /// `wait` is for all entities that are borrowed together.
+    pub(super) fn flush_links_within(&mut self, mut wait: Duration) -> Result<()> {
         if self.relationships.waiting.is_empty() {
             return Ok(());
         }
@@ -229,7 +234,6 @@ impl StateManager {
         // Stable, so the changes of one navigation stay in order.
         waiting.sort_by_key(|w| (address_of(&w.owner), w.navigation));
         let mut outcome = Ok(());
-        let mut wait = BORROW_TIMEOUT;
         let mut waiting = waiting.into_iter().peekable();
         while let Some(WaitingChange { owner, navigation, change }) = waiting.next() {
             let mut changes = vec![change];
@@ -411,7 +415,7 @@ impl StateManager {
             if property.value_generated.for_add() || property.is_foreign_key {
                 let value = entity.value(index)?;
                 let gets_another = || inherited.iter().any(|(i, new, _)| *i == index && *new != value);
-                if property.is_unset(&value) && (gets_another() || self.is_key_generated(entity_type, index)) {
+                if property.is_unset(&value) && (gets_another() || self.generated_key(entity_type, index).is_some()) {
                     return Ok(EntityState::Added);
                 }
             }
@@ -420,18 +424,20 @@ impl StateManager {
         Ok(if is_generated { states.generated_key_set } else { states.target })
     }
 
-    /// Whether the value of a property is generated, here or for the entity that
-    /// it refers to. Otherwise zero can be a real key.
-    fn is_key_generated(&self, entity_type: &EntityType, property: usize) -> bool {
+    /// The entity type and property that the value of a property is generated
+    /// for: its own, or those that it refers to. Without one, zero can be a
+    /// real key.
+    pub(super) fn generated_key(&self, entity_type: &EntityType, property: usize) -> Option<(usize, usize)> {
         let mut waiting = vec![(entity_type.index, property)];
         let mut visited = HashSet::new();
         while let Some((entity_type, property)) = waiting.pop() {
             if !visited.insert((entity_type, property)) {
                 continue;
             }
+            let source = (entity_type, property);
             let entity_type = self.type_of(entity_type);
             if entity_type.properties[property].value_generated.for_add() {
-                return true;
+                return Some(source);
             }
             for foreign_key in &entity_type.foreign_keys {
                 let pairs = foreign_key.properties.iter().zip(&foreign_key.principal_properties);
@@ -439,7 +445,7 @@ impl StateManager {
                     .extend(pairs.filter(|(p, _)| **p == property).map(|(_, target)| (foreign_key.principal, *target)));
             }
         }
-        false
+        None
     }
 
     /// `KeyPropagator`: the parts of a new entity's key that are foreign keys.
@@ -484,10 +490,20 @@ impl StateManager {
     /// Finds the entities whose relationships have changed among `ids`, and
     /// makes foreign keys and navigations agree again. The first
     /// `tracked_before` of the ids aren't new.
-    pub(crate) fn detect_relationships(&mut self, mut ids: Vec<u64>, tracked_before: usize) -> Result<()> {
+    pub(crate) fn detect_relationships(&mut self, ids: Vec<u64>, tracked_before: usize) -> Result<()> {
+        let outcome = self.relate(ids, tracked_before);
+        self.flush_links().and(outcome)
+    }
+
+    /// Like [`detect_relationships`](Self::detect_relationships), but the changes
+    /// of navigations are still waiting then.
+    pub(super) fn relate(&mut self, mut ids: Vec<u64>, tracked_before: usize) -> Result<()> {
         // Navigations are compared with their snapshots, so they must be up to
         // date first.
-        self.flush_links()?;
+        if let Err(error) = self.flush_links() {
+            ids.split_off(tracked_before).into_iter().for_each(|id| self.remove_entry(id));
+            return Err(error);
+        }
         let (changes, new) = match self.changed_navigations(&mut ids) {
             Ok(changes) => {
                 // One that another entity has replaced can be gone.
@@ -666,8 +682,12 @@ impl StateManager {
                 self.relationships.waiting.insert(0, WaitingChange { owner, navigation, change });
             }
         }
+        // It would stay in the way of everything else.
+        for (id, _) in failed.into_iter().filter(|(id, _)| new.contains(id)) {
+            self.remove_entry(id);
+        }
         self.delete_orphans()?;
-        self.flush_links().and(outcome)
+        outcome
     }
 
     /// The navigations of `ids` that the application has changed. Tracks the
