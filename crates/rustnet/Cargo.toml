@@ -26,10 +26,21 @@ default = [
     "options-configuration",
     "logging",
     "logging-configuration",
+    "text-json",
 ]
 ## serde support for `Guid`, `DateTime`, `Decimal`, `TimeSpan`, `Uri` and the other value
-## types, in the formats of `System.Text.Json`; on with `configuration`
-serde = ["rustnet-system/serde", "rustnet-uri?/serde"]
+## types, in the formats of `System.Text.Json`, and for the collections; on with
+## `configuration` and `text-json`
+serde = [
+    "rustnet-system/serde",
+    "rustnet-uri?/serde",
+    "rustnet-collections?/serde",
+    "rustnet-collections-immutable?/serde",
+    "rustnet-collections-concurrent?/serde",
+]
+## `System.Text.Json`: `JsonSerializer` with `JsonSerializerOptions`, over serde types (add
+## `serde` with its `derive` feature to your crate)
+text-json = ["serde", "dep:rustnet-text-json"]
 ## `serde`, and `Decimal` as an exact number in `serde_json`; on with `http-json`
 ## and `aspnetcore`
 json = ["serde", "rustnet-system/json"]
@@ -149,6 +160,7 @@ rustnet-collections-concurrent = { workspace = true, optional = true }
 rustnet-linq = { workspace = true, optional = true }
 rustnet-io = { workspace = true, optional = true }
 rustnet-uri = { workspace = true, optional = true }
+rustnet-text-json = { workspace = true, optional = true }
 rustnet-runtime-numerics = { workspace = true, optional = true }
 rustnet-net-http = { workspace = true, optional = true }
 rustnet-net-http-json = { workspace = true, optional = true }
@@ -262,7 +274,7 @@ harness = false
 [[bench]]
 name = "system_json"
 harness = false
-required-features = ["json"]
+required-features = ["json", "text-json", "collections"]
 
 [[bench]]
 name = "system_time"

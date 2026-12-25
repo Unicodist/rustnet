@@ -1,12 +1,15 @@
 //! The value types in JSON, next to a `String` with the same text and an
-//! `f64`: what serde_json itself costs.
+//! `f64`: what serde_json itself costs. Then `JsonSerializer` next to
+//! serde_json, with a list of orders.
 //!
 //! Run with `cargo bench -p rustnet --bench system_json`.
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use rustnet::system::collections::generic::List;
+use rustnet::system::text::json::{JsonSerializer, JsonSerializerOptions};
 use rustnet::system::{DateOnly, DateTime, DateTimeOffset, Decimal, Guid, TimeSpan};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::hint::black_box;
 
 fn value<T: Serialize + DeserializeOwned>(c: &mut Criterion, name: &str, json: &str) {
@@ -34,5 +37,48 @@ fn values(c: &mut Criterion) {
     value::<Decimal>(c, "decimal", "1234.56");
 }
 
-criterion_group!(benches, values);
+#[derive(Serialize, Deserialize)]
+struct Order {
+    id: u64,
+    customer_name: String,
+    street_address: String,
+    unit_count: i32,
+    unit_price: f64,
+    is_paid: bool,
+    note: Option<String>,
+    tags: Vec<String>,
+}
+
+fn serializer(c: &mut Criterion) {
+    let orders: List<Order> = (0..100)
+        .map(|i| Order {
+            id: 1_000_000 + i,
+            customer_name: format!("Customer number {i}"),
+            street_address: "12 Long Street, Apartment 4, Kathmandu".to_owned(),
+            unit_count: i as i32 * 3,
+            unit_price: 12.99 + i as f64,
+            is_paid: i % 2 == 0,
+            note: (i % 5 == 0).then(|| "Ring the bell\nand wait".to_owned()),
+            tags: vec!["new".to_owned(), "fragile".to_owned()],
+        })
+        .collect();
+    let (default, web) = (JsonSerializerOptions::default(), JsonSerializerOptions::web());
+    let mut g = c.benchmark_group("json_serializer");
+    g.bench_function("write/serde_json_baseline", |b| b.iter(|| serde_json::to_string(black_box(&orders)).unwrap()));
+    let json = serde_json::to_string(&orders).unwrap();
+    g.bench_function("read/serde_json_baseline", |b| {
+        b.iter(|| serde_json::from_str::<List<Order>>(black_box(&json)).unwrap())
+    });
+    for (name, options) in [("default", default), ("web", web)] {
+        g.bench_function(format!("write/{name}"), |b| {
+            b.iter(|| JsonSerializer::serialize_with_options(black_box(&orders), &options).unwrap())
+        });
+        let json = JsonSerializer::serialize_with_options(&orders, &options).unwrap();
+        g.bench_function(format!("read/{name}"), |b| {
+            b.iter(|| JsonSerializer::deserialize_with_options::<List<Order>>(black_box(&json), &options).unwrap())
+        });
+    }
+}
+
+criterion_group!(benches, values, serializer);
 criterion_main!(benches);
