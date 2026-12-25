@@ -68,6 +68,16 @@ pub(crate) const CLOCK_SKEW: TimeSpan = TimeSpan::from_dhms(0, 0, 5, 0);
 /// The current time, which tests replace.
 pub(crate) type Clock = Arc<dyn Fn() -> DateTimeOffset + Send + Sync>;
 
+/// What the repository has.
+pub(crate) struct StoredKeys {
+    pub keys: Vec<Key>,
+    /// Keys that this process can't use, but others may. Without those that
+    /// were revoked by id.
+    pub unusable: Vec<Guid>,
+    /// The time before which every key is revoked.
+    pub revoked_before: Option<DateTimeOffset>,
+}
+
 /// `XmlKeyManager`, .NET's `IKeyManager`: the keys that
 /// [`IXmlRepository`] stores. A service, for tools that make or revoke keys.
 /// Applications don't need it: new keys are made by themselves.
@@ -133,12 +143,11 @@ impl XmlKeyManager {
     /// used are left out, with an error in the log. Fails if a revocation
     /// can't be read.
     pub fn get_all_keys(&self) -> Result<Vec<Key>> {
-        Ok(self.read_keys()?.0)
+        Ok(self.read_keys()?.keys)
     }
 
-    /// All keys, and the time before which every key is revoked.
-    pub(crate) fn read_keys(&self) -> Result<(Vec<Key>, Option<DateTimeOffset>)> {
-        let (mut keys, mut ids) = (Vec::<Key>::new(), HashSet::new());
+    pub(crate) fn read_keys(&self) -> Result<StoredKeys> {
+        let (mut keys, mut ids, mut unusable) = (Vec::<Key>::new(), HashSet::new(), Vec::new());
         let (mut revoked_ids, mut revoked_before) = (HashSet::new(), None::<DateTimeOffset>);
         for element in self.repository.get_all_elements()? {
             match read(&element)? {
@@ -148,13 +157,16 @@ impl XmlKeyManager {
                         keys.push(key);
                     }
                 }
-                Element::UnusableKey { id, error } => log_error!(
-                    self.logger,
-                    event_id = 26,
-                    exception = &error,
-                    "The key {KeyId} in the key ring can't be used.",
-                    format!("{{{id}}}")
-                ),
+                Element::UnusableKey { id, error } => {
+                    log_error!(
+                        self.logger,
+                        event_id = 26,
+                        exception = &error,
+                        "The key {KeyId} in the key ring can't be used.",
+                        format!("{{{id}}}")
+                    );
+                    unusable.extend(Guid::parse(&id));
+                }
                 Element::Revocation(Revoked::Key(id)) => {
                     log_debug!(self.logger, event_id = 20, "Found revocation of key {KeyId}.", braced(&id));
                     revoked_ids.insert(id);
@@ -180,7 +192,8 @@ impl XmlKeyManager {
             // Not at the same time: a key made right after a revocation is good.
             key.revoked = revoked_ids.contains(&key.id) || revoked_before.is_some_and(|date| key.creation_date < date);
         }
-        Ok((keys, revoked_before))
+        unusable.retain(|id| !revoked_ids.contains(id));
+        Ok(StoredKeys { keys, unusable, revoked_before })
     }
 
     /// `RevokeKey(keyId, reason)`: from now on, everything the key
@@ -205,7 +218,8 @@ impl XmlKeyManager {
     /// Also revokes existing keys that may have been, although their date
     /// says otherwise: those created up to five minutes later, because the
     /// clocks of servers differ, and one that replaced others after a
-    /// revocation with a date that was ahead. If this fails, some keys may
+    /// revocation with a date that was ahead. With the current time as the
+    /// date, that is every key there is. If this fails, some keys may
     /// be revoked already: call it again with the same date.
     pub fn revoke_all_keys(&self, revocation_date: DateTimeOffset, reason: Option<&str>) -> Result<()> {
         // Read first: a key made after the revocation is good.
@@ -228,16 +242,19 @@ impl XmlKeyManager {
     /// The keys that a revocation of those created before `date` doesn't
     /// cover, but that may have been made before it.
     fn keys_perhaps_before(&self, date: DateTimeOffset) -> Result<Vec<Guid>> {
-        let (keys, revoked_before) = self.read_keys()?;
+        let StoredKeys { keys, unusable, revoked_before } = self.read_keys()?;
         let latest = date.add(CLOCK_SKEW).unwrap_or(DateTimeOffset::MAX_VALUE);
+        // Whatever their dates say, the keys exist now.
+        let all = latest >= (self.clock)();
         let uncertain = keys.iter().filter(|key| {
             !key.revoked
                 && key.creation_date >= date
                 // The key ring gives a replacement the date of the
                 // revocation if that is ahead.
-                && (key.creation_date <= latest || revoked_before == Some(key.creation_date))
+                && (all || key.creation_date <= latest || revoked_before == Some(key.creation_date))
         });
-        Ok(uncertain.map(|key| key.id).collect())
+        let unusable = unusable.into_iter().filter(|_| all);
+        Ok(uncertain.map(|key| key.id).chain(unusable).collect())
     }
 
     fn store_revocation(&self, element: &str, friendly_name: &str) -> Result<()> {

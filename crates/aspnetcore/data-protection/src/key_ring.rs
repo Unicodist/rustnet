@@ -3,7 +3,7 @@
 use crate::Key;
 use crate::encryptor::{Encryptor, random};
 use crate::errors::no_default_key;
-use crate::key_manager::{CLOCK_SKEW, Clock, XmlKeyManager, braced};
+use crate::key_manager::{CLOCK_SKEW, Clock, StoredKeys, XmlKeyManager, braced};
 use parking_lot::{Mutex, RwLock};
 use rustnet_extensions_logging_abstractions::{ILogger, log_debug, log_error, log_warning};
 use rustnet_system::{DateTimeOffset, Guid, Result, TimeSpan};
@@ -215,7 +215,7 @@ impl KeyRingProvider {
     fn load(&self) -> Result<KeyRing> {
         let now = (self.clock)();
         let mut version = self.manager.version();
-        let (mut keys, revoked_before) = self.manager.read_keys()?;
+        let StoredKeys { mut keys, revoked_before, .. } = self.manager.read_keys()?;
         let resolution = resolve(now, &keys);
         let mut problem = None;
         if resolution.should_generate && self.auto_generate_keys {
@@ -586,6 +586,15 @@ mod tests {
         assert!(is_revoked(key.id));
         let next = default_of(&server);
         assert!(!is_revoked(next));
+
+        // A clock that is far ahead, and a key that only other servers can use.
+        let far = world.server_ahead(true, 7200).manager.create_new_key(at(302), at(5000)).unwrap();
+        let foreign = Guid::new_guid();
+        world.store_element(&format!("<key id=\"{foreign}\" version=\"1\"/>"), "foreign").unwrap();
+        server.manager.revoke_all_keys(at(200), None).unwrap();
+        assert!(!is_revoked(far.id) && server.manager.read_keys().unwrap().unusable == [foreign]);
+        server.manager.revoke_all_keys(at(300), None).unwrap();
+        assert!(is_revoked(far.id) && server.manager.read_keys().unwrap().unusable.is_empty());
     }
 
     #[test]
