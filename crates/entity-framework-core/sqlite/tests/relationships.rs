@@ -2086,6 +2086,7 @@ async fn included_references_of_a_changed_foreign_key() -> Result<()> {
         let db = database.context();
         let post = db.posts.find_async(1).await?.unwrap();
         post.write().blog_id = 2;
+        db.change_tracker().detect_changes()?;
         db.posts.where_(|p| p.post_id.eq(1)).include(|p| p.blog).load_async().await?;
         let entry = db.entry(&post)?;
         // The query has read the blog of the row, and not this one.

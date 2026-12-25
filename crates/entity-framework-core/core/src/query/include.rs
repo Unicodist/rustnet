@@ -236,8 +236,13 @@ pub(crate) fn track<T: Entity>(context: &ContextInner, sets: Vec<RowSet>) -> Res
                 })
                 .collect();
             for row in rows {
-                let keys: Vec<_> =
-                    children.iter().map(|(child, navigation)| (*child, key_of(&row, sides(navigation).0))).collect();
+                let keys: Vec<_> = children
+                    .iter()
+                    .map(|(child, navigation)| {
+                        let key = navigation.is_on_dependent.then(|| key_of(&row, &navigation.foreign_key.properties));
+                        (*child, key.flatten())
+                    })
+                    .collect();
                 let cell =
                     state.track_row(&entity_type, row, &mut ids, |values| Ok((entity_type.create)(values)?.0))?;
                 for (child, key) in keys {
