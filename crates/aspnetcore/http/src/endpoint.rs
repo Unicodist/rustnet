@@ -2,6 +2,7 @@
 
 use crate::RequestDelegate;
 use parking_lot::Mutex;
+use rustnet_system::Result;
 use std::any::{Any, TypeId};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -12,6 +13,8 @@ use std::sync::{Arc, OnceLock};
 pub struct EndpointMetadataCollection {
     items: Vec<Arc<dyn Any + Send + Sync>>,
     requires_authorization: bool,
+    /// The position of the CORS metadata that applies: the last.
+    cors: Option<usize>,
 }
 
 impl EndpointMetadataCollection {
@@ -25,12 +28,22 @@ impl EndpointMetadataCollection {
         let added = TypeId::of::<T>();
         self.requires_authorization |=
             added == TypeId::of::<AuthorizeAttribute>() || POLICY_TYPES.lock().contains(&added);
+        if [
+            TypeId::of::<EnableCorsAttribute>(),
+            TypeId::of::<DisableCorsAttribute>(),
+            TypeId::of::<CorsPolicyMetadata>(),
+        ]
+        .contains(&added)
+        {
+            self.cors = Some(self.items.len());
+        }
         self.items.push(Arc::new(metadata));
     }
 
     /// Adds the values of `other` after these.
     pub fn extend(&mut self, other: &EndpointMetadataCollection) {
         self.requires_authorization |= other.requires_authorization;
+        self.cors = other.cors.map(|index| self.items.len() + index).or(self.cors);
         self.items.extend(other.items.iter().cloned());
     }
 
@@ -49,6 +62,20 @@ impl EndpointMetadataCollection {
     #[doc(hidden)]
     pub fn requires_authorization(&self) -> bool {
         self.requires_authorization
+    }
+
+    /// `GetMetadata<ICorsMetadata>()`: what applies to requests from other
+    /// origins. The last one added wins, whatever its type.
+    #[doc(hidden)]
+    pub fn cors(&self) -> Option<CorsMetadata<'_>> {
+        let item = &self.items[self.cors?];
+        if let Some(enable) = item.downcast_ref() {
+            Some(CorsMetadata::Enable(enable))
+        } else if let Some(policy) = item.downcast_ref() {
+            Some(CorsMetadata::Policy(policy))
+        } else {
+            Some(CorsMetadata::Disable)
+        }
     }
 
     /// `Count`
@@ -98,6 +125,53 @@ impl AuthorizeAttribute {
 /// whatever else its metadata requires. Normally set with `allow_anonymous`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AllowAnonymousAttribute;
+
+/// `EnableCorsAttribute`: metadata that lets other origins use an endpoint,
+/// as a CORS policy says. Normally set with `require_cors`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EnableCorsAttribute {
+    /// `PolicyName`: the policy, or `None` for the one the CORS middleware
+    /// uses.
+    pub policy_name: Option<String>,
+}
+
+impl EnableCorsAttribute {
+    /// `[EnableCors]`
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `[EnableCors(policyName)]`
+    pub fn with_policy(policy_name: impl Into<String>) -> Self {
+        Self { policy_name: Some(policy_name.into()) }
+    }
+}
+
+/// `DisableCorsAttribute`: metadata that keeps an endpoint from other
+/// origins, whatever its group or the CORS middleware allows:
+/// `with_metadata(DisableCorsAttribute)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DisableCorsAttribute;
+
+/// `CorsPolicyMetadata`: a policy made in place, or the mistake in it. The
+/// CORS crate defines its type.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct CorsPolicyMetadata(pub Result<Arc<dyn Any + Send + Sync>>);
+
+/// `ICorsMetadata`
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum CorsMetadata<'a> {
+    Enable(&'a EnableCorsAttribute),
+    Disable,
+    Policy(&'a CorsPolicyMetadata),
+}
+
+/// The feature that says CORS middleware has run after routing.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct CorsInvoked;
 
 /// The types that hold authorization policies, which another crate defines.
 /// It adds them before there can be a value of one.

@@ -223,6 +223,24 @@ impl Common {
                 self.metadata.push(quote!(#krate::http::AllowAnonymousAttribute));
                 return Ok(true);
             }
+            "enable_cors" => {
+                let mut arguments = Arguments::of(attribute)?;
+                let mut policy = arguments.take::<Expr>("policy_name")?;
+                if policy.is_none() {
+                    policy = arguments.take_text().map(|policy| syn::parse_quote!(#policy));
+                }
+                arguments.finish("a policy or `policy_name`")?;
+                self.metadata.push(match policy {
+                    Some(policy) => quote!(#krate::http::EnableCorsAttribute::with_policy(#policy)),
+                    None => quote!(#krate::http::EnableCorsAttribute::new()),
+                });
+                return Ok(true);
+            }
+            "disable_cors" => {
+                no_arguments(attribute)?;
+                self.metadata.push(quote!(#krate::http::DisableCorsAttribute));
+                return Ok(true);
+            }
             "tags" => {
                 let mut arguments = Arguments::of(attribute)?;
                 let tags = std::mem::take(&mut arguments.positional);
@@ -730,6 +748,8 @@ mod tests {
             "goes on an action",
         );
         fails(quote!(impl X { #[http_get] fn a(&self) {} }), "no route template");
+        fails(quote!(impl X { #[http_get("a")] #[enable_cors("a", "b")] fn a(&self) {} }), "expected a policy");
+        fails(quote!(impl X { #[http_get("a")] #[disable_cors("a")] fn a(&self) {} }), "unexpected token");
         fails(quote!(impl X { #[http_get("[area]")] fn a(&self) {} }), "unknown token");
         fails(quote!(impl X { #[http_get("a")] fn a() {} }), "takes `&self`");
         fails(quote!(impl X { #[http_get("a")] fn a(self) {} }), "takes `&self`");

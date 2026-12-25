@@ -388,6 +388,11 @@ harness = false
 required-features = ["aspnetcore-jwt-bearer"]
 
 [[bench]]
+name = "aspnetcore_cors"
+harness = false
+required-features = ["aspnetcore"]
+
+[[bench]]
 name = "aspnetcore"
 harness = false
 required-features = ["aspnetcore"]

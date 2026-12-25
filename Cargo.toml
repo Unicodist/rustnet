@@ -58,6 +58,7 @@ members = [
     "crates/aspnetcore/mvc",
     "crates/aspnetcore/mvc-macros",
     "crates/aspnetcore/core",
+    "crates/aspnetcore/cors",
     "crates/aspnetcore/authentication",
     "crates/aspnetcore/data-protection",
     "crates/aspnetcore/authorization",
@@ -139,6 +140,7 @@ rustnet-aspnetcore-diagnostics = { path = "crates/aspnetcore/diagnostics", versi
 rustnet-aspnetcore-mvc = { path = "crates/aspnetcore/mvc", version = "0.1.0" }
 rustnet-aspnetcore-mvc-macros = { path = "crates/aspnetcore/mvc-macros", version = "0.1.0" }
 rustnet-aspnetcore = { path = "crates/aspnetcore/core", version = "0.1.0" }
+rustnet-aspnetcore-cors = { path = "crates/aspnetcore/cors", version = "0.1.0" }
 rustnet-aspnetcore-authentication = { path = "crates/aspnetcore/authentication", version = "0.1.0" }
 rustnet-aspnetcore-authorization = { path = "crates/aspnetcore/authorization", version = "0.1.0" }
 rustnet-aspnetcore-data-protection = { path = "crates/aspnetcore/data-protection", version = "0.1.0" }

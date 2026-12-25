@@ -61,6 +61,7 @@
 //! | `[ApiController]` on a class | [`#[api_controller]`](api_controller) on its `impl` block |
 //! | `[Route]`, `[HttpGet]`, `[HttpPost]`, ..., `[AcceptVerbs]`, `[ActionName]` | `#[route]`, `#[http_get]`, `#[http_post]`, ..., `#[accept_verbs]`, `#[action_name]` |
 //! | `[FromRoute]`, `[FromQuery]`, `[FromHeader]`, `[FromBody]`, `[FromServices]` | `#[from_route]`, `#[from_query]`, `#[from_header]`, `#[from_body]`, `#[from_services]` |
+//! | `[EnableCors]`, `[DisableCors]` | `#[enable_cors]`, `#[enable_cors("policy")]`, `#[disable_cors]` |
 //! | `[Authorize]`, `[AllowAnonymous]`, `[Tags]`, any other metadata | `#[authorize]`, `#[allow_anonymous]`, `#[tags]`, `#[metadata(value)]` |
 //! | `[MyFilter]`, `[TypeFilter]`, `[ServiceFilter]`, `options.Filters.Add(...)` | `#[filter(MyFilter)]`, `#[type_filter(...)]`, `#[service_filter(...)]`, [`MvcOptions::filters`] |
 //! | `IActionFilter`, `IExceptionFilter`, `IResultFilter`, `IAlwaysRunResultFilter` and their async versions | [`IActionFilter`], [`IExceptionFilter`], [`IResultFilter`], [`IAlwaysRunResultFilter`], [`IAsyncActionFilter`], ... |

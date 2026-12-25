@@ -16,6 +16,7 @@
 //! | `Endpoint`, `EndpointMetadataCollection` | [`Endpoint`], [`EndpointMetadataCollection`] |
 //! | `HttpContext.User`, `ClaimsPrincipal` | [`HttpContext::user`], [`ClaimsPrincipal`] |
 //! | `[Authorize]`, `[AllowAnonymous]` | [`AuthorizeAttribute`], [`AllowAnonymousAttribute`] |
+//! | `[EnableCors]`, `[DisableCors]` | [`EnableCorsAttribute`], [`DisableCorsAttribute`] |
 //! | `IResult`, `Results`, `ActionResult<T>` | [`IResult`], [`Results`], [`Json`], [`ActionResult`] |
 //! | `ProblemDetails`, `HttpValidationProblemDetails`, `AddProblemDetails`, `IProblemDetailsService`, `IProblemDetailsWriter` | [`ProblemDetails`], [`HttpValidationProblemDetails`], [`ProblemDetailsServiceCollectionExtensions`], [`IProblemDetailsService`], [`IProblemDetailsWriter`] |
 //! | `ReasonPhrases` | [`ReasonPhrases`] |
@@ -69,9 +70,14 @@ pub use context::{
     ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary, RequestServicesScope,
 };
 pub use cookies::{CookieOptions, RequestCookieCollection, ResponseCookies, SameSiteMode};
-pub use endpoint::{AllowAnonymousAttribute, AuthorizeAttribute, Endpoint, EndpointMetadataCollection};
+pub use endpoint::{
+    AllowAnonymousAttribute, AuthorizeAttribute, DisableCorsAttribute, EnableCorsAttribute, Endpoint,
+    EndpointMetadataCollection,
+};
 #[doc(hidden)]
-pub use endpoint::{AuthorizationInvoked, add_authorization_policy_type};
+pub use endpoint::{
+    AuthorizationInvoked, CorsInvoked, CorsMetadata, CorsPolicyMetadata, add_authorization_policy_type,
+};
 pub use error::{BadHttpRequestExceptionExt, bad_http_request_exception};
 pub use headers::HeaderDictionary;
 /// The request method, `HttpMethods` in .NET.

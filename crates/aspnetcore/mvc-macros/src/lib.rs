@@ -72,8 +72,9 @@ mod template;
 ///
 /// `#[authorize]`, `#[authorize("policy")]`,
 /// `#[authorize(policy = "...", roles = "...", authentication_schemes = "...")]`,
-/// `#[allow_anonymous]`, `#[tags("...")]` and `#[metadata(expression)]` work
-/// on the controller and on actions.
+/// `#[allow_anonymous]`, `#[enable_cors]`, `#[enable_cors("policy")]`,
+/// `#[disable_cors]`, `#[tags("...")]` and `#[metadata(expression)]` work on
+/// the controller and on actions.
 ///
 /// `#[api_controller(crate = path)]` sets the path to
 /// `rustnet-aspnetcore-mvc` when it isn't a direct dependency.

@@ -42,6 +42,7 @@
 //! | `[MyFilter]`, `IActionFilter`, `IExceptionFilter`, `IResultFilter` | `#[filter(MyFilter)]` on a controller or an action, [`IActionFilter`], [`IExceptionFilter`], [`IResultFilter`] |
 //! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
 //! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
+//! | `builder.Services.AddCors()`, `app.UseCors()`, `RequireCors()` | [`CorsServiceCollectionExtensions`], [`CorsMiddlewareExtensions`], [`CorsEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
 //!
 //! ## Addresses
@@ -100,6 +101,31 @@
 //!
 //! JWT bearer tokens are in `rustnet-aspnetcore-authentication-jwt-bearer`.
 //!
+//! ## Websites of other origins
+//!
+//! Scripts of a website at another origin can only use an API that allows it
+//! with CORS:
+//!
+//! ```
+//! use rustnet_aspnetcore::*;
+//!
+//! # fn main() -> rustnet_system::Result<()> {
+//! let mut builder = WebApplication::create_builder();
+//! builder.services.add_cors_with(|options| {
+//!     options.add_default_policy(|policy| {
+//!         policy.with_origins(["https://shop.example.com"]).allow_any_header().allow_any_method()
+//!     });
+//! });
+//! builder.authentication();
+//! builder.services.add_authorization();
+//! let app = builder.build()?;
+//! app.use_cors();
+//! // Only needed with `use_cors`, to come after it.
+//! app.use_authentication().use_authorization();
+//! app.map_get("/orders", || "orders").require_authorization();
+//! # Ok(()) }
+//! ```
+//!
 //! ## Errors
 //!
 //! In the Development environment, failed requests show the
@@ -139,6 +165,7 @@ pub use application::{ServerAddresses, WebApplication};
 pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplicationOptions};
 pub use rustnet_aspnetcore_authentication::*;
 pub use rustnet_aspnetcore_authorization::*;
+pub use rustnet_aspnetcore_cors::*;
 pub use rustnet_aspnetcore_diagnostics::*;
 pub use rustnet_aspnetcore_health_checks::*;
 pub use rustnet_aspnetcore_http::*;
