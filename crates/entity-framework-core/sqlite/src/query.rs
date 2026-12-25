@@ -2,6 +2,7 @@
 
 use rustnet_entity_framework_core::query::{BinaryOperator, Method};
 use rustnet_entity_framework_core::{DbType, DbValue};
+use rustnet_entity_framework_core_relational::storage::MethodArgument;
 use rustnet_entity_framework_core_relational::{Precedence, SqlExpression};
 
 /// `SQLITE_MAX_LIKE_PATTERN_LENGTH`
@@ -24,12 +25,12 @@ pub(crate) fn translate_binary(
 }
 
 /// The SQL for what differs from standard SQL.
-pub(crate) fn translate_method(method: Method, arguments: &[(DbType, SqlExpression)]) -> Option<SqlExpression> {
+pub(crate) fn translate_method(method: Method, arguments: &[MethodArgument<'_>]) -> Option<SqlExpression> {
     let raw = |sql: &'static str| SqlExpression::raw(sql);
     let function = |name: &'static str, arguments: Vec<SqlExpression>| SqlExpression::function(name, arguments);
     let compare = |a: SqlExpression, operator, b| Some(a.binary(operator, b, Precedence::Comparison));
-    if let [(_, text), (_, value)] = arguments {
-        let (text, value) = (text.clone(), value.clone());
+    if let [text, value] = arguments {
+        let (text, value) = (text.sql.clone(), value.sql.clone());
         return match method {
             // `LIKE` ignores case, so it isn't used for these.
             Method::Contains => compare(function("instr", vec![text, value]), ">", raw("0")),
@@ -60,7 +61,7 @@ pub(crate) fn translate_method(method: Method, arguments: &[(DbType, SqlExpressi
         Method::Second => "'%S'",
         _ => return None,
     };
-    let [(db_type, value)] = arguments else { return None };
+    let [MethodArgument { db_type, sql: value, .. }] = arguments else { return None };
     // Without the fraction, which SQLite would round, and without the offset,
     // which it would convert to UTC.
     let length = if *db_type == DbType::Time { "8" } else { "19" };
