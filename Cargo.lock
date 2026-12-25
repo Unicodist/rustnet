@@ -2651,6 +2651,7 @@ dependencies = [
  "rusqlite",
  "rustnet-entity-framework-core",
  "rustnet-entity-framework-core-in-memory",
+ "rustnet-entity-framework-core-postgresql",
  "rustnet-entity-framework-core-relational",
  "rustnet-extensions-dependency-injection",
  "rustnet-extensions-dependency-injection-abstractions",

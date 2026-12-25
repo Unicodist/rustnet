@@ -109,7 +109,9 @@ jobs:
           docker exec postgres pg_isready --host localhost || { docker logs postgres; exit 1; }
           docker cp postgres:/tmp/server/certificates "$RUNNER_TEMP/certificates"
       - name: Test the PostgreSQL provider
-        run: cargo test -p rustnet-entity-framework-core-postgresql
+        run: |
+          cargo test -p rustnet-entity-framework-core-postgresql
+          cargo test -p rustnet-entity-framework-core-sqlite --test relationships
         env:
           RUSTNET_TEST_POSTGRES: Host=localhost;Username=postgres;Password=postgres
           RUSTNET_TEST_POSTGRES_CERTIFICATES: ${{ runner.temp }}/certificates

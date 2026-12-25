@@ -3,8 +3,15 @@
 
 mod builder;
 mod definition;
+mod foreign_key;
 mod model;
+mod relationships;
 
+pub use crate::navigation::NavigationDefinition;
 pub use builder::{EntityTypeBuilder, ModelBuilder, PropertyBuilder};
 pub use definition::{EntityDefinition, PropertyDefinition};
+pub use foreign_key::{DeleteBehavior, ForeignKey, Navigation};
 pub use model::{EntityType, Model, Property, ValueGenerated};
+pub use relationships::{
+    CollectionNavigationBuilder, OneToOneBuilder, ReferenceNavigationBuilder, RelationshipBuilder,
+};
