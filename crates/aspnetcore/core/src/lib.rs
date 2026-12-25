@@ -36,6 +36,8 @@
 //! | `app.Use`, `app.Map(path, branch)`, `app.Run(handler)` | [`IApplicationBuilder`] (`run_terminal` is the last one) |
 //! | `app.MapGet`, `app.MapGroup`, ... | [`IEndpointRouteBuilder`] |
 //! | `builder.Services.AddControllers()`, `app.MapControllers()`, `[ApiController]` | [`MvcServiceCollectionExtensions`], [`ControllerEndpointRouteBuilderExtensions`], [`#[api_controller]`](api_controller) |
+//! | `AddEndpointFilter(...)`, `IEndpointFilter` | [`EndpointFilterExtensions`], [`IEndpointFilter`] |
+//! | `[MyFilter]`, `IActionFilter`, `IExceptionFilter`, `IResultFilter` | `#[filter(MyFilter)]` on a controller or an action, [`IActionFilter`], [`IExceptionFilter`], [`IResultFilter`] |
 //! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
 //! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |

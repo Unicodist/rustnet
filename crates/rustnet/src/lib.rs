@@ -235,7 +235,7 @@ pub mod microsoft {
                 ApplicationBuilder, AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions,
                 AuthorizationEndpointConventionBuilderExtensions, ConfigureWebHostBuilder,
                 ControllerActionEndpointConventionBuilder, ControllerEndpointRouteBuilderExtensions,
-                DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
+                DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions, EndpointFilterExtensions,
                 EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
                 IApplicationBuilder, IEndpointConventionBuilder, IEndpointRouteBuilder, RouteGroupBuilder,
                 RouteHandlerBuilder, ServerAddresses, StatusCodePagesExtensions, StatusCodePagesOptions,
@@ -246,11 +246,13 @@ pub mod microsoft {
         /// `Microsoft.AspNetCore.Http`
         pub mod http {
             pub use rustnet_aspnetcore::{
-                BadHttpRequestExceptionExt, ConnectionInfo, Endpoint, EndpointMetadataCollection, FeatureCollection,
-                HeaderDictionary, HostString, HttpContext, HttpRequest, HttpResponse, HttpResult, HttpTask,
-                HttpValidationProblemDetails, IBindableFromHttpContext, IMiddleware, IProblemDetailsService,
-                IProblemDetailsWriter, IResult, ItemsDictionary, Json, Method, ParameterBinder, PathString,
-                ProblemDetails, ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
+                BadHttpRequestExceptionExt, ConnectionInfo, Endpoint, EndpointArguments, EndpointFilterDelegate,
+                EndpointFilterFactoryContext, EndpointFilterInvocationContext, EndpointFilterTask,
+                EndpointMetadataCollection, EndpointParameter, FeatureCollection, HeaderDictionary, HostString,
+                HttpContext, HttpRequest, HttpResponse, HttpResult, HttpTask, HttpValidationProblemDetails,
+                IBindableFromHttpContext, IEndpointFilter, IMiddleware, IProblemDetailsService, IProblemDetailsWriter,
+                IResult, ItemsDictionary, Json, Method, ParameterBinder, PathString, ProblemDetails,
+                ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
                 ProblemDetailsServiceCollectionExtensions, ProblemDetailsTask, QueryCollection, QueryString,
                 ReasonPhrases, RequestBody, RequestDelegate, Results, StatusCodes, bad_http_request_exception,
             };
@@ -320,9 +322,20 @@ pub mod microsoft {
             pub use rustnet_aspnetcore::__mvc;
             pub use rustnet_aspnetcore::{
                 ActionDescriptor, ActionResult, ApiBehaviorOptions, BindingSource, FromBody, FromHeader, FromQuery,
-                FromRoute, FromServices, IController, IMvcBuilder, MvcServiceCollectionExtensions, ParameterDescriptor,
-                api_controller,
+                FromRoute, FromServices, IController, IMvcBuilder, MvcOptions, MvcServiceCollectionExtensions,
+                ParameterDescriptor, api_controller, filter, service_filter, type_filter,
             };
+
+            /// `Microsoft.AspNetCore.Mvc.Filters`
+            pub mod filters {
+                pub use rustnet_aspnetcore::{
+                    ActionArguments, ActionExecutedContext, ActionExecutingContext, ActionExecutionDelegate,
+                    ExceptionContext, Filter, FilterCollection, IActionFilter, IAlwaysRunResultFilter,
+                    IAsyncActionFilter, IAsyncAlwaysRunResultFilter, IAsyncExceptionFilter, IAsyncResultFilter,
+                    IExceptionFilter, IResultFilter, IntoFilter, ResultExecutedContext, ResultExecutingContext,
+                    ResultExecutionDelegate,
+                };
+            }
         }
 
         /// `Microsoft.AspNetCore.Hosting.Server`: for writing a server.
@@ -496,9 +509,9 @@ pub mod prelude {
     pub use crate::microsoft::asp_net_core::builder::{
         AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions, AuthorizationEndpointConventionBuilderExtensions,
         ControllerEndpointRouteBuilderExtensions, DeveloperExceptionPageExtensions,
-        EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions,
-        ExceptionHandlerOptions, IApplicationBuilder, IEndpointRouteBuilder, StatusCodePagesExtensions, WebApplication,
-        WebApplicationBuilder,
+        EndpointConventionBuilderExtensions, EndpointFilterExtensions, EndpointRoutingApplicationBuilderExtensions,
+        ExceptionHandlerExtensions, ExceptionHandlerOptions, IApplicationBuilder, IEndpointRouteBuilder,
+        StatusCodePagesExtensions, WebApplication, WebApplicationBuilder,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::diagnostics::{

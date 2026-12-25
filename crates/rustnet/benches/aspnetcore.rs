@@ -8,6 +8,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use rustnet::microsoft::asp_net_core::mvc::filters::{IActionFilter, IResultFilter};
 use rustnet::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -28,6 +29,29 @@ struct ItemsController;
 #[api_controller]
 #[route("[controller]")]
 impl ItemsController {
+    #[http_get("{id}")]
+    fn get(&self, id: u32) -> Message {
+        Message { id, message: "hello".into() }
+    }
+    #[http_post]
+    async fn echo(&self, message: Message) -> Message {
+        message
+    }
+}
+
+#[derive(Injectable)]
+struct FilteredController;
+
+struct Nothing;
+
+impl IActionFilter for Nothing {}
+impl IResultFilter for Nothing {}
+
+/// `ItemsController` with filters.
+#[api_controller]
+#[route("items")]
+#[filter(Nothing)]
+impl FilteredController {
     #[http_get("{id}")]
     fn get(&self, id: u32) -> Message {
         Message { id, message: "hello".into() }
@@ -84,7 +108,15 @@ async fn start_hyper() -> SocketAddr {
     address
 }
 
-async fn start_rustnet(controllers: bool) -> (WebApplication, SocketAddr) {
+#[derive(Clone, Copy)]
+enum Api {
+    Minimal,
+    MinimalFiltered,
+    Controllers,
+    ControllersFiltered,
+}
+
+async fn start_rustnet(api: Api) -> (WebApplication, SocketAddr) {
     let mut builder = WebApplication::create_builder();
     builder.logging().clear_providers();
     builder.web_host().configure_kestrel(|options| {
@@ -92,11 +124,21 @@ async fn start_rustnet(controllers: bool) -> (WebApplication, SocketAddr) {
     });
     let app = builder.build().unwrap();
     app.map_get("/plaintext", || "Hello, World!");
-    if controllers {
-        app.map_controllers();
-    } else {
-        app.map_get("/items/{id}", |FromRoute(id): FromRoute<u32>| Json(Message { id, message: "hello".into() }));
-        app.map_post("/items", async |FromBody(message): FromBody<Message>| Json(message));
+    match api {
+        Api::Controllers => {
+            app.map_controller::<ItemsController>();
+        }
+        Api::ControllersFiltered => {
+            app.map_controller::<FilteredController>();
+        }
+        Api::Minimal | Api::MinimalFiltered => {
+            let app = app.map_group("");
+            if matches!(api, Api::MinimalFiltered) {
+                app.add_endpoint_filter(|context, next| async move { next.invoke(context).await });
+            }
+            app.map_get("/items/{id}", |FromRoute(id): FromRoute<u32>| Json(Message { id, message: "hello".into() }));
+            app.map_post("/items", async |FromBody(message): FromBody<Message>| Json(message));
+        }
     }
     app.start_async().await.unwrap();
     let address = app.urls().to_vec()[0].strip_prefix("http://").unwrap().parse().unwrap();
@@ -122,13 +164,21 @@ async fn response_size(address: SocketAddr, request: &str) -> usize {
 fn servers(c: &mut Criterion) {
     let runtime = Runtime::new().unwrap();
     let hyper = runtime.block_on(start_hyper());
-    let (_app, rustnet) = runtime.block_on(start_rustnet(false));
-    let (_controllers_app, controllers) = runtime.block_on(start_rustnet(true));
+    let (_app, rustnet) = runtime.block_on(start_rustnet(Api::Minimal));
+    let (_filtered_app, filtered) = runtime.block_on(start_rustnet(Api::MinimalFiltered));
+    let (_controllers_app, controllers) = runtime.block_on(start_rustnet(Api::Controllers));
+    let (_filtered_controllers_app, filtered_controllers) = runtime.block_on(start_rustnet(Api::ControllersFiltered));
     for (name, request) in [("plaintext", GET), ("route_and_json", JSON), ("post_json", POST)] {
         for pipelined in [1, 16] {
             let mut group = c.benchmark_group(format!("web/{name}/{pipelined}"));
             group.throughput(Throughput::Elements(pipelined as u64));
-            for (server, address) in [("hyper", hyper), ("rustnet", rustnet), ("controllers", controllers)] {
+            for (server, address) in [
+                ("hyper", hyper),
+                ("rustnet", rustnet),
+                ("controllers", controllers),
+                ("rustnet_filter", filtered),
+                ("controllers_filter", filtered_controllers),
+            ] {
                 let size = runtime.block_on(response_size(address, request));
                 let requests = request.repeat(pipelined);
                 let mut responses = vec![0; size * pipelined];

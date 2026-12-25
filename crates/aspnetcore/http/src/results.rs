@@ -9,6 +9,7 @@ use futures_core::Stream;
 use http::header::LOCATION;
 use rustnet_system::{Exception, Result};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::any::Any;
 use std::fmt;
 use std::future::{Future, poll_fn};
@@ -50,11 +51,26 @@ pub trait IResult: Send {
     fn client_error_status_code(&self) -> Option<u16> {
         None
     }
+
+    /// This result as an [`HttpResult`], which is what filters see and
+    /// replace. Fails if this is the error of a `Result`.
+    fn into_http_result(self) -> Result<HttpResult>
+    where
+        Self: Sized + 'static,
+    {
+        let client_error = self.client_error_status_code();
+        let execute: Execute = Box::new(move |context| Box::pin(self.execute_async(context)));
+        Ok(HttpResult { content: Content::Execute(execute, client_error), ..Results::empty() })
+    }
 }
 
 impl IResult for () {
     async fn execute_async(self, _context: HttpContext) -> Result<()> {
         Ok(())
+    }
+
+    fn into_http_result(self) -> Result<HttpResult> {
+        Ok(Results::empty())
     }
 }
 
@@ -62,11 +78,19 @@ impl IResult for String {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         context.response().write_content(TEXT, self.into(), false).await
     }
+
+    fn into_http_result(self) -> Result<HttpResult> {
+        Ok(HttpResult { content: Content::Text(self.into()), ..Results::empty() })
+    }
 }
 
 impl IResult for &'static str {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         context.response().write_content(TEXT, Bytes::from_static(self.as_bytes()), false).await
+    }
+
+    fn into_http_result(self) -> Result<HttpResult> {
+        Ok(HttpResult { content: Content::Text(Bytes::from_static(self.as_bytes())), ..Results::empty() })
     }
 }
 
@@ -75,12 +99,20 @@ impl IResult for ProblemDetails {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         Results::problem_with(self).execute_async(context).await
     }
+
+    fn into_http_result(self) -> Result<HttpResult> {
+        Ok(Results::problem_with(self))
+    }
 }
 
 /// `Results.ValidationProblem(...)`
 impl IResult for HttpValidationProblemDetails {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         Results::validation_problem_with(self).execute_async(context).await
+    }
+
+    fn into_http_result(self) -> Result<HttpResult> {
+        Ok(Results::validation_problem_with(self))
     }
 }
 
@@ -91,6 +123,13 @@ impl<R: IResult> IResult for Result<R> {
 
     fn client_error_status_code(&self) -> Option<u16> {
         self.as_ref().ok()?.client_error_status_code()
+    }
+
+    fn into_http_result(self) -> Result<HttpResult>
+    where
+        Self: 'static,
+    {
+        self?.into_http_result()
     }
 }
 
@@ -105,8 +144,16 @@ impl<T: Serialize + Send> IResult for Json<T> {
         drop(self);
         context.response().write_content(json::CONTENT_TYPE, body, true).await
     }
+
+    fn into_http_result(self) -> Result<HttpResult> {
+        Ok(match json::serialize(&self.0) {
+            Ok(body) => HttpResult { content: Content::Json(body), ..Results::empty() },
+            Err(error) => HttpResult { error: Some(error), ..Results::empty() },
+        })
+    }
 }
 
+type Execute = Box<dyn FnOnce(HttpContext) -> HttpTask + Send>;
 type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
 enum Content {
@@ -114,9 +161,12 @@ enum Content {
     /// The `null` of a controller: 204 instead of 200.
     Null,
     Json(Bytes),
+    /// The text of an endpoint, in UTF-8. Leaves a content type that is set.
+    Text(Bytes),
     Bytes(Bytes),
     Stream(ByteStream),
-    Execute(Box<dyn FnOnce(HttpContext) -> HttpTask + Send>),
+    /// Any other `IResult`, with its `client_error_status_code`.
+    Execute(Execute, Option<u16>),
     Problem(Box<ProblemDetails>),
 }
 
@@ -149,7 +199,7 @@ impl HttpResult {
     {
         Self {
             status_code: None,
-            content: Content::Execute(Box::new(move |context| Box::pin(execute(context)))),
+            content: Content::Execute(Box::new(move |context| Box::pin(execute(context))), None),
             ..Self::status(StatusCodes::STATUS_200_OK)
         }
     }
@@ -179,6 +229,68 @@ impl HttpResult {
     /// `StatusCode`: `None` leaves the response's status alone.
     pub fn status_code(&self) -> Option<u16> {
         self.status_code
+    }
+
+    /// `ContentType`, unless the result writes the response in its own way.
+    pub fn content_type(&self) -> Option<&str> {
+        self.content_type.as_deref().or(match &self.content {
+            Content::Json(_) => Some(json::CONTENT_TYPE),
+            Content::Text(_) => Some(TEXT),
+            Content::Problem(_) => Some(json::PROBLEM_CONTENT_TYPE),
+            _ => None,
+        })
+    }
+
+    /// `ObjectResult.Value`: what the result sends as JSON, or its text. It
+    /// is JSON by now, so any type that can read it will do, such as
+    /// `serde_json::Value`. `None` for a result without a value, such as
+    /// [`Results::not_found`], a file or a stream.
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_http::Results;
+    ///
+    /// let result = Results::ok(["a", "b"]);
+    /// assert_eq!(result.value::<Vec<String>>()?, Some(vec!["a".to_owned(), "b".to_owned()]));
+    /// assert_eq!(Results::not_found().value::<String>()?, None);
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn value<T: DeserializeOwned>(&self) -> Result<Option<T>> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        match &self.content {
+            Content::Json(body) => json::deserialize(body).map(Some),
+            Content::Bytes(body) if self.content_type().is_some_and(json::is_json_content_type) => {
+                json::deserialize(body).map(Some)
+            }
+            Content::Text(body) => json::deserialize(&json::serialize(&*String::from_utf8_lossy(body))?).map(Some),
+            Content::Problem(problem) => json::deserialize(&json::serialize(problem)?).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// `ObjectResult.Value = value`: sends `value` as JSON instead of what
+    /// the result has. The status code and `Location` stay.
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_http::Results;
+    ///
+    /// #[derive(serde::Serialize)]
+    /// struct Envelope<T> { data: T }
+    ///
+    /// let mut result = Results::created("/todos/1", "milk");
+    /// if let Some(data) = result.value::<serde_json::Value>()? {
+    ///     result.set_value(Envelope { data })?;
+    /// }
+    /// assert_eq!(result.status_code(), Some(201));
+    /// assert_eq!(result.value::<serde_json::Value>()?.unwrap()["data"], "milk");
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn set_value<T: Serialize>(&mut self, value: T) -> Result<()> {
+        self.content = Content::Json(json::serialize(&value)?);
+        self.content_type = None;
+        self.error = None;
+        Ok(())
     }
 
     async fn write_stream(response: &HttpResponse, mut stream: ByteStream) -> Result<()> {
@@ -216,10 +328,11 @@ impl IResult for HttpResult {
                 response.set_status_code(StatusCodes::STATUS_204_NO_CONTENT)
             }
             Content::Null => Ok(()),
-            Content::Execute(execute) => execute(context).await,
+            Content::Execute(execute, _) => execute(context).await,
             Content::Json(body) => {
                 response.write_content(self.content_type.as_deref().unwrap_or(json::CONTENT_TYPE), body, true).await
             }
+            Content::Text(body) => response.write_content(TEXT, body, false).await,
             Content::Bytes(body) => {
                 if !response.has_started() {
                     if let Some(content_type) = &self.content_type {
@@ -240,8 +353,15 @@ impl IResult for HttpResult {
     }
 
     fn client_error_status_code(&self) -> Option<u16> {
-        let is_bare = matches!(self.content, Content::None) && self.error.is_none();
-        self.status_code.filter(|status_code| is_bare && *status_code >= 400)
+        match self.content {
+            Content::None if self.error.is_none() => self.status_code.filter(|status_code| *status_code >= 400),
+            Content::Execute(_, client_error) => client_error,
+            _ => None,
+        }
+    }
+
+    fn into_http_result(self) -> Result<HttpResult> {
+        Ok(self)
     }
 }
 
@@ -284,11 +404,7 @@ impl<T> From<HttpResult> for ActionResult<T> {
 
 impl<T: Serialize + Send + 'static> IResult for ActionResult<T> {
     async fn execute_async(self, context: HttpContext) -> Result<()> {
-        let result = match self {
-            Self::Value(value) => object_result(value),
-            Self::Result(result) => result,
-        };
-        result.execute_async(context).await
+        self.into_http_result()?.execute_async(context).await
     }
 
     fn client_error_status_code(&self) -> Option<u16> {
@@ -296,6 +412,13 @@ impl<T: Serialize + Send + 'static> IResult for ActionResult<T> {
             Self::Value(_) => None,
             Self::Result(result) => result.client_error_status_code(),
         }
+    }
+
+    fn into_http_result(self) -> Result<HttpResult> {
+        Ok(match self {
+            Self::Value(value) => object_result(value),
+            Self::Result(result) => result,
+        })
     }
 }
 

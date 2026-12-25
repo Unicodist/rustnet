@@ -115,7 +115,7 @@ container.
 | [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next seven) |
 | [`rustnet-aspnetcore-http`](crates/aspnetcore/http) | `Microsoft.AspNetCore.Http` | `HttpContext`, middleware, `Results`, `ProblemDetails` |
 | [`rustnet-aspnetcore-routing`](crates/aspnetcore/routing) | `Microsoft.AspNetCore.Routing` | Route templates and constraints, `map_get` and friends, `map_group`, parameter binding |
-| [`rustnet-aspnetcore-mvc`](crates/aspnetcore/mvc) | `Microsoft.AspNetCore.Mvc` | Controllers: `#[api_controller]`, `#[http_get]` and friends, inferred parameter binding, `map_controllers` |
+| [`rustnet-aspnetcore-mvc`](crates/aspnetcore/mvc) | `Microsoft.AspNetCore.Mvc` | Controllers: `#[api_controller]`, `#[http_get]` and friends, inferred parameter binding, `map_controllers`, action, exception and result filters |
 | [`rustnet-aspnetcore-diagnostics`](crates/aspnetcore/diagnostics) | `Microsoft.AspNetCore.Diagnostics` | `use_exception_handler`, `IExceptionHandler`, `use_status_code_pages`, developer exception page |
 | [`rustnet-aspnetcore-server-kestrel`](crates/aspnetcore/kestrel) | `Microsoft.AspNetCore.Server.Kestrel` | `KestrelServer` (HTTP/1.1), limits, graceful shutdown |
 | [`rustnet-aspnetcore-authentication`](crates/aspnetcore/authentication) | `Microsoft.AspNetCore.Authentication` | `add_authentication`, schemes and `AuthenticationHandler`, `Results::challenge` and `forbid` |
