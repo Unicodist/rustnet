@@ -11,11 +11,13 @@ use rustnet_entity_framework_core::storage::{
     PropertySetter, Query, QuerySource, SaveResult, UpdateEntry,
 };
 use rustnet_entity_framework_core::{CoreOptions, DbValue};
+use rustnet_extensions_logging_abstractions::ILoggerFactory;
 use rustnet_system::Result;
 use rustnet_threading::CancellationToken;
 
 use crate::connection::{RelationalConnection, SavepointScope, TransactionScope};
 use crate::metadata::RelationalModel;
+use crate::migrations::{MigrationsAssembly, TableName};
 use crate::query::QueryTranslator;
 use crate::storage::{BatchKind, DbCommand, IRelationalProvider, TransactionId};
 use crate::update::{UpdateSqlGenerator, batches, consume};
@@ -28,6 +30,11 @@ pub struct RelationalOptions {
     /// `MaxBatchSize`: how many statements are sent at once, or `None` for
     /// the default.
     pub max_batch_size: Option<usize>,
+    /// `MigrationsAssembly`: a function that returns the migrations.
+    pub migrations_assembly: Option<MigrationsAssembly>,
+    /// `MigrationsHistoryTableName` and `MigrationsHistoryTableSchema`, or
+    /// `None` for `__EFMigrationsHistory`.
+    pub migrations_history_table: Option<TableName>,
 }
 
 const DEFAULT_MAX_BATCH_SIZE: usize = 1000;
@@ -75,7 +82,8 @@ impl IDatabaseProvider for RelationalDatabaseProvider {
                 self.options.command_timeout,
                 options,
             )),
-            max_batch_size: self.options.max_batch_size.unwrap_or(DEFAULT_MAX_BATCH_SIZE).max(1),
+            options: self.options.clone(),
+            logger_factory: options.logger_factory().cloned(),
         }))
     }
 }
@@ -84,7 +92,8 @@ impl IDatabaseProvider for RelationalDatabaseProvider {
 pub(crate) struct RelationalDatabase {
     pub(crate) model: Arc<RelationalModel>,
     pub(crate) connection: Arc<RelationalConnection>,
-    max_batch_size: usize,
+    pub(crate) options: RelationalOptions,
+    pub(crate) logger_factory: Option<Arc<dyn ILoggerFactory>>,
 }
 
 /// What makes the changes of one save atomic.
@@ -163,7 +172,8 @@ impl RelationalDatabase {
 
     /// `BatchExecutor.Execute`
     async fn save_changes(&self, entries: &[UpdateEntry], token: &CancellationToken) -> Result<SaveResult> {
-        let batches = batches(entries, self.max_batch_size);
+        let max_batch_size = self.options.max_batch_size.unwrap_or(DEFAULT_MAX_BATCH_SIZE).max(1);
+        let batches = batches(entries, max_batch_size);
         let count = batches.iter().map(Vec::len).sum();
         if count == 0 {
             return Ok(SaveResult::default());
@@ -200,7 +210,7 @@ impl RelationalDatabase {
     }
 
     /// `HasTables()`
-    async fn has_tables(&self, id: Option<TransactionId>, token: &CancellationToken) -> Result<bool> {
+    pub(crate) async fn has_tables(&self, id: Option<TransactionId>, token: &CancellationToken) -> Result<bool> {
         let command = self.provider().has_tables_command();
         let rows = self.connection.execute_command(command, BatchKind::Query, id, token).await?;
         Ok(rows.first().and_then(|row| row.first()) == Some(&DbValue::Boolean(true)))
@@ -232,7 +242,7 @@ impl RelationalDatabase {
                 (scope.id, SaveScope::Transaction(scope))
             }
         };
-        let statements = self.model.create_statements(self.provider()).into_iter().map(DbCommand::new).collect();
+        let statements = self.model.create_statements(self.provider())?.into_iter().map(DbCommand::new).collect();
         if let Some(error) = connection.execute(statements, BatchKind::Update, Some(id), token).await.error {
             return Err(error);
         }
@@ -240,7 +250,7 @@ impl RelationalDatabase {
         Ok(true)
     }
 
-    async fn exists(&self, token: &CancellationToken) -> Result<bool> {
+    pub(crate) async fn exists(&self, token: &CancellationToken) -> Result<bool> {
         self.provider().exists(&*self.connection.db, self.connection.command_timeout, token).await
     }
 

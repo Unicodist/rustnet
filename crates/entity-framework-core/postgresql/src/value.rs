@@ -9,6 +9,8 @@ use rustnet_system::globalization::NumberStyles;
 use rustnet_system::{DateOnly, DateTime, DateTimeKind, DateTimeOffset, Decimal, Exception, Guid, Result};
 use rustnet_system::{INumberBase, TimeOnly, TimeSpan};
 
+use crate::query::is_without_time_zone;
+
 /// The object ids of the types, from `pg_type.dat`.
 pub(crate) mod oid {
     use postgres_protocol::Oid;
@@ -93,6 +95,33 @@ pub(crate) fn can_be_written_as(value: &DbValue, target: Oid) -> bool {
     }
 }
 
+fn check_kind(value: &DbValue, target: Oid) -> Result<()> {
+    let DbValue::DateTime(v) = value else { return Ok(()) };
+    if can_be_written_as(value, target) {
+        return Ok(());
+    }
+    let message = if target == oid::TIMESTAMPTZ {
+        format!(
+            "Cannot write DateTime with Kind={:?} to PostgreSQL type 'timestamp with time zone', only UTC is supported.",
+            v.kind()
+        )
+    } else {
+        "Cannot write DateTime with Kind=UTC to PostgreSQL type 'timestamp without time zone', consider using \
+         'timestamp with time zone'."
+            .to_owned()
+    };
+    Err(Exception::argument("value", message))
+}
+
+/// Whether a value that is written as SQL has the kind for the type of its
+/// column.
+pub(crate) fn check_time(column_type: &str, value: &DbValue) -> Result<()> {
+    if !column_type.trim_start().to_ascii_lowercase().starts_with("timestamp") {
+        return Ok(());
+    }
+    check_kind(value, if is_without_time_zone(column_type) { oid::TIMESTAMP } else { oid::TIMESTAMPTZ })
+}
+
 pub(crate) fn parameter_format(value: &DbValue) -> i16 {
     if parameter_type(value) == Some(oid::UNSPECIFIED) { TEXT_FORMAT } else { BINARY_FORMAT }
 }
@@ -161,24 +190,7 @@ pub(crate) fn write(value: &DbValue, target: Oid, buffer: &mut BytesMut) -> Resu
         DbValue::Binary(v) => buffer.put_slice(v),
         DbValue::Guid(v) => buffer.put_slice(&v.to_be_bytes()),
         DbValue::DateTime(v) => {
-            let fits = can_be_written_as(value, target);
-            if !fits && target == oid::TIMESTAMPTZ {
-                return Err(Exception::argument(
-                    "value",
-                    format!(
-                        "Cannot write DateTime with Kind={:?} to PostgreSQL type 'timestamp with time zone', only UTC \
-                         is supported.",
-                        v.kind()
-                    ),
-                ));
-            }
-            if !fits {
-                return Err(Exception::argument(
-                    "value",
-                    "Cannot write DateTime with Kind=UTC to PostgreSQL type 'timestamp without time zone', consider \
-                     using 'timestamp with time zone'.",
-                ));
-            }
+            check_kind(value, target)?;
             put_timestamp(buffer, v.ticks());
         }
         DbValue::DateTimeOffset(v) => {

@@ -26,6 +26,7 @@ mod sql;
         entity,
         table,
         keyless,
+        index,
         key,
         column,
         required,

@@ -5,7 +5,7 @@ use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Attribute, DeriveInput, Field, Ident, LitInt, LitStr, Path, Token, Type, Visibility};
+use syn::{Attribute, DeriveInput, Field, Ident, LitBool, LitInt, LitStr, Path, Token, Type, Visibility};
 
 use crate::{crate_path, last_segment, named_fields};
 
@@ -57,6 +57,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     }
 
     let table = table(&input.attrs)?;
+    let indexes = indexes(&input.attrs, &properties, &krate)?;
     if input.attrs.iter().any(|a| a.path().is_ident("keyless")) {
         let mut attributes = fields.named.iter().flat_map(|f| &f.attrs);
         if let Some(key) = attributes.find(|a| a.path().is_ident("key")) {
@@ -205,6 +206,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 fn definition() -> #krate::metadata::EntityDefinition {
                     #krate::metadata::EntityDefinition::new(#name_text, ::std::vec![#(#definitions),*])
                         .navigations(::std::vec![#(#navigation_definitions),*])
+                        .indexes(::std::vec![#(#indexes),*])
                         #table
                 }
 
@@ -284,6 +286,78 @@ fn table(attrs: &[Attribute]) -> syn::Result<TokenStream> {
     Ok(calls)
 }
 
+/// `#[index(a, b, is_unique = true, name = "...", is_descending(true, false))]`,
+/// or `all_descending = true`, as `IndexDefinition`s.
+fn indexes(attrs: &[Attribute], properties: &[Property<'_>], krate: &Path) -> syn::Result<Vec<TokenStream>> {
+    let mut indexes = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("index")) {
+        attr.parse_args_with(|input: syn::parse::ParseStream| {
+            let mut columns = Vec::new();
+            let mut calls = TokenStream::new();
+            let mut is_sorted = false;
+            while !input.is_empty() {
+                let ident = input.call(Ident::parse_any)?;
+                if input.peek(Token![=]) {
+                    input.parse::<Token![=]>()?;
+                    if ident == "name" {
+                        let name: LitStr = input.parse()?;
+                        calls.extend(quote!(.name(#name)));
+                    } else if ident == "is_unique" {
+                        let is_unique: LitBool = input.parse()?;
+                        calls.extend(quote!(.is_unique(#is_unique)));
+                    } else if ident == "all_descending" {
+                        if input.parse::<LitBool>()?.value {
+                            if std::mem::replace(&mut is_sorted, true) {
+                                return Err(both_orders(&ident));
+                            }
+                            calls.extend(quote!(.descending(::std::vec![])));
+                        }
+                    } else {
+                        return Err(syn::Error::new_spanned(
+                            ident,
+                            "expected `is_unique`, `name`, `is_descending(...)` or `all_descending`",
+                        ));
+                    }
+                } else if ident == "is_descending" && input.peek(syn::token::Paren) {
+                    let content;
+                    syn::parenthesized!(content in input);
+                    let values = Punctuated::<LitBool, Token![,]>::parse_terminated(&content)?;
+                    if std::mem::replace(&mut is_sorted, true) {
+                        return Err(both_orders(&ident));
+                    }
+                    if values.len() != columns.len() {
+                        return Err(syn::Error::new_spanned(ident, "expected one value for each column before it"));
+                    }
+                    let values = values.iter();
+                    calls.extend(quote!(.descending(::std::vec![#(#values),*])));
+                } else {
+                    let name = ident.unraw().to_string();
+                    let Some(index) = properties.iter().position(|p| p.name == name) else {
+                        return Err(syn::Error::new_spanned(ident, format!("there is no property `{name}`")));
+                    };
+                    if columns.contains(&index) {
+                        return Err(syn::Error::new_spanned(ident, "the index has this property already"));
+                    }
+                    columns.push(index);
+                }
+                if !input.is_empty() {
+                    input.parse::<Token![,]>()?;
+                }
+            }
+            if columns.is_empty() {
+                return Err(input.error("expected the name of a property"));
+            }
+            indexes.push(quote!(#krate::metadata::IndexDefinition::new(::std::vec![#(#columns),*]) #calls));
+            Ok(())
+        })?;
+    }
+    Ok(indexes)
+}
+
+fn both_orders(ident: &Ident) -> syn::Error {
+    syn::Error::new_spanned(ident, "the order of the index is set already")
+}
+
 /// `"name"`, `"name", type_name = "type"` or `type_name = "type"`.
 fn column(input: syn::parse::ParseStream) -> syn::Result<(Option<LitStr>, Option<LitStr>)> {
     let name: Option<LitStr> = if input.peek(LitStr) { Some(input.parse()?) } else { None };
@@ -356,6 +430,8 @@ fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result
             return Err(syn::Error::new_spanned(attr, "`#[keyless]` belongs on the struct"));
         } else if path.is_ident("table") {
             return Err(syn::Error::new_spanned(attr, "`#[table]` belongs on the struct"));
+        } else if path.is_ident("index") {
+            return Err(syn::Error::new_spanned(attr, "`#[index(...)]` belongs on the struct"));
         }
     }
     Ok(Property { ident, vis: &field.vis, ty: &field.ty, name: ident.unraw().to_string(), config })

@@ -8,6 +8,7 @@ use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
 use crate::database::RelationalDatabase;
+use crate::migrations::Migrator;
 use crate::query::raw_command;
 
 /// `RelationalDatabaseFacadeExtensions`: what `context.database()` can also do
@@ -23,6 +24,42 @@ pub trait RelationalDatabaseFacadeExtensions {
     /// `GenerateCreateScript()`: the SQL that `ensure_created_async` runs to
     /// create the tables.
     fn generate_create_script(&self) -> Result<String>;
+
+    /// `MigrateAsync()`: applies the [migrations](crate::migrations) that the
+    /// database doesn't have yet, and creates the database if there is none.
+    ///
+    /// It has nothing to do with the changes that the context tracks. In a
+    /// transaction of the application, the migrations are part of it. One that
+    /// can't be, for example because SQLite has to make a new table for it, is an
+    /// error then.
+    fn migrate_async(&self) -> impl Future<Output = Result<()>> + Send;
+
+    /// `MigrateAsync(targetMigration)`: brings the database to the state right
+    /// after a migration, which is given by its id or its name. Those before it
+    /// are applied, and those after it reverted.
+    /// [`INITIAL_DATABASE`](crate::migrations::INITIAL_DATABASE) reverts all.
+    fn migrate_to_async(&self, target_migration: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// `MigrateAsync(targetMigration, cancellationToken)`: stops when `token` is
+    /// canceled. The migrations that have ended by then stay. Without a target,
+    /// all are applied.
+    fn migrate_async_with_token(
+        &self,
+        target_migration: Option<&str>,
+        token: &CancellationToken,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// `GetMigrations()`: the ids of the migrations in the options, in their
+    /// order.
+    fn get_migrations(&self) -> Result<Vec<String>>;
+
+    /// `GetAppliedMigrationsAsync()`: the ids of the migrations that the database
+    /// has, also of those that are not in the options.
+    fn get_applied_migrations_async(&self) -> impl Future<Output = Result<Vec<String>>> + Send;
+
+    /// `GetPendingMigrationsAsync()`: the ids of the migrations that
+    /// [`migrate_async`](Self::migrate_async) would apply.
+    fn get_pending_migrations_async(&self) -> impl Future<Output = Result<Vec<String>>> + Send;
 
     /// `OpenConnectionAsync()`: keeps the connection open until
     /// [`close_connection`](Self::close_connection) is called as often, or
@@ -181,8 +218,39 @@ impl RelationalDatabaseFacadeExtensions for DatabaseFacade {
 
     fn generate_create_script(&self) -> Result<String> {
         let database = services(self)?;
-        let statements = database.model.create_statements(&*database.connection.provider);
+        let statements = database.model.create_statements(&*database.connection.provider)?;
         Ok(statements.iter().map(|s| format!("{s}\n\n")).collect())
+    }
+
+    async fn migrate_async(&self) -> Result<()> {
+        self.migrate_async_with_token(None, &CancellationToken::default()).await
+    }
+
+    async fn migrate_to_async(&self, target_migration: &str) -> Result<()> {
+        self.migrate_async_with_token(Some(target_migration), &CancellationToken::default()).await
+    }
+
+    async fn migrate_async_with_token(&self, target_migration: Option<&str>, token: &CancellationToken) -> Result<()> {
+        let migrator = Migrator::new(services(self)?)?;
+        token.throw_if_cancellation_requested()?;
+        let _operation = self.begin_operation()?;
+        migrator.migrate(target_migration, token).await
+    }
+
+    fn get_migrations(&self) -> Result<Vec<String>> {
+        Ok(Migrator::new(services(self)?)?.ids())
+    }
+
+    async fn get_applied_migrations_async(&self) -> Result<Vec<String>> {
+        let migrator = Migrator::new(services(self)?)?;
+        let _operation = self.begin_operation()?;
+        migrator.applied(&CancellationToken::default()).await
+    }
+
+    async fn get_pending_migrations_async(&self) -> Result<Vec<String>> {
+        let migrator = Migrator::new(services(self)?)?;
+        let _operation = self.begin_operation()?;
+        migrator.pending(&CancellationToken::default()).await
     }
 
     async fn open_connection_async(&self) -> Result<()> {

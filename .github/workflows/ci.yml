@@ -119,7 +119,7 @@ jobs:
       - name: Test the PostgreSQL provider
         run: |
           cargo test -p rustnet-entity-framework-core-postgresql
-          cargo test -p rustnet-entity-framework-core-sqlite --test relationships --test projections --test bulk_updates --test raw_sql --test streaming
+          cargo test -p rustnet-entity-framework-core-sqlite --test relationships --test projections --test bulk_updates --test raw_sql --test streaming --test migrations
         env:
           RUSTNET_TEST_POSTGRES: Host=localhost;Username=postgres;Password=postgres
           RUSTNET_TEST_POSTGRES_CERTIFICATES: ${{ runner.temp }}/certificates

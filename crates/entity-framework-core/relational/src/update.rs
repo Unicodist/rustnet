@@ -39,9 +39,19 @@ fn has_changes(entry: &UpdateEntry) -> bool {
 
 /// Whether an `UPDATE` for the entry sets the column.
 fn is_updated(entry: &UpdateEntry, property: &Property) -> bool {
-    !property.is_primary_key()
-        && !entry.is_store_generated(property)
-        && (entry.replaced_values().is_some() || entry.is_modified(property))
+    if property.is_primary_key() {
+        return false;
+    }
+    if entry.is_store_generated(property) {
+        return replaced_default(entry, property).is_some();
+    }
+    entry.replaced_values().is_some() || entry.is_modified(property)
+}
+
+/// The default of the column, for an entity that has no value for it and
+/// replaces a row: the row would keep the value it has.
+fn replaced_default<'a>(entry: &UpdateEntry, property: &'a Property) -> Option<&'a DbValue> {
+    property.default_value().filter(|_| entry.replaced_values().is_some() && entry.is_store_generated(property))
 }
 
 /// What the text of a statement depends on.
@@ -51,6 +61,8 @@ struct Shape {
     kind: Kind,
     /// The columns that are set.
     writes: PropertySet,
+    /// The columns that are set to the expression which is their default.
+    defaults: PropertySet,
     /// The concurrency tokens that must be null.
     null_tokens: PropertySet,
     /// The columns that are read back.
@@ -92,19 +104,32 @@ impl<'a> UpdateSqlGenerator<'a> {
         };
         let original = entry.replaced_values().unwrap_or_else(|| entry.original_values());
         let is_token = |p: &Property| kind != Kind::Insert && p.is_concurrency_token() && !p.is_primary_key();
+        let table = self.model.table(entity_type);
+        let is_system_column = |p: &Property| table.system_columns.contains(p.index());
         let shape = Shape {
             table: entity_type.index(),
             kind,
             writes: select(&|p| match kind {
                 Kind::Insert => !entry.is_store_generated(p),
-                Kind::Update => is_updated(entry, p),
+                Kind::Update => is_updated(entry, p) && !is_system_column(p),
                 Kind::Delete => false,
+            }),
+            defaults: select(&|p| {
+                entry.replaced_values().is_some()
+                    && entry.is_store_generated(p)
+                    && !p.is_primary_key()
+                    && !is_system_column(p)
+                    && p.default_value_sql().is_some()
             }),
             null_tokens: select(&|p| is_token(p) && original[p.index()].is_null()),
             reads: select(&|p| entry.is_store_generated(p)),
         };
 
-        let mut parameters: Vec<_> = shape.writes.iter().map(|i| current[i].clone()).collect();
+        let mut parameters: Vec<_> = shape
+            .writes
+            .iter()
+            .map(|i| replaced_default(entry, &properties[i]).unwrap_or(&current[i]).clone())
+            .collect();
         if kind != Kind::Insert {
             parameters.extend(entity_type.key_values(original));
             let tokens = properties.iter().filter(|p| is_token(p) && !shape.null_tokens.contains(p.index()));
@@ -114,7 +139,6 @@ impl<'a> UpdateSqlGenerator<'a> {
         let (text, columns) = match &self.last {
             Some((last, text, columns)) if *last == shape => (text.clone(), columns.clone()),
             _ => {
-                let table = self.model.table(entity_type);
                 let text: Arc<str> = self.generate(table, &shape).into();
                 let columns: Arc<[DbType]> = shape.reads.iter().map(|i| properties[i].db_type()).collect();
                 self.last = Some((shape, text.clone(), columns.clone()));
@@ -155,7 +179,14 @@ impl<'a> UpdateSqlGenerator<'a> {
                     sql.push_str(" = ");
                     parameter(&mut sql);
                 }
-                if shape.writes.is_empty() {
+                for (position, index) in shape.defaults.iter().enumerate() {
+                    if position > 0 || !shape.writes.is_empty() {
+                        sql.push_str(", ");
+                    }
+                    let default = table.entity_type().properties()[index].default_value_sql().unwrap_or("NULL");
+                    sql.push_str(&format!("{} = ({default})", table.columns[index]));
+                }
+                if shape.writes.is_empty() && shape.defaults.is_empty() {
                     // An entity that replaces another one and has no other
                     // columns: the row must exist, but stays as it is.
                     let key = table.entity_type().key_properties().next().expect("entity types have a key");

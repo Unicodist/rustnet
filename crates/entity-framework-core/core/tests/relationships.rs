@@ -290,3 +290,64 @@ fn navigations_are_values() {
     posts.clear();
     assert!(posts.is_empty());
 }
+
+/// `ForeignKeyIndexConvention`
+#[test]
+fn indexes_of_foreign_keys() -> Result<()> {
+    #[derive(Entity)]
+    struct Owner {
+        id: i32,
+    }
+
+    #[derive(Entity)]
+    struct Pet {
+        id: i32,
+        owner_id: i32,
+        name: String,
+        owner: Reference<Owner>,
+    }
+
+    let indexes = |is_one_to_one: bool, configure: fn(&mut EntityTypeBuilder<'_, Pet>)| {
+        let mut builder = ModelBuilder::new();
+        builder.entity_with::<Pet>(|pet| {
+            let owner = pet.has_one(|p| p.owner);
+            if is_one_to_one {
+                owner.with_one_without_navigation().has_foreign_key(|p| p.owner_id);
+            } else {
+                owner.with_many_without_navigation().has_foreign_key(|p| p.owner_id);
+            }
+            configure(pet);
+        });
+        let model = builder.finalize_model().unwrap();
+        let indexes = model.find_entity_type::<Pet>().unwrap().indexes();
+        indexes.iter().map(|i| (i.properties().to_vec(), i.is_unique())).collect::<Vec<_>>()
+    };
+    assert_eq!(indexes(false, |_| {}), [(vec![1], false)]);
+    // One that starts with the same column can be used instead.
+    let wide = |pet: &mut EntityTypeBuilder<'_, Pet>| {
+        pet.has_index(|p| (p.owner_id, p.name)).is_unique(true);
+    };
+    assert_eq!(indexes(false, wide), [(vec![1, 2], true)]);
+    assert_eq!(indexes(true, wide), [(vec![1, 2], true), (vec![1], true)]);
+    // The index of a one-to-one relationship is unique if nobody says otherwise.
+    assert_eq!(indexes(true, |pet| _ = pet.has_index(|p| p.owner_id)), [(vec![1], true)]);
+    assert_eq!(indexes(true, |pet| _ = pet.has_index(|p| p.owner_id).is_unique(false)), [(vec![1], false)]);
+    let named = |pet: &mut EntityTypeBuilder<'_, Pet>| _ = pet.has_index_with_name(|p| p.owner_id, "a");
+    assert_eq!(indexes(true, named), [(vec![1], false), (vec![1], true)]);
+    assert_eq!(indexes(false, named), [(vec![1], false)]);
+
+    // The same with the attribute.
+    #[derive(Entity)]
+    #[index(owner_id, is_unique = false)]
+    struct Dog {
+        id: i32,
+        owner_id: i32,
+        owner: Reference<Owner>,
+    }
+    let mut builder = ModelBuilder::new();
+    builder.entity::<Dog>().has_one(|d| d.owner).with_one_without_navigation().has_foreign_key(|d| d.owner_id);
+    let model = builder.finalize_model()?;
+    let indexes = model.find_entity_type::<Dog>().unwrap().indexes();
+    assert_eq!(indexes.iter().map(|i| i.is_unique()).collect::<Vec<_>>(), [false]);
+    Ok(())
+}

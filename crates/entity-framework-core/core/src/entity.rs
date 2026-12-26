@@ -40,6 +40,7 @@ use crate::value::{DbValue, PropertyValue};
 /// | `[MaxLength(200)]` | `#[max_length(200)]` |
 /// | `[Precision(18, 2)]` | `#[precision(18, 2)]`, above all for a `Decimal` |
 /// | `[Keyless]` | `#[keyless]` on the struct: its rows can only be read |
+/// | `[Index("Url", IsUnique = true)]` | `#[index(url, is_unique = true)]` on the struct; also `name = "..."`, `is_descending(true, false)` and `all_descending = true` |
 /// | `[NotMapped]` | `#[not_mapped]`; the field gets its `Default` when an entity is read |
 /// | `[DatabaseGenerated(DatabaseGeneratedOption.Identity)]` | `#[database_generated(identity)]`, `(computed)` or `(none)` |
 /// | `[ConcurrencyCheck]` | `#[concurrency_check]` |
@@ -62,6 +63,10 @@ use crate::value::{DbValue, PropertyValue};
 /// #[keyless]
 /// struct Total { #[key] id: i32 } // error: a `#[keyless]` entity can't have a key
 /// ```
+///
+/// A struct can have several `#[index(...)]`. If two of them start with the same
+/// column, Clippy takes them for duplicates; `#[allow(clippy::duplicated_attributes)]`
+/// on the struct tells it that they aren't.
 ///
 /// A property named `id` or `{type}_id` is the key when no field has `#[key]`.
 #[diagnostic::on_unimplemented(

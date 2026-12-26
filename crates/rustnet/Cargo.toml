@@ -455,5 +455,9 @@ name = "entity_framework_core_sqlite"
 required-features = ["efcore-sqlite", "logging-console"]
 
 [[example]]
+name = "entity_framework_core_migrations"
+required-features = ["efcore-sqlite", "logging-console"]
+
+[[example]]
 name = "entity_framework_core_postgresql"
 required-features = ["efcore-postgresql", "logging-console"]

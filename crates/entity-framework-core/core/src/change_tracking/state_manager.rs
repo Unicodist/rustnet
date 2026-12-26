@@ -542,8 +542,14 @@ impl StateManager {
         if let Some(value) = self.database.generate_value(entity_type, property)? {
             return Ok((value, false));
         }
+        // The database generates the value if the column has a default, and it
+        // needs only a placeholder.
+        let has_default = property.has_default_value();
         if property.db_type == DbType::Guid {
-            return Ok((DbValue::Guid(Guid::create_version7()), false));
+            return Ok((DbValue::Guid(Guid::create_version7()), has_default));
+        }
+        if has_default && property.db_type == DbType::String {
+            return Ok((DbValue::String(Guid::new_guid().to_string()), true));
         }
         if !property.db_type.is_integer() {
             return Err(Exception::not_supported(format!(

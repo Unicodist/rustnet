@@ -9,7 +9,7 @@ use parking_lot::RwLock;
 use rustnet_system::{Exception, Result};
 
 use crate::entity::Entity;
-use crate::metadata::{ForeignKey, Navigation};
+use crate::metadata::{ForeignKey, Index, Navigation};
 use crate::navigation::AnyTracked;
 use crate::property_set::PropertySet;
 use crate::value::{DbType, DbValue};
@@ -126,6 +126,7 @@ pub struct EntityType {
     /// has more of them than those that it depends on, except in a circle.
     pub(crate) principal_count: usize,
     pub(crate) navigations: Vec<Navigation>,
+    pub(crate) indexes: Vec<Index>,
 }
 
 impl EntityType {
@@ -205,6 +206,12 @@ impl EntityType {
         self.navigations.iter().find(|n| n.name == name)
     }
 
+    /// `GetIndexes()`: those that were configured, and one for every foreign key
+    /// that none of them nor the key is good for.
+    pub fn indexes(&self) -> &[Index] {
+        &self.indexes
+    }
+
     /// Whether the type is part of a relationship.
     pub(crate) fn has_relationships(&self) -> bool {
         !self.foreign_keys.is_empty() || !self.referencing_foreign_keys.is_empty()
@@ -257,6 +264,9 @@ pub struct Property {
     pub(crate) scale: Option<u32>,
     pub(crate) column_name: String,
     pub(crate) column_type: Option<String>,
+    pub(crate) default_value: Option<DbValue>,
+    pub(crate) default_value_sql: Option<String>,
+    pub(crate) sentinel: Option<DbValue>,
 }
 
 impl Property {
@@ -329,18 +339,46 @@ impl Property {
         self.column_type.as_deref()
     }
 
+    /// `GetDefaultValue()`: the default of the column, if it is a constant.
+    pub fn default_value(&self) -> Option<&DbValue> {
+        self.default_value.as_ref()
+    }
+
+    /// `GetDefaultValueSql()`: the default of the column, if it is an
+    /// expression.
+    pub fn default_value_sql(&self) -> Option<&str> {
+        self.default_value_sql.as_deref()
+    }
+
+    /// Whether the column has a default, a constant or an expression.
+    pub fn has_default_value(&self) -> bool {
+        self.default_value.is_some() || self.default_value_sql.is_some()
+    }
+
+    /// `Sentinel`, if it isn't the default of the type.
+    pub fn sentinel(&self) -> Option<&DbValue> {
+        self.sentinel.as_ref()
+    }
+
     /// Whether a value counts as not set, so that one is generated: null for
     /// an `Option`, and the default of any other type, such as `0`.
+    /// `has_sentinel` changes it.
     pub fn is_unset(&self, value: &DbValue) -> bool {
-        if self.type_is_nullable { value.is_null() } else { value.is_default() }
+        match &self.sentinel {
+            Some(sentinel) => value == sentinel,
+            None if self.type_is_nullable => value.is_null(),
+            None => value.is_default(),
+        }
     }
 
     /// The value of a property that isn't set.
     pub(crate) fn unset_value(&self) -> DbValue {
-        if self.type_is_nullable {
+        if let Some(sentinel) = &self.sentinel {
+            sentinel.clone()
+        } else if self.type_is_nullable {
             DbValue::Null
         } else {
-            DbValue::from_integer(0, self.db_type).unwrap_or(DbValue::Null)
+            self.db_type.default_value()
         }
     }
 
