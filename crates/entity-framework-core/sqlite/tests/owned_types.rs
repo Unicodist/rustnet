@@ -5,7 +5,7 @@ mod common;
 use common::{Database, Kind, databases, sqlite};
 use rustnet_entity_framework_core::*;
 use rustnet_entity_framework_core_sqlite::*;
-use rustnet_system::Result;
+use rustnet_system::{Result, TimeSpan};
 
 #[derive(Debug, Clone, Default, Entity)]
 #[owned]
@@ -915,6 +915,156 @@ async fn queries_that_need_the_owner() -> Result<()> {
     let error = lines.distinct().count_async().await.unwrap_err();
     assert!(error.message().starts_with("'distinct' cannot compare entities of an owned type"), "{error}");
     assert_eq!(lines.select(|l| l.product).distinct().count_async().await?, 1);
+    Ok(())
+}
+
+/// The parts of the old one go, also those that nobody has read.
+#[tokio::test]
+async fn an_owner_takes_the_place_of_another() -> Result<()> {
+    for database in databases::<Shop>().await? {
+        for (is_read, has_parts) in [(false, false), (false, true), (true, false), (true, true)] {
+            let db = database.context();
+            let old = order("Ada", &["Tea", "Milk"]);
+            old.write().billing.set(address("Rome"));
+            old.read().lines.get(0).unwrap().write().discounts.add(Discount::default());
+            old.write().notes.add(Note { text: "old".to_owned(), ..Default::default() });
+            db.orders.add(&old)?;
+            db.save_changes_async().await?;
+            let id = old.read().id;
+
+            let db = database.context();
+            if is_read {
+                let old = db.orders.single_async().await?;
+                db.orders.remove(&old)?;
+            } else {
+                db.orders.remove(Order { id, ..Default::default() })?;
+            }
+            let new = order("Bob", &["Pie"]);
+            new.write().id = id;
+            if has_parts {
+                new.write().billing.set(address("Oslo"));
+                new.write().notes.add(Note { text: "new".to_owned(), ..Default::default() });
+            }
+            db.orders.add(new)?;
+            db.save_changes_async().await?;
+            assert!(!db.change_tracker().has_changes()?);
+            let read = database.context().orders.as_no_tracking().single_async().await?;
+            assert_eq!(read.customer, "Bob");
+            assert_eq!(read.billing.get().map(|b| b.read().city.clone()), has_parts.then(|| "Oslo".to_owned()));
+            let lines: Vec<_> = read.lines.iter().map(|l| l.read().product.clone()).collect();
+            assert_eq!(lines, ["Pie"]);
+            assert_eq!(
+                read.notes.iter().map(|n| n.read().text.clone()).collect::<String>(),
+                if has_parts { "new" } else { "" }
+            );
+            let db = database.context();
+            assert_eq!(db.orders.select_many(|o| o.lines).count_async().await?, 1);
+            db.orders.execute_delete_async().await?;
+        }
+    }
+    Ok(())
+}
+
+/// Keys that SQLite can't sort by, and numbers that are stored as text.
+#[tokio::test]
+async fn keys_of_other_types() -> Result<()> {
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    struct Entry {
+        text: String,
+    }
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    struct Break {
+        #[key]
+        at: TimeSpan,
+        minutes: i32,
+    }
+    #[derive(Debug, Default, Entity)]
+    struct Account {
+        #[database_generated(none)]
+        id: u64,
+        entries: Collection<Entry>,
+        breaks: Collection<Break>,
+    }
+    #[derive(DbContext)]
+    struct Accounts {
+        context: DbContext,
+        accounts: DbSet<Account>,
+    }
+    impl Accounts {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.properties::<i32>().have_conversion::<String>();
+            Ok(())
+        }
+    }
+    for database in databases::<Accounts>().await? {
+        let db = database.context();
+        for id in [u64::MAX, 7] {
+            let mut account = Account { id, ..Default::default() };
+            for number in 1..=12 {
+                account.entries.add(Entry { text: format!("{number}") });
+            }
+            for hours in [10, 9, 2] {
+                let at = TimeSpan::from_ticks(
+                    hours * TimeSpan::TICKS_PER_HOUR + i64::from(id == 7) * TimeSpan::TICKS_PER_SECOND,
+                );
+                account.breaks.add(Break { at, minutes: 5 });
+            }
+            db.accounts.add(account)?;
+        }
+        db.save_changes_async().await?;
+        for account in &database.context().accounts.as_no_tracking().to_list_async().await? {
+            let texts: Vec<_> = account.entries.iter().map(|e| e.read().text.clone()).collect();
+            assert_eq!(texts.join(" "), "1 2 3 4 5 6 7 8 9 10 11 12");
+            let hours: Vec<_> = account.breaks.iter().map(|b| b.read().at.hours()).collect();
+            assert_eq!(hours, [2, 9, 10]);
+        }
+    }
+    Ok(())
+}
+
+/// The same struct with two foreign keys.
+#[tokio::test]
+async fn navigations_of_parts_with_several_tables() -> Result<()> {
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    struct Message {
+        id: i32,
+        from_id: i32,
+        to_id: i32,
+        person: Reference<Person>,
+    }
+    #[derive(Debug, Default, Entity)]
+    struct Person {
+        id: i32,
+        sent: Collection<Message>,
+        received: Collection<Message>,
+    }
+    #[derive(DbContext)]
+    struct Mail {
+        context: DbContext,
+        people: DbSet<Person>,
+    }
+    impl Mail {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.entity_with::<Person>(|person| {
+                person.owns_many(|p| p.sent).with_owner().has_foreign_key(|m| m.from_id);
+                person.owns_many(|p| p.received).with_owner().has_foreign_key(|m| m.to_id);
+            });
+            Ok(())
+        }
+    }
+    let database = sqlite::<Mail>().await?;
+    let db = database.context();
+    let mut person = Person { id: 5, ..Default::default() };
+    person.received.add(Message { from_id: 9, ..Default::default() });
+    db.people.add(person)?;
+    db.save_changes_async().await?;
+    let received = database.context().people.as_no_tracking().select_many(|p| p.received);
+    assert_eq!(received.single_async().await?.to_id, 5);
+    let error = received.include(|m| m.person).to_list_async().await.unwrap_err();
+    assert!(error.message().contains("'Message.person' cannot be read"), "{error}");
     Ok(())
 }
 

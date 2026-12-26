@@ -200,6 +200,22 @@ impl ContextInner {
         query::load_owned::<T>(self, token, navigation, key).await
     }
 
+    /// The changes to save. The caller has begun the operation.
+    async fn entries_to_save(&self, token: &CancellationToken) -> Result<Vec<UpdateEntry>> {
+        let owners = {
+            let mut state = self.lock_detected()?;
+            let owners = state.replaced_owners();
+            if owners.is_empty() {
+                return state.entries_to_save(Vec::new());
+            }
+            owners
+        };
+        // The row of a replaced entity is updated, so the database doesn't
+        // delete what belongs to it.
+        let parts = query::read_parts(self, token, owners).await?;
+        self.lock_detected()?.entries_to_save(parts)
+    }
+
     pub(crate) fn model(&self) -> &Arc<Model> {
         &self.model
     }
@@ -490,7 +506,7 @@ impl DbContext {
         let inner = &*self.inner;
         token.throw_if_cancellation_requested()?;
         let _section = inner.enter_critical_section()?;
-        let entries: Vec<UpdateEntry> = inner.lock_detected()?.entries_to_save()?;
+        let entries: Vec<UpdateEntry> = inner.entries_to_save(token).await?;
         // From here on, also when this future is dropped.
         let _saving = Saving(&inner.state);
         if let Some(entry) = entries.iter().find(|e| e.entity_type().is_view()) {

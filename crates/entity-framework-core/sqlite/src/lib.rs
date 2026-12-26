@@ -72,7 +72,7 @@
 //!
 //! An integer key gets its value from SQLite (`AUTOINCREMENT`), unless it is
 //! set. SQLite can't do that for one of several columns of a key, as the table of
-//! a collection of an [owned type](trait@Entity#owned-types) has. There, the
+//! a collection of an [owned type](trait@rustnet_entity_framework_core::Entity#owned-types) has. There, the
 //! number alone is the primary key, and all columns have a unique constraint, so two
 //! owners can't have elements with the same number. If the application numbers the
 //! elements itself, configure the property with `value_generated_never`: then the

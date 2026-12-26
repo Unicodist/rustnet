@@ -135,6 +135,9 @@ fn write_values<'a>(
     }))
 }
 
+/// The id of an [`UpdateEntry`] for a row that isn't tracked.
+const UNTRACKED: u64 = 0;
+
 pub(crate) struct StateManager {
     /// By id; ids grow, so this is the order in which tracking started.
     pub(super) entries: BTreeMap<u64, Entry>,
@@ -892,9 +895,24 @@ impl StateManager {
         }
     }
 
+    /// The rows of deleted entities whose place another one takes, and that
+    /// can have owned entities which nobody has read.
+    pub(crate) fn replaced_owners(&self) -> Vec<(Arc<EntityType>, Vec<DbValue>)> {
+        let is_unread = |entry: &Entry| {
+            entry.state == EntityState::Deleted
+                && entry.shared.is_some()
+                && entry.entity_type.owned_navigations().any(|n| !entry.links.is_loaded(n.index))
+        };
+        let owners = self.entries.values().filter(|e| is_unread(e));
+        owners.map(|e| (e.entity_type.clone(), e.original.clone())).collect()
+    }
+
     /// `GetEntriesToSave`. The entries count as being saved until
     /// [`end_save`](Self::end_save).
-    pub(crate) fn entries_to_save(&mut self) -> Result<Vec<UpdateEntry>> {
+    ///
+    /// `parts` are the rows of the owned entities of
+    /// [`replaced_owners`](Self::replaced_owners), which are deleted too.
+    pub(crate) fn entries_to_save(&mut self, parts: Vec<(Arc<EntityType>, Vec<DbValue>)>) -> Result<Vec<UpdateEntry>> {
         self.cascade_all()?;
         self.check_required_relationships()?;
         let changed = loop {
@@ -955,10 +973,37 @@ impl StateManager {
             };
             entries.push(update);
         }
+        for (entity_type, row) in parts {
+            let key = Key::of(&entity_type, &row);
+            match self.identity_map.get(&(entity_type.root, key)) {
+                None => entries.push(UpdateEntry {
+                    id: UNTRACKED,
+                    state: EntityState::Deleted,
+                    current: row.clone(),
+                    original: row,
+                    modified: PropertySet::default(),
+                    temporary: PropertySet::default(),
+                    replaced: None,
+                    principals: Vec::new(),
+                    stored: None,
+                    entity_type,
+                }),
+                // One of the new owner takes its place.
+                Some(id) if self.entries[id].state == EntityState::Added && self.entries[id].shared.is_none() => {
+                    if let Some(update) = entries.iter_mut().find(|e| e.id == *id) {
+                        update.replaced = Some((entity_type, row));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
         let mut entries = sort_entries(entries)?;
         for update in &mut entries {
             update.check_required()?;
             update.convert_values()?;
+            if update.id == UNTRACKED {
+                continue;
+            }
             let has_generated = || update.entity_type.properties.iter().any(|p| update.is_store_generated(p));
             if !update.principals.is_empty() || has_generated() {
                 // Find out now, and not when the row is written, that the
@@ -967,7 +1012,7 @@ impl StateManager {
             }
         }
         self.saving.reserve(entries.len());
-        for update in &entries {
+        for update in entries.iter().filter(|e| e.id != UNTRACKED) {
             // A deleted entity that is replaced is part of the save too.
             let replaced = self.entries[&update.id].shared;
             self.saving.extend(replaced.into_iter().chain([update.id]).map(|id| (id, false)));

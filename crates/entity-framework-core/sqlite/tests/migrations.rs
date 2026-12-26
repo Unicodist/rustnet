@@ -769,6 +769,51 @@ async fn renames_and_other_operations() -> Result<()> {
     Ok(())
 }
 
+/// Rows whose numbers were only unique for each owner get new ones on SQLite.
+#[tokio::test]
+async fn numbers_become_generated() -> Result<()> {
+    fn create(migration: &mut MigrationBuilder, rows: [(i32, i32, &'static str); 3]) -> Result<()> {
+        migration.create_table("stops", |table| {
+            table.column::<i32>("tour_id");
+            table.column::<i32>("id");
+            table.column::<String>("city");
+            table.primary_key("PK_stops", ["tour_id", "id"]);
+        });
+        migration.insert_data("stops", ["tour_id", "id", "city"], rows)
+    }
+    fn same() -> Steps {
+        Steps(CREATE, |migration| create(migration, [(2, 1, "c"), (1, 2, "b"), (1, 1, "a")]), None)
+    }
+    fn unique() -> Steps {
+        Steps(CREATE, |migration| create(migration, [(2, 9, "c"), (1, 7, "b"), (1, 4, "a")]), None)
+    }
+    fn generated() -> Steps {
+        let step: Step = |migration| {
+            migration.alter_column::<i32>("id", "stops").identity();
+            Ok(())
+        };
+        Steps(RATING, step, None)
+    }
+    let same: MigrationsAssembly = || list([same(), generated()]);
+    let unique: MigrationsAssembly = || list([unique(), generated()]);
+    for (migrations, expected) in [(same, "1-1a 1-2b 2-3c 3-4d"), (unique, "1-4a 1-7b 2-9c 3-10d")] {
+        for server in servers::<Blogging>(migrations).into_iter().filter(Server::is_sqlite) {
+            let context = server.context();
+            let database = context.database();
+            database.migrate_async().await?;
+            database.execute_sql_async(sql!("INSERT INTO stops (tour_id, city) VALUES (3, 'd')")).await?;
+            let stops = database.sql_query::<String>(sql!(
+                "SELECT group_concat(stop, ' ') AS value FROM (SELECT tour_id || '-' || id || city AS stop FROM stops \
+                 ORDER BY tour_id, id)"
+            ));
+            assert_eq!(stops.single_async().await?, expected);
+            drop(context);
+            server.delete().await?;
+        }
+    }
+    Ok(())
+}
+
 /// Migrations create the same tables as `ensure_created_async`.
 #[tokio::test]
 async fn the_model_as_a_migration() -> Result<()> {

@@ -584,7 +584,10 @@ impl<T: QueryResult, M: QueryTrackingBehavior> Queryable<T, M> {
     /// depends on the database and the time whether the changes are kept.
     ///
     /// A query with an [`include`](Queryable::include) reads all entities
-    /// before the first one is returned, because the next query needs them.
+    /// before the first one is returned, because the next query needs them. The
+    /// same goes for entities with [owned types](crate::Entity#owned-types). To
+    /// read many of those, [`select`](Self::select) the values that you need, or
+    /// read a page at a time with [`skip`](Self::skip) and [`take`](Self::take).
     ///
     /// The result is a [`Stream`](futures_core::Stream), so it also has the
     /// methods of `IAsyncEnumerable` in `rustnet-linq-async`.

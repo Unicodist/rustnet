@@ -13,7 +13,7 @@ use std::ops::{Deref, DerefMut};
 
 use rustnet_system::{Exception, Result};
 
-use super::builder::{EntityDraft, PropertyDraft, TypeDrafts};
+use super::builder::{EntityDraft, PropertyDraft};
 use super::relationships::{self, End, Found, Relationship, RelationshipDraft, snake_case};
 use super::{DeleteBehavior, EntityTypeBuilder, ModelBuilder, NavigationDefinition, PropertyDefinition};
 use crate::entity::{Entity, MemberSelection, OwnedEntity};
@@ -131,7 +131,6 @@ impl ModelBuilder {
 pub(super) fn find_keys(
     entities: &mut [EntityDraft],
     configured: &[RelationshipDraft],
-    types: &TypeDrafts,
 ) -> Result<(Vec<Vec<usize>>, Vec<Relationship>)> {
     let mut keys = Vec::with_capacity(entities.len());
     let mut ownerships = Vec::new();
@@ -143,7 +142,7 @@ pub(super) fn find_keys(
         };
         let configured_key = entities[index].configured_key()?.unwrap_or_default();
         keys.push(configured_key);
-        let relationship = finish(entities, &mut keys, index, &ownership, configured, types)?;
+        let relationship = finish(entities, &mut keys, index, &ownership, configured)?;
         ownerships.push(relationship);
         entities[index].ownership = Some(ownership);
     }
@@ -157,7 +156,6 @@ fn finish(
     index: usize,
     ownership: &Ownership,
     configured: &[RelationshipDraft],
-    types: &TypeDrafts,
 ) -> Result<Relationship> {
     let principal = End::new(entities, (ownership.owner.0, 0), Some(ownership.owner.1));
     let inverse = find_inverse(entities, index, principal, ownership, configured)?;
@@ -248,9 +246,9 @@ fn finish(
                 Some(id) => id,
                 None => {
                     let definition = PropertyDefinition::new::<i32>("id");
-                    let mut draft = PropertyDraft::default();
-                    types.configure(&definition, &mut draft);
-                    entities[index].add_shadow_property("id", definition, draft)
+                    // What the model says about all `i32` doesn't count for it,
+                    // because the database must be able to generate it.
+                    entities[index].add_shadow_property("id", definition, PropertyDraft::default())
                 }
             });
         }

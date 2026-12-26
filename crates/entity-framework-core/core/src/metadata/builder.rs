@@ -279,7 +279,7 @@ impl ModelBuilder {
             }
             entity.configure_discriminator()?;
         }
-        let (keys, ownerships) = ownership::find_keys(&mut self.entities, &self.relationships, &self.types)?;
+        let (keys, ownerships) = ownership::find_keys(&mut self.entities, &self.relationships)?;
         let relationships = relationships::discover(&self.entities, &keys, self.relationships, ownerships)?;
         let mut is_foreign_key: Vec<_> =
             self.entities.iter().map(|e| vec![false; e.definition.properties.len()]).collect();

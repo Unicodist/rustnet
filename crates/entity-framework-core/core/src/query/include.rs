@@ -18,7 +18,7 @@ use crate::entity::{Entity, EntityCell, Tracked, address_of};
 use crate::errors::short_name;
 use crate::metadata::{EntityType, Navigation};
 use crate::navigation::{AnyTracked, NavigationExpression, NavigationField};
-use crate::storage::{Ordering, Query, QueryOperator};
+use crate::storage::Query;
 use crate::value::DbValue;
 
 /// `IIncludableQueryable<T, P>`: a query after
@@ -274,11 +274,17 @@ pub(crate) async fn load(
         for (navigation, children) in included.chain(owned) {
             let target = context.model().entity_types()[navigation.target_entity_type()].clone();
             let (local, remote) = sides(navigation);
-            // The table depends on the owner if the type has several.
-            let is_ambiguous =
-                || context.model().entity_types().iter().filter(|e| e.type_id == entity_type.type_id).count() > 1;
+            // The rows can be those of another entity type of the same struct,
+            // whose navigation can have another table or foreign key.
+            let is_other = |other: &Arc<EntityType>| {
+                other.type_id == entity_type.type_id
+                    && other.navigations.iter().find(|n| n.index == navigation.index).is_none_or(|n| {
+                        n.target_entity_type() != navigation.target_entity_type() || sides(n) != (local, remote)
+                    })
+            };
             if sets[parent].is_partial
-                && (local.iter().any(|p| entity_type.is_shadow(*p)) || (navigation.is_owned() && is_ambiguous()))
+                && (local.iter().any(|p| entity_type.is_shadow(*p))
+                    || context.model().entity_types().iter().any(is_other))
             {
                 return Err(Exception::not_supported(format!(
                     "The entities of the navigation '{}.{}' cannot be read, because the query is for the owned type \
@@ -298,6 +304,7 @@ pub(crate) async fn load(
                 let query = related_query(&target, navigation, keys);
                 related.extend(context.execute_query(&query, token).await?);
             }
+            sort_owned(&mut related, &target, navigation);
             sets.push(RowSet { parent: Some((parent, navigation.clone())), ..RowSet::new(&target, related)? });
             waiting.push((sets.len() - 1, children));
         }
@@ -352,7 +359,9 @@ pub(crate) async fn load_owned<T: Entity>(
 ) -> Result<()> {
     let target = &context.model().entity_types()[navigation.target_entity_type()];
     let query = related_query(target, navigation, &[key]);
-    let mut sets = vec![RowSet::new(target, context.execute_query(&query, token).await?)?];
+    let mut rows = context.execute_query(&query, token).await?;
+    sort_owned(&mut rows, target, navigation);
+    let mut sets = vec![RowSet::new(target, rows)?];
     load(context, token, &mut sets, &[]).await?;
     track::<T>(context, sets)?;
     Ok(())
@@ -362,12 +371,49 @@ pub(crate) async fn load_owned<T: Entity>(
 fn related_query(target: &Arc<EntityType>, navigation: &Navigation, keys: &[&Key]) -> Query {
     let mut query = Query::all(target.clone());
     query.filter(has_key(target, sides(navigation).1, keys));
-    if navigation.is_owned() && navigation.is_collection {
-        // Always in the same order, which is usually that of adding.
-        let key = target.key_properties().map(|p| ExpressionNode::Property(p.index()));
-        query.operators.push(QueryOperator::OrderBy(key.map(|key| Ordering { key, is_descending: false }).collect()));
-    }
     query
+}
+
+/// Puts the elements of owned collections in the order of their keys, which is
+/// usually that of adding. Not every database can sort by every type.
+fn sort_owned(rows: &mut [Vec<DbValue>], target: &EntityType, navigation: &Navigation) {
+    if !navigation.is_owned() || !navigation.is_collection {
+        return;
+    }
+    // Those of one owner only differ in the rest of the key.
+    let is_own = |property: &usize| !navigation.foreign_key.properties.contains(property);
+    let key: Vec<usize> = target.key.iter().copied().filter(is_own).collect();
+    rows.sort_by(|a, b| {
+        let different = key.iter().map(|p| a[*p].compare_to(&b[*p])).find(|o| o.is_ne());
+        different.unwrap_or(std::cmp::Ordering::Equal)
+    });
+}
+
+/// The rows of the entities that belong to these rows of owners, and of those
+/// that belong to them.
+///
+/// The caller has begun the operation.
+pub(crate) async fn read_parts(
+    context: &ContextInner,
+    token: &CancellationToken,
+    owners: Vec<(Arc<EntityType>, Vec<DbValue>)>,
+) -> Result<Vec<(Arc<EntityType>, Vec<DbValue>)>> {
+    let mut by_type: Vec<(Arc<EntityType>, Vec<Vec<DbValue>>)> = Vec::new();
+    for (entity_type, row) in owners {
+        match by_type.iter_mut().find(|(other, _)| Arc::ptr_eq(other, &entity_type)) {
+            Some((_, rows)) => rows.push(row),
+            None => by_type.push((entity_type, vec![row])),
+        }
+    }
+    let mut parts = Vec::new();
+    for (entity_type, rows) in by_type {
+        let mut sets = vec![RowSet { is_partial: false, ..RowSet::new(&entity_type, rows)? }];
+        load(context, token, &mut sets, &[]).await?;
+        for RowSet { entity_type, rows, .. } in sets.into_iter().skip(1).filter(|s| !s.entity_type.is_view()) {
+            parts.extend(rows.into_iter().map(|row| (entity_type.clone(), row)));
+        }
+    }
+    Ok(parts)
 }
 
 /// The entities of rows, tracked by the context. They refer to each other.

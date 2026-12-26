@@ -221,7 +221,11 @@ impl Generator<'_> {
             check_identity(&table, &self.sql)?;
             match before {
                 None => self.sql.create_table(&table)?,
-                Some(before) => self.rebuild_table(&with_row_id(before), &table)?,
+                Some(before) => {
+                    let refers = |t: &DatabaseTable| t.foreign_keys.iter().any(|f| f.principal_table == table.name);
+                    let is_referenced = model.tables().iter().any(refers);
+                    self.rebuild_table(&with_row_id(before), &table, is_referenced)?;
+                }
             }
         }
         for (table, _) in tables {
@@ -231,15 +235,28 @@ impl Generator<'_> {
     }
 
     /// The procedure of <https://www.sqlite.org/lang_altertable.html#otheralter>
-    fn rebuild_table(&mut self, before: &DatabaseTable, after: &DatabaseTable) -> Result<()> {
+    fn rebuild_table(&mut self, before: &DatabaseTable, after: &DatabaseTable, is_referenced: bool) -> Result<()> {
         self.rebuilds = true;
         let new = TableName::new(format!("ef_temp_{}", after.name.name));
+        let old_name = self.sql.table(&after.name);
         let mut columns = Vec::new();
         let mut values = Vec::new();
         for column in after.columns.iter().filter(|c| c.computed_column_sql.is_none()) {
             // The others get their default.
             let Some(old) = before.find_column(&column.name) else { continue };
             let name = self.sql.identifier(&column.name);
+            if let Some(key) = numbers_to_make_unique(before, column).filter(|_| !is_referenced) {
+                // Other rows would refer to the old numbers, so without them the
+                // unique constraint has to find the duplicates.
+                let order: Vec<_> = key.iter().map(|c| self.sql.identifier(c)).collect();
+                values.push(format!(
+                    "CASE WHEN (SELECT COUNT(*) = COUNT(DISTINCT {name}) FROM {old_name}) THEN {name} ELSE \
+                     ROW_NUMBER() OVER (ORDER BY {}) END",
+                    order.join(", ")
+                ));
+                columns.push(name);
+                continue;
+            }
             let default = self.sql.default_value(column)?.filter(|_| old.is_nullable && !column.is_nullable);
             values.push(default.map_or_else(|| name.clone(), |default| format!("IFNULL({name}, {default})")));
             columns.push(name);
@@ -253,9 +270,9 @@ impl Generator<'_> {
         let mut table = after.clone();
         table.name = new.clone();
         self.sql.create_table(&table)?;
-        let (old, new_name) = (self.sql.table(&after.name), self.sql.table(&new));
+        let new_name = self.sql.table(&new);
         self.sql.statement(format!(
-            "INSERT INTO {new_name} ({})\nSELECT {}\nFROM {old};",
+            "INSERT INTO {new_name} ({})\nSELECT {}\nFROM {old_name};",
             columns.join(", "),
             values.join(", ")
         ));
@@ -269,11 +286,11 @@ impl Generator<'_> {
                  \"sqlite_sequence\"\nWHERE \"name\" = {old};"
             ));
         }
-        self.sql.statement(format!("DROP TABLE {old};"));
+        self.sql.statement(format!("DROP TABLE {old_name};"));
         // Otherwise, this fails for a view that uses the table, and changes the
         // foreign keys to it. Other renames have to change them.
         self.sql.statement("PRAGMA legacy_alter_table = 1;");
-        self.sql.statement(format!("ALTER TABLE {new_name} RENAME TO {old};"));
+        self.sql.statement(format!("ALTER TABLE {new_name} RENAME TO {old_name};"));
         self.sql.statement("PRAGMA legacy_alter_table = 0;");
         Ok(())
     }
@@ -291,6 +308,13 @@ fn with_row_id(table: &DatabaseTable) -> Cow<'_, DatabaseTable> {
     changed.unique_constraints.insert(0, DatabaseKey { name: format!("AK_{}", table.name.name), ..key.clone() });
     changed.primary_key = Some(DatabaseKey { columns: vec![number.name.clone()], ..key.clone() });
     Cow::Owned(changed)
+}
+
+/// The columns of the old key if a column of it now numbers all rows. Until now,
+/// rows could have the same number.
+fn numbers_to_make_unique<'t>(before: &'t DatabaseTable, column: &DatabaseColumn) -> Option<&'t [String]> {
+    let key = before.primary_key.as_ref().map(|k| &*k.columns)?;
+    (column.is_identity && key.len() > 1 && key.contains(&column.name)).then_some(key)
 }
 
 /// Whether the table has an `AUTOINCREMENT` column.
