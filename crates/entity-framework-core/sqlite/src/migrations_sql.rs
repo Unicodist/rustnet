@@ -248,7 +248,14 @@ impl Generator<'_> {
             if let Some(key) = numbers_to_make_unique(before, column).filter(|_| !is_referenced) {
                 // Other rows would refer to the old numbers, so without them the
                 // unique constraint has to find the duplicates.
-                let order: Vec<_> = key.iter().map(|c| self.sql.identifier(c)).collect();
+                // They can have been stored as text.
+                let order: Vec<_> = key
+                    .iter()
+                    .map(|c| match *c == column.name {
+                        true => format!("CAST({name} AS INTEGER)"),
+                        false => self.sql.identifier(c),
+                    })
+                    .collect();
                 values.push(format!(
                     "CASE WHEN (SELECT COUNT(*) = COUNT(DISTINCT {name}) FROM {old_name}) THEN {name} ELSE \
                      ROW_NUMBER() OVER (ORDER BY {}) END",

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use rustnet_system::{Exception, ExceptionKind, Guid, Result};
 
 use crate::change_tracking::EntityState;
@@ -896,15 +896,16 @@ impl StateManager {
     }
 
     /// The rows of deleted entities whose place another one takes, and that
-    /// can have owned entities which nobody has read.
-    pub(crate) fn replaced_owners(&self) -> Vec<(Arc<EntityType>, Vec<DbValue>)> {
+    /// can have owned entities which nobody has read. With their ids, in the same
+    /// order every time.
+    pub(crate) fn replaced_owners(&self) -> Vec<(u64, (Arc<EntityType>, Vec<DbValue>))> {
         let is_unread = |entry: &Entry| {
             entry.state == EntityState::Deleted
                 && entry.shared.is_some()
                 && entry.entity_type.owned_navigations().any(|n| !entry.links.is_loaded(n.index))
         };
-        let owners = self.entries.values().filter(|e| is_unread(e));
-        owners.map(|e| (e.entity_type.clone(), e.original.clone())).collect()
+        let owners = self.entries.iter().filter(|(_, e)| is_unread(e));
+        owners.map(|(id, e)| (*id, (e.entity_type.clone(), e.original.clone()))).collect()
     }
 
     /// `GetEntriesToSave`. The entries count as being saved until
@@ -973,9 +974,15 @@ impl StateManager {
             };
             entries.push(update);
         }
+        let mut known = HashSet::with_capacity(parts.len());
         for (entity_type, row) in parts {
-            let key = Key::of(&entity_type, &row);
-            match self.identity_map.get(&(entity_type.root, key)) {
+            let slot = (entity_type.root, Key::of(&entity_type, &row));
+            let tracked = self.identity_map.get(&slot);
+            // An owner and a part of it can both be replaced.
+            if !known.insert(slot) {
+                continue;
+            }
+            match tracked {
                 None => entries.push(UpdateEntry {
                     id: UNTRACKED,
                     state: EntityState::Deleted,

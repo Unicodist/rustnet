@@ -794,9 +794,26 @@ async fn numbers_become_generated() -> Result<()> {
         };
         Steps(RATING, step, None)
     }
+    // Numbers that were text are sorted as numbers.
+    fn text() -> Steps {
+        let step: Step = |migration| {
+            migration.create_table("stops", |table| {
+                table.column::<i32>("tour_id");
+                table.column::<String>("id");
+                table.column::<String>("city");
+                table.primary_key("PK_stops", ["tour_id", "id"]);
+            });
+            let rows = [(2, "2", "c"), (1, "10", "b"), (1, "2", "a")];
+            migration.insert_data("stops", ["tour_id", "id", "city"], rows)
+        };
+        Steps(CREATE, step, None)
+    }
+    let text: MigrationsAssembly = || list([text(), generated()]);
     let same: MigrationsAssembly = || list([same(), generated()]);
     let unique: MigrationsAssembly = || list([unique(), generated()]);
-    for (migrations, expected) in [(same, "1-1a 1-2b 2-3c 3-4d"), (unique, "1-4a 1-7b 2-9c 3-10d")] {
+    for (migrations, expected) in
+        [(same, "1-1a 1-2b 2-3c 3-4d"), (text, "1-1a 1-2b 2-3c 3-4d"), (unique, "1-4a 1-7b 2-9c 3-10d")]
+    {
         for server in servers::<Blogging>(migrations).into_iter().filter(Server::is_sqlite) {
             let context = server.context();
             let database = context.database();

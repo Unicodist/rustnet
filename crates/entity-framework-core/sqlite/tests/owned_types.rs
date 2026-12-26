@@ -965,6 +965,82 @@ async fn an_owner_takes_the_place_of_another() -> Result<()> {
     Ok(())
 }
 
+/// An owner and a part of it, neither of which has been read.
+#[tokio::test]
+async fn nested_parts_take_the_place_of_others() -> Result<()> {
+    use nested::*;
+    for database in databases::<Companies>().await? {
+        let db = database.context();
+        let mut old = Company::default();
+        old.contact.set(contact("Rome", &["1", "2"]));
+        let old = db.companies.add(old)?.entity();
+        db.save_changes_async().await?;
+        let id = old.read().id;
+
+        let db = database.context();
+        let mut stub = Company { id, ..Default::default() };
+        stub.contact.set(Contact::default());
+        db.companies.remove(stub)?;
+        let mut new = Company { id, ..Default::default() };
+        new.contact.set(contact("Oslo", &["3"]));
+        db.companies.add(new)?;
+        db.save_changes_async().await?;
+        assert_eq!(nested::stored(&database).await?, "Oslo Oslo 3");
+    }
+    Ok(())
+}
+
+/// A foreign key to the hidden number is stored like it.
+#[tokio::test]
+async fn foreign_keys_to_hidden_numbers() -> Result<()> {
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    struct Rebate {
+        id: i32,
+        bill_id: i32,
+        row_id: i32,
+    }
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    struct Row {
+        text: String,
+        rebates: Collection<Rebate>,
+    }
+    #[derive(Debug, Default, Entity)]
+    struct Bill {
+        id: i32,
+        rows: Collection<Row>,
+    }
+    #[derive(DbContext)]
+    struct Bills {
+        context: DbContext,
+        bills: DbSet<Bill>,
+    }
+    impl Bills {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.properties::<i32>().have_conversion::<i64>();
+            let mut bill = model.entity::<Bill>();
+            let mut rows = bill.owns_many(|b| b.rows);
+            rows.owns_many(|r| r.rebates).with_owner().has_foreign_key(|r| (r.bill_id, r.row_id));
+            Ok(())
+        }
+    }
+    for database in databases::<Bills>().await? {
+        let db = database.context();
+        let mut bill = Bill::default();
+        for _ in 0..2 {
+            let mut row = Row::default();
+            row.rebates.add(Rebate::default());
+            bill.rows.add(row);
+        }
+        db.bills.add(bill)?;
+        db.save_changes_async().await?;
+        let bill = database.context().bills.as_no_tracking().single_async().await?;
+        assert!(bill.rows.iter().all(|r| r.read().rebates.len() == 1));
+    }
+    Ok(())
+}
+
 /// Keys that SQLite can't sort by, and numbers that are stored as text.
 #[tokio::test]
 async fn keys_of_other_types() -> Result<()> {

@@ -202,18 +202,21 @@ impl ContextInner {
 
     /// The changes to save. The caller has begun the operation.
     async fn entries_to_save(&self, token: &CancellationToken) -> Result<Vec<UpdateEntry>> {
-        let owners = {
-            let mut state = self.lock_detected()?;
-            let owners = state.replaced_owners();
-            if owners.is_empty() {
-                return state.entries_to_save(Vec::new());
-            }
-            owners
-        };
-        // The row of a replaced entity is updated, so the database doesn't
-        // delete what belongs to it.
-        let parts = query::read_parts(self, token, owners).await?;
-        self.lock_detected()?.entries_to_save(parts)
+        let mut read = (Vec::new(), Vec::new());
+        loop {
+            let (ids, rows): (Vec<u64>, Vec<_>) = {
+                let mut state = self.lock_detected()?;
+                let owners = state.replaced_owners();
+                // The application can have changed something while they were read.
+                if owners.iter().map(|(id, _)| id).eq(&read.0) {
+                    return state.entries_to_save(read.1);
+                }
+                owners.into_iter().unzip()
+            };
+            // The row of a replaced entity is updated, so the database doesn't
+            // delete what belongs to it.
+            read = (ids, query::read_parts(self, token, rows).await?);
+        }
     }
 
     pub(crate) fn model(&self) -> &Arc<Model> {

@@ -432,10 +432,18 @@ fn inherit_converters(entities: &mut [EntityDraft], keys: &[Vec<usize>], relatio
         for ((dependent, property), (principal, key)) in &pairs {
             let types = |entity: usize, property: usize| entities[entity].definition.properties[property].value_type;
             let converter = entities[*principal].properties[*key].converter.clone();
+            let has_column_type = entities[*principal].properties[*key].column_type.is_some();
             let has_same_type = types(*dependent, *property) == types(*principal, *key);
             let draft = &mut entities[*dependent].properties[*property];
             let has_own = draft.converter.is_some() && !draft.is_converter_of_type;
-            if has_own || !has_same_type || converter.is_none() || draft.converter == converter {
+            // The number that the database generates for owned entities has
+            // nothing of its type.
+            if has_same_type && !has_own && !has_column_type && draft.is_column_type_of_type {
+                draft.is_column_type_of_type = false;
+                draft.column_type = None;
+                is_changed = true;
+            }
+            if has_own || !has_same_type || draft.converter == converter {
                 continue;
             }
             draft.converter = converter;
