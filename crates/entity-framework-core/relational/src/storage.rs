@@ -327,6 +327,15 @@ pub trait IRelationalProvider: Send + Sync {
         None
     }
 
+    /// The SQL for a value that is compared, or `None` for `value` itself. The
+    /// value is computed from a column that has a type of its own. It is only
+    /// different in databases such as SQLite, where that decides how a value is
+    /// stored.
+    fn translate_comparand(&self, value: &SqlExpression, db_type: DbType) -> Option<SqlExpression> {
+        let _ = (value, db_type);
+        None
+    }
+
     /// The SQL for whether a value is one of a list (or none of it, if `is_in`
     /// is false), or `None` for `IN (...)`. None of the values is null. When
     /// the operand is null, the result must be null too.

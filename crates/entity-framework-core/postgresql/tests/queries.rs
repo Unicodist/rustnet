@@ -861,6 +861,8 @@ struct Event {
     ends: Option<DateTime>,
     #[column("a_name_that_has_as_many_bytes_as_a_name_can_have_in_postgresql_")]
     name: String,
+    #[column(type_name = "jsonb")]
+    document: String,
     #[timestamp]
     version: u32,
 }
@@ -882,8 +884,14 @@ async fn column_types_in_projections() -> Result<()> {
     assert!(db.database().generate_create_script()?.contains(WITHOUT_TIME_ZONE));
     let starts = DateTime::new_hms(2024, 1, 2, 5, 0, 0)?;
     let noon = DateTime::new_hms(2024, 1, 2, 12, 0, 0)?;
-    db.events.add(Event { starts, name: "a".into(), ..Default::default() })?;
-    db.events.add(Event { starts, ends: Some(noon), name: "b".into(), ..Default::default() })?;
+    db.events.add(Event { starts, name: "a".into(), document: "[1]".into(), ..Default::default() })?;
+    db.events.add(Event {
+        starts,
+        ends: Some(noon),
+        name: "b".into(),
+        document: "[2]".into(),
+        ..Default::default()
+    })?;
     db.save_changes_async().await?;
     let events = db.events.order_by(|e| e.id);
 
@@ -904,7 +912,22 @@ async fn column_types_in_projections() -> Result<()> {
     let latest = latest.select(|(starts, ends)| (starts.hour(), ends.hour()));
     assert_eq!(latest.single_async().await?, (5, Some(12)));
 
+    let optional = events.select(|e| Expression::<_, Option<DateTime>>::condition(e.id.eq(1), None, e.starts));
+    assert_eq!(optional.to_array_async().await?, [None, Some(starts)]);
+    let nested = events.select(|e| {
+        let constants = Expression::<_, DateTime>::condition(e.id.eq(2), noon, starts);
+        Expression::<_, DateTime>::condition(e.id.eq(1), e.starts, constants)
+    });
+    assert_eq!(nested.select(|n| (n, n.hour())).to_array_async().await?, [(starts, 5), (noon, 12)]);
+    let documents = events.select(|e| Expression::<_, Option<String>>::condition(e.id.eq(1), e.document, None));
+    assert_eq!(documents.to_array_async().await?, [Some("[1]".to_owned()), None]);
+    let days = [starts, noon];
+    let groups = db.events.group_by(|e| e.starts.is_in(days)).select(|g| (g.key, g.count()));
+    assert_eq!(groups.to_array_async().await?, [(true, 2)]);
+
     let versions = events.select(|e| e.version).to_array_async().await?;
+    let some = events.select(|e| Expression::<_, Option<u32>>::condition(e.id.gt(1), e.version, None));
+    assert_eq!(some.to_array_async().await?, [None, Some(versions[1])]);
     let some = events.select(|e| Expression::<_, u32>::condition(e.id.gt(1), e.version, 0));
     assert_eq!(some.to_array_async().await?, [0, versions[1]]);
     let known = events.select(|e| (e.version, e.version.to_nullable().get_value_or_default(7)));

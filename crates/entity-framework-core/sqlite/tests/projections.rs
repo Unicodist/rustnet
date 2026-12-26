@@ -1273,7 +1273,7 @@ async fn too_many_operations_are_errors() -> Result<()> {
         let long = posts.select(|p| sum(100, p.post_id));
         let pairs = posts.left_join(&long, |p| p.post_id, |d| d, |p, d| (p.post_id, d)).order_by(|(id, _)| id);
         let pairs = pairs.to_array_async().await?;
-        assert_eq!((pairs[0], pairs[39]), ((1, None), ((40, None))));
+        assert_eq!((pairs[0], pairs[39]), ((1, None), (40, None)));
 
         // Each join is the inner query of the next one.
         let nested = |depth| {

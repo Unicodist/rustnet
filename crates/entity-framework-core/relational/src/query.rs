@@ -84,6 +84,8 @@ struct Column {
     name: Option<String>,
     /// See [`QueryTranslator::can_be_undefined`].
     can_be_undefined: bool,
+    /// Whether it isn't just the value of a column of a table.
+    is_computed: bool,
     /// The column type that the model gives to the values.
     column_type: Option<String>,
 }
@@ -252,6 +254,7 @@ impl<'a> QueryTranslator<'a> {
                 sql: SqlExpression::raw(format!("{delimited_alias}.{name}")),
                 name: property.map(|p| self.provider.column_name(&query.entity_type, p).to_owned()),
                 can_be_undefined: false,
+                is_computed: false,
                 column_type: property.and_then(|p| p.column_type()).map(str::to_owned),
             }
         });
@@ -329,9 +332,9 @@ impl<'a> QueryTranslator<'a> {
                 }
                 let mut condition = None;
                 for (outer, key) in keys {
-                    let equal = self.value(outer, &select.row)?.binary(
+                    let equal = self.comparand(outer, &select.row)?.binary(
                         "=",
-                        self.value(key, &inner.row)?,
+                        self.comparand(key, &inner.row)?,
                         Precedence::Comparison,
                     );
                     condition = Some(and(condition, equal));
@@ -367,6 +370,7 @@ impl<'a> QueryTranslator<'a> {
                 sql: SqlExpression::column(id, columns.len(), format!("{delimited_alias}.{}", self.delimit(&unique))),
                 name: Some(unique.clone()),
                 can_be_undefined: false,
+                is_computed: true,
                 column_type: None,
             };
             columns.push(SubqueryColumn { sql: sql.clone(), needs_alias: name != Some(&unique), name: unique });
@@ -374,6 +378,7 @@ impl<'a> QueryTranslator<'a> {
         };
         let outer = select.row.columns.iter().map(|column| Column {
             can_be_undefined: column.can_be_undefined,
+            is_computed: column.is_computed,
             column_type: column.column_type.clone(),
             ..add(&column.sql, column.name.as_deref())
         });
@@ -423,6 +428,7 @@ impl<'a> QueryTranslator<'a> {
             sql,
             name: None,
             can_be_undefined: self.is_undefined_null(node, row),
+            is_computed: true,
             column_type: self.column_type(node, row).map(str::to_owned),
         })
     }
@@ -437,19 +443,52 @@ impl<'a> QueryTranslator<'a> {
         })
     }
 
-    /// Two values of which SQL returns one. A parameter gets its type from the
-    /// other one, which can be a column with a type of its own.
-    fn alternatives(
-        &self,
-        left: &ExpressionNode,
-        right: &ExpressionNode,
-        row: &Row,
-    ) -> Result<(SqlExpression, SqlExpression)> {
-        let (a, b) = (self.value(left, row)?, self.value(right, row)?);
-        if a.as_parameter().is_some() && b.as_parameter().is_some() {
-            return Ok((self.typed_value(left, row)?, self.typed_value(right, row)?));
+    /// A value to compare with another one.
+    fn comparand(&self, node: &ExpressionNode, row: &Row) -> Result<SqlExpression> {
+        let value = self.value(node, row)?;
+        let is_computed = match node {
+            ExpressionNode::Property(index) => row.columns[*index].is_computed,
+            _ => true,
+        };
+        if !is_computed || self.column_type(node, row).is_none() {
+            return Ok(value);
         }
-        Ok((a, b))
+        Ok(self.provider.translate_comparand(&value, node.db_type(&row.infos)).unwrap_or(value))
+    }
+
+    /// A conditional or `??`, of which SQL returns one of two values. A
+    /// constant gets its type from the other value, which can be a column with
+    /// a type of its own. `column_type` is that of the value around this one.
+    fn alternatives(&self, node: &ExpressionNode, row: &Row, column_type: Option<&str>) -> Result<SqlExpression> {
+        let (left, right) = match node {
+            ExpressionNode::Conditional(_, left, right)
+            | ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => (&**left, &**right),
+            _ => return self.value(node, row),
+        };
+        let column_type = column_type.or_else(|| self.column_type(node, row));
+        let value = |node: &ExpressionNode, other: &ExpressionNode| {
+            let ExpressionNode::Constant(value, db_type) = node else {
+                return self.alternatives(node, row, column_type);
+            };
+            let sql = match value {
+                DbValue::Null => SqlExpression::raw("NULL"),
+                value => SqlExpression::parameter(value.clone()),
+            };
+            if has_type(other) {
+                return Ok(sql);
+            }
+            // The type of a column can be one that only a table can have, such
+            // as `serial`.
+            let column_type = column_type.filter(|_| !db_type.is_integer());
+            Ok(sql.cast(column_type.unwrap_or_else(|| self.provider.type_name(*db_type))))
+        };
+        let (if_true, if_false) = (value(left, right)?, value(right, left)?);
+        Ok(match node {
+            ExpressionNode::Conditional(test, ..) => {
+                SqlExpression::when(self.predicate(test, false, row)?, if_true, Some(if_false))
+            }
+            _ => SqlExpression::function("COALESCE", [if_true, if_false]),
+        })
     }
 
     fn ordering(&self, ordering: &Ordering, row: &Row) -> SqlOrdering {
@@ -669,7 +708,7 @@ impl<'a> QueryTranslator<'a> {
             (Some(selector), Aggregate::Min | Aggregate::Max) => self.column_type(selector, row).map(str::to_owned),
             _ => None,
         };
-        Ok(Column { sql, name: None, can_be_undefined, column_type })
+        Ok(Column { sql, name: None, can_be_undefined, is_computed: true, column_type })
     }
 
     /// The condition `node`, or its opposite. In C#, a condition is true or
@@ -738,7 +777,7 @@ impl<'a> QueryTranslator<'a> {
             }
         }
         // Not twice, so that a value stays one parameter.
-        let (a, b) = (self.value(left, row)?, self.value(right, row)?);
+        let (a, b) = (self.comparand(left, row)?, self.comparand(right, row)?);
         let is_null = |sql: &SqlExpression| sql.clone().suffix("IS NULL");
         let is_not_null = |sql: &SqlExpression| sql.clone().suffix("IS NOT NULL");
         let compared = a.clone().binary(if is_equal { "=" } else { "<>" }, b.clone(), Precedence::Comparison);
@@ -779,7 +818,7 @@ impl<'a> QueryTranslator<'a> {
             (BinaryOperator::GreaterThan, false) | (BinaryOperator::LessThanOrEqual, true) => ">",
             _ => ">=",
         };
-        let mut sql = self.value(left, row)?.binary(symbol, self.value(right, row)?, Precedence::Comparison);
+        let mut sql = self.comparand(left, row)?.binary(symbol, self.comparand(right, row)?, Precedence::Comparison);
         if is_negated {
             if !is_flipped {
                 sql = sql.not();
@@ -810,7 +849,7 @@ impl<'a> QueryTranslator<'a> {
                 (false, _) => Ok(always(!is_in)),
             };
         }
-        let sql = self.value(operand, row)?;
+        let sql = self.comparand(operand, row)?;
         let db_type = operand.db_type(&row.infos);
         let sql = match self.provider.translate_in(&sql, db_type, &values, is_in) {
             Some(sql) => sql,
@@ -841,9 +880,8 @@ impl<'a> QueryTranslator<'a> {
                 let (from, to) = (self.provider.type_name(from), self.provider.type_name(to));
                 if from == to { value.negate() } else { value.cast(to).negate() }
             }
-            ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => {
-                let (left, right) = self.alternatives(left, right, row)?;
-                SqlExpression::function("COALESCE", [left, right])
+            ExpressionNode::Conditional(..) | ExpressionNode::Binary(BinaryOperator::Coalesce, ..) => {
+                self.alternatives(node, row, None)?
             }
             ExpressionNode::Binary(operator, left, right) if !operator.is_comparison() && !operator.is_logical() => {
                 let db_type = left.db_type(&row.infos);
@@ -874,11 +912,6 @@ impl<'a> QueryTranslator<'a> {
                 }
             }
             ExpressionNode::Call(method, arguments) if !method.is_condition() => self.call(*method, arguments, row)?,
-            ExpressionNode::Conditional(test, if_true, if_false) => {
-                let test = self.predicate(test, false, row)?;
-                let (if_true, if_false) = self.alternatives(if_true, if_false, row)?;
-                SqlExpression::when(test, if_true, Some(if_false))
-            }
             _ if node.db_type(&row.infos) == DbType::Boolean => {
                 let predicate = self.predicate(node, false, row)?;
                 if self.has_nullable(node, row) { predicate.suffix("IS TRUE") } else { predicate }
@@ -990,6 +1023,17 @@ impl<'a> QueryTranslator<'a> {
                 )));
             }
         })
+    }
+}
+
+/// Whether SQL knows the type of a value, which it doesn't for constants.
+fn has_type(node: &ExpressionNode) -> bool {
+    match node {
+        ExpressionNode::Constant(..) => false,
+        ExpressionNode::Conditional(_, left, right) | ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => {
+            has_type(left) || has_type(right)
+        }
+        _ => true,
     }
 }
 

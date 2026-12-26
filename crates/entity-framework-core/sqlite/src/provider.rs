@@ -115,6 +115,20 @@ impl IRelationalProvider for SqliteProvider {
         translate_binary(operator, db_type, left, right)
     }
 
+    /// SQLite converts a parameter to the type of the column that it is compared
+    /// with, but not if the other side is computed. `CAST` brings that back.
+    fn translate_comparand(&self, value: &SqlExpression, db_type: DbType) -> Option<SqlExpression> {
+        let type_name = match db_type {
+            DbType::Boolean => "INTEGER",
+            _ if db_type.is_integer() => "INTEGER",
+            DbType::Single | DbType::Double => "REAL",
+            DbType::Decimal => "NUMERIC",
+            DbType::String => "TEXT",
+            _ => return None,
+        };
+        Some(value.clone().cast(type_name))
+    }
+
     fn is_undefined_null(&self) -> bool {
         true
     }

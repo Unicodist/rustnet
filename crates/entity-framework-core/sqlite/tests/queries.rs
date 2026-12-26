@@ -9,7 +9,9 @@ use rustnet_entity_framework_core::query::Nullability;
 use rustnet_entity_framework_core::*;
 use rustnet_entity_framework_core_in_memory::*;
 use rustnet_entity_framework_core_sqlite::*;
-use rustnet_system::{DateOnly, DateTime, DateTimeOffset, ExceptionKind, Guid, Random, Result, TimeOnly, TimeSpan};
+use rustnet_system::{
+    DateOnly, DateTime, DateTimeOffset, Decimal, ExceptionKind, Guid, Random, Result, TimeOnly, TimeSpan,
+};
 use rustnet_threading::CancellationTokenSource;
 
 #[derive(Debug, Entity, Default, Clone, PartialEq)]
@@ -925,5 +927,51 @@ async fn a_view_without_key_values() -> Result<()> {
     assert!(error.message().contains("'id'"), "{error}");
     let rows = db.rows.as_no_tracking().order_by(|r| r.name).to_array_async().await?;
     assert_eq!(rows.iter().map(|r| &*r.name).collect::<Vec<_>>(), ["a", "b"]);
+    Ok(())
+}
+
+/// Columns whose types store values in another way than usual.
+#[derive(Entity, Default)]
+struct Product {
+    product_id: i32,
+    #[column(type_name = "decimal(18, 2)")]
+    price: Decimal,
+    #[column(type_name = "numeric")]
+    code: String,
+    #[column(type_name = "varchar(10)")]
+    stock: i32,
+    #[column(type_name = "text")]
+    weight: Option<f64>,
+}
+
+#[derive(DbContext)]
+struct Shop {
+    context: DbContext,
+    products: DbSet<Product>,
+}
+
+#[tokio::test]
+async fn computed_values_are_compared_like_their_columns() -> Result<()> {
+    let database = TempDatabase::new();
+    let db = Shop::new(database.options())?;
+    db.database().ensure_created_async().await?;
+    let price: Decimal = "1.5".parse()?;
+    let product = |code: &str| Product { price, code: code.into(), stock: 7, weight: Some(2.0), ..Default::default() };
+    db.products.add_range([product("42"), product("x")])?;
+    db.save_changes_async().await?;
+    let products = &db.products;
+
+    let same = products.where_(|p| Expression::<_, Decimal>::condition(p.product_id.gt(0), p.price, p.price).eq(price));
+    assert_eq!(same.count_async().await?, 2);
+    let same = products.where_(|p| p.weight.get_value_or_default(1.0).is_in([2.0, 3.0]));
+    assert_eq!(same.count_async().await?, 2);
+    let all = products.group_by(|p| p.product_id).select(|g| (g.key, g.max(|p| p.code), g.min(|p| p.stock)));
+    assert_eq!(all.where_(|r| r.1.eq("42")).count_async().await?, 1);
+    assert_eq!(all.where_(|r| r.1.ne("x") & r.2.eq(7) & r.2.lt(10)).count_async().await?, 1);
+    // Also after a subquery.
+    let limited = all.order_by(|r| r.0).take(5);
+    assert_eq!(limited.where_(|r| r.1.is_in(["42", "x"]) & r.2.gt(6)).count_async().await?, 2);
+    let pairs = limited.join(products, |r| (r.1, r.2), |p| (p.code, p.stock), |r, p| (r.0, p.product_id));
+    assert_eq!(pairs.order_by(|r| r.0).to_array_async().await?, [(1, 1), (2, 2)]);
     Ok(())
 }

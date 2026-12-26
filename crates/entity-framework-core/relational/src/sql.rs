@@ -275,7 +275,10 @@ pub(crate) fn render(parts: &[Part], provider: &dyn IRelationalProvider) -> Resu
     // Where the literals are.
     let mut literals = Vec::new();
     let mut values = Vec::new();
+    // Something that is there twice has the same parameters, so that databases
+    // see that it is the same.
     let mut indexes: HashMap<*const DbValue, usize> = HashMap::new();
+    let mut lists: HashMap<*const [DbValue], usize> = HashMap::new();
     for part in parts {
         match part {
             Part::Text(text) => sql.push_str(text),
@@ -291,6 +294,7 @@ pub(crate) fn render(parts: &[Part], provider: &dyn IRelationalProvider) -> Resu
                 let start = sql.len();
                 let length = if is_padded { padded_length(list.len()) } else { list.len() };
                 let last = list.last().into_iter().cycle();
+                let first = *lists.entry(Arc::as_ptr(list)).or_insert(values.len());
                 for (position, value) in list.iter().chain(last).take(length).enumerate() {
                     if position > 0 {
                         sql.push_str(", ");
@@ -298,8 +302,10 @@ pub(crate) fn render(parts: &[Part], provider: &dyn IRelationalProvider) -> Resu
                     if has_literals {
                         helper.append_literal(&mut sql, value)?;
                     } else {
-                        helper.append_parameter(&mut sql, values.len());
-                        values.push(value.clone());
+                        helper.append_parameter(&mut sql, first + position);
+                        if first + position == values.len() {
+                            values.push(value.clone());
+                        }
                     }
                 }
                 if has_literals {
