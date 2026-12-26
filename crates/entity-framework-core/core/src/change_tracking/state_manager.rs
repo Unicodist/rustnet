@@ -135,6 +135,9 @@ fn write_values<'a>(
     }))
 }
 
+/// The values of a row, and the type of its entity.
+pub(crate) type TypedRow = (Arc<EntityType>, Vec<DbValue>);
+
 /// The id of an [`UpdateEntry`] for a row that isn't tracked.
 const UNTRACKED: u64 = 0;
 
@@ -898,7 +901,7 @@ impl StateManager {
     /// The rows of deleted entities whose place another one takes, and that
     /// can have owned entities which nobody has read. With their ids, in the same
     /// order every time.
-    pub(crate) fn replaced_owners(&self) -> Vec<(u64, (Arc<EntityType>, Vec<DbValue>))> {
+    pub(crate) fn replaced_owners(&self) -> Vec<(u64, TypedRow)> {
         let is_unread = |entry: &Entry| {
             entry.state == EntityState::Deleted
                 && entry.shared.is_some()
@@ -913,7 +916,7 @@ impl StateManager {
     ///
     /// `parts` are the rows of the owned entities of
     /// [`replaced_owners`](Self::replaced_owners), which are deleted too.
-    pub(crate) fn entries_to_save(&mut self, parts: Vec<(Arc<EntityType>, Vec<DbValue>)>) -> Result<Vec<UpdateEntry>> {
+    pub(crate) fn entries_to_save(&mut self, parts: Vec<TypedRow>) -> Result<Vec<UpdateEntry>> {
         self.cascade_all()?;
         self.check_required_relationships()?;
         let changed = loop {

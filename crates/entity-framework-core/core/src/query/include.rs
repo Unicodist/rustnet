@@ -12,7 +12,7 @@ use rustnet_threading::CancellationToken;
 use super::join::width;
 use super::node::{BinaryOperator, ExpressionNode, NodeRef};
 use super::queryable::Queryable;
-use crate::change_tracking::state_manager::Key;
+use crate::change_tracking::state_manager::{Key, TypedRow};
 use crate::context::ContextInner;
 use crate::entity::{Entity, EntityCell, Tracked, address_of};
 use crate::errors::short_name;
@@ -396,8 +396,8 @@ fn sort_owned(rows: &mut [Vec<DbValue>], target: &EntityType, navigation: &Navig
 pub(crate) async fn read_parts(
     context: &ContextInner,
     token: &CancellationToken,
-    owners: Vec<(Arc<EntityType>, Vec<DbValue>)>,
-) -> Result<Vec<(Arc<EntityType>, Vec<DbValue>)>> {
+    owners: Vec<TypedRow>,
+) -> Result<Vec<TypedRow>> {
     let mut by_type: Vec<(Arc<EntityType>, Vec<Vec<DbValue>>)> = Vec::new();
     for (entity_type, row) in owners {
         match by_type.iter_mut().find(|(other, _)| Arc::ptr_eq(other, &entity_type)) {
