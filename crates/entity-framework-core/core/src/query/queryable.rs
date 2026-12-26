@@ -9,6 +9,7 @@ use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
 use super::element::{NoTracking, Projection, QueryElement, QueryResult, QueryTrackingBehavior, TrackAll};
+use super::enumerable::AsyncEnumerable;
 use super::expression::Expression;
 use super::grouping::Grouping;
 use super::include::IncludeRoot;
@@ -17,7 +18,7 @@ use super::values::{OrderedValue, SummableValue};
 use crate::context::ContextInner;
 use crate::entity::Entity;
 use crate::metadata::EntityType;
-use crate::storage::{Aggregate, Ordering, Query, QueryOperator, QueryResultKind};
+use crate::storage::{Aggregate, Ordering, Query, QueryOperator, QueryResultKind, QuerySource};
 use crate::value::{DbType, DbValue, PropertyValue};
 
 /// `IQueryable<T>`: a query for entities, or for what
@@ -92,18 +93,25 @@ fn no_elements() -> Exception {
 
 impl<T: Entity, M> Queryable<T, M> {
     pub(crate) fn all(context: Arc<ContextInner>, entity_type: Arc<EntityType>) -> Self {
+        Self::from_source(context, QuerySource::Table(entity_type))
+    }
+
+    pub(crate) fn entity_type(&self) -> Arc<EntityType> {
+        self.context.model().find_entity_type::<T>().expect("the query has elements of this type").clone()
+    }
+}
+
+impl<T, M> Queryable<T, M> {
+    /// The rows of the source must be `T`s.
+    pub(crate) fn from_source(context: Arc<ContextInner>, source: QuerySource) -> Self {
         Self {
             context,
-            query: Query::all(entity_type),
+            query: Query::from_source(source),
             includes: Vec::new(),
             token: CancellationToken::default(),
             has_other_context: false,
             _types: PhantomData,
         }
-    }
-
-    pub(crate) fn entity_type(&self) -> Arc<EntityType> {
-        self.context.model().find_entity_type::<T>().expect("the query has elements of this type").clone()
     }
 }
 
@@ -495,6 +503,49 @@ impl<T: QueryResult, M: QueryTrackingBehavior> Queryable<T, M> {
     /// `Vec`.
     pub async fn to_array_async(&self) -> Result<Vec<M::Result<T>>> {
         Ok(self.to_list_async().await?.into_iter().collect())
+    }
+
+    /// `AsAsyncEnumerable()`: reads the entities one after the other, while the
+    /// database still looks for more. Use it for results that are too large to
+    /// have all of them in memory.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # use rustnet_system::Result;
+    /// # #[derive(Entity)]
+    /// # struct Post { post_id: i32, title: String, content: String }
+    /// async fn export(posts: &DbSet<Post>) -> Result<()> {
+    ///     // await foreach (var post in posts.AsNoTracking().AsAsyncEnumerable())
+    ///     let mut posts = posts.as_no_tracking().as_async_enumerable();
+    ///     while let Some(post) = posts.next_async().await {
+    ///         println!("{}", post?.title);
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// The context is busy until the end is reached or the stream is dropped:
+    /// other operations, such as `save_changes_async`, fail meanwhile. The
+    /// context remembers the entities it tracks, so usually the query should
+    /// have [`as_no_tracking`](Self::as_no_tracking).
+    ///
+    /// A query with an [`include`](Queryable::include) reads all entities
+    /// before the first one is returned, because the next query needs them.
+    ///
+    /// The result is a [`Stream`](futures_core::Stream), so it also has the
+    /// methods of `IAsyncEnumerable` in `rustnet-linq-async`.
+    pub fn as_async_enumerable(&self) -> AsyncEnumerable<M::Result<T>> {
+        AsyncEnumerable::new(self.clone())
+    }
+
+    /// `ForEachAsync(b => ...)`: calls a function for every entity, as they are
+    /// read. See [`as_async_enumerable`](Self::as_async_enumerable).
+    pub async fn for_each_async(&self, mut action: impl FnMut(M::Result<T>)) -> Result<()> {
+        let mut elements = self.as_async_enumerable();
+        while let Some(element) = elements.next_async().await {
+            action(element?);
+        }
+        Ok(())
     }
 
     /// `FirstAsync()`: the first entity. An error if there is none.

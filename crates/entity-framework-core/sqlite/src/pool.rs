@@ -33,7 +33,7 @@ pub(crate) struct Status {
     /// The absolute path of the file, as SQLite resolved it. Empty for a
     /// database in memory.
     file: OnceLock<String>,
-    /// The pool was cleared, so the connection must not come back to it.
+    /// The pool was cleared, or the application has changed a setting, so the connection must not come back to it.
     is_retired: AtomicBool,
     /// Nobody can use the connection any more, and it closes.
     is_closing: AtomicBool,
@@ -43,6 +43,11 @@ pub(crate) struct Status {
 impl Status {
     pub(crate) fn set_file(&self, path: &str) {
         let _ = self.file.set(path.to_owned());
+    }
+
+    /// Keeps the connection from going back to the pool.
+    pub(crate) fn retire(&self) {
+        self.is_retired.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn set_closing(&self) {

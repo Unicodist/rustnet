@@ -14,6 +14,7 @@ rustnet-threading.workspace = true
 rustnet-extensions-dependency-injection-abstractions.workspace = true
 rustnet-extensions-logging-abstractions.workspace = true
 rustnet-entity-framework-core-macros.workspace = true
+futures-core.workspace = true
 hashbrown.workspace = true
 parking_lot.workspace = true
 

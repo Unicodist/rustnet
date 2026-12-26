@@ -121,7 +121,7 @@ impl<'a> UpdateSqlGenerator<'a> {
                 (text, columns)
             }
         };
-        DbCommand { text, masked_text: None, parameters, columns }
+        DbCommand { parameters, columns, ..DbCommand::new(text) }
     }
 
     fn generate(&self, table: &Table, shape: &Shape) -> String {

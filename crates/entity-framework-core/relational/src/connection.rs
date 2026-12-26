@@ -3,10 +3,10 @@
 use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use rustnet_entity_framework_core::storage::{DatabaseFuture, IDbContextTransaction};
+use rustnet_entity_framework_core::storage::{DatabaseFuture, IDbContextTransaction, IRowReader};
 use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
 use rustnet_extensions_logging_abstractions::{
     ILogger, ILoggerFactory, LogLevel, NullLoggerFactory, log_debug, log_error, log_information,
@@ -178,35 +178,61 @@ impl RelationalConnection {
     ) -> DbBatchResult {
         let batch = Arc::new(self.batch(commands, kind, transaction));
         let result = self.db.execute(batch.clone(), token).await;
-        if self.command_logger.is_enabled(LogLevel::Information) {
-            for (command, done) in batch.commands.iter().zip(&result.results) {
-                log_information!(
-                    self.command_logger,
-                    event_id = 20101,
-                    "Executed DbCommand ({Elapsed}ms) [Parameters=[{Parameters}], CommandType='Text', \
-                     CommandTimeout='{CommandTimeout}']\n{CommandText}",
-                    done.elapsed.as_millis() as u64,
-                    self.format_parameters(&command.parameters),
-                    self.command_timeout.as_secs(),
-                    command.text_to_log(self.sensitive)
-                );
-            }
+        for (command, done) in batch.commands.iter().zip(&result.results) {
+            self.log_executed(command, done.elapsed);
         }
         if let (Some(error), Some(command)) = (&result.error, batch.commands.get(result.results.len())) {
-            if !error.is(&ExceptionKind::OperationCanceledException) && self.command_logger.is_enabled(LogLevel::Error)
-            {
-                log_error!(
-                    self.command_logger,
-                    event_id = 20102,
-                    "Failed executing DbCommand [Parameters=[{Parameters}], CommandType='Text', \
-                     CommandTimeout='{CommandTimeout}']\n{CommandText}",
-                    self.format_parameters(&command.parameters),
-                    self.command_timeout.as_secs(),
-                    command.text_to_log(self.sensitive)
-                );
-            }
+            self.log_failed(command, error);
         }
         result
+    }
+
+    fn log_executed(&self, command: &DbCommand, elapsed: Duration) {
+        if self.command_logger.is_enabled(LogLevel::Information) {
+            log_information!(
+                self.command_logger,
+                event_id = 20101,
+                "Executed DbCommand ({Elapsed}ms) [Parameters=[{Parameters}], CommandType='Text', \
+                 CommandTimeout='{CommandTimeout}']\n{CommandText}",
+                elapsed.as_millis() as u64,
+                self.format_parameters(&command.parameters),
+                self.command_timeout.as_secs(),
+                command.text_to_log(self.sensitive)
+            );
+        }
+    }
+
+    fn log_failed(&self, command: &DbCommand, error: &Exception) {
+        if !error.is(&ExceptionKind::OperationCanceledException) && self.command_logger.is_enabled(LogLevel::Error) {
+            log_error!(
+                self.command_logger,
+                event_id = 20102,
+                "Failed executing DbCommand [Parameters=[{Parameters}], CommandType='Text', \
+                 CommandTimeout='{CommandTimeout}']\n{CommandText}",
+                self.format_parameters(&command.parameters),
+                self.command_timeout.as_secs(),
+                command.text_to_log(self.sensitive)
+            );
+        }
+    }
+
+    /// Runs a query whose rows are read one after the other. The connection
+    /// stays open until the reader is dropped.
+    pub(crate) fn execute_reader(
+        self: &Arc<Self>,
+        command: DbCommand,
+        lease: Lease,
+        transaction: Option<TransactionId>,
+        token: &CancellationToken,
+    ) -> RelationalDataReader {
+        let batch = Arc::new(self.batch(vec![command], BatchKind::Query, transaction));
+        RelationalDataReader {
+            reader: self.db.execute_reader(batch.clone(), token),
+            _lease: lease,
+            connection: self.clone(),
+            batch,
+            start: Some(Instant::now()),
+        }
     }
 
     /// Runs one statement that isn't expected to fail in part.
@@ -288,6 +314,32 @@ impl RelationalConnection {
         });
         self.state.lock().transaction = Some(Arc::downgrade(&transaction));
         Ok(transaction)
+    }
+}
+
+/// `RelationalDataReader`: the rows of a query that runs.
+pub(crate) struct RelationalDataReader {
+    // Dropped in this order: the query ends before the connection is closed.
+    reader: Box<dyn IRowReader>,
+    _lease: Lease,
+    connection: Arc<RelationalConnection>,
+    batch: Arc<DbBatch>,
+    /// When it started, until the first rows are there.
+    start: Option<Instant>,
+}
+
+impl IRowReader for RelationalDataReader {
+    fn read(&mut self) -> DatabaseFuture<'_, Option<Vec<Vec<DbValue>>>> {
+        Box::pin(async move {
+            let rows = self.reader.read().await;
+            if let (Some(start), Some(command)) = (self.start.take(), self.batch.commands.first()) {
+                match &rows {
+                    Ok(_) => self.connection.log_executed(command, start.elapsed()),
+                    Err(error) => self.connection.log_failed(command, error),
+                }
+            }
+            rows
+        })
     }
 }
 

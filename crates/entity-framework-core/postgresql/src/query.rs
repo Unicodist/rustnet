@@ -106,12 +106,49 @@ fn escape_pattern(value: &str) -> String {
     pattern
 }
 
+fn integer(sql: &SqlExpression) -> Option<i32> {
+    i32::try_from(sql.as_parameter()?.as_integer()?).ok()
+}
+
+/// The number of the character at an index. If it is before the first one,
+/// `substr` counts what is missing, as `substring` should.
+fn first_character(index: &SqlExpression) -> SqlExpression {
+    match integer(index) {
+        Some(index) => SqlExpression::parameter(DbValue::Int32(index.saturating_add(1))),
+        None => index.clone().binary("+", raw("1"), Precedence::Additive),
+    }
+}
+
 pub(crate) fn translate_method(method: Method, arguments: &[MethodArgument<'_>]) -> Option<SqlExpression> {
     match arguments {
         [MethodArgument { sql: text, .. }] if method == Method::Trim => {
             Some(function("btrim", [text.clone(), raw(WHITE_SPACE)]))
         }
+        [MethodArgument { sql: text, .. }] if method == Method::TrimStart => {
+            Some(function("ltrim", [text.clone(), raw(WHITE_SPACE)]))
+        }
+        [MethodArgument { sql: text, .. }] if method == Method::TrimEnd => {
+            Some(function("rtrim", [text.clone(), raw(WHITE_SPACE)]))
+        }
         [value] => translate_member(method, value),
+        [text, value] if method == Method::IndexOf => {
+            let position = function("strpos", [text.sql.clone(), value.sql.clone()]);
+            Some(position.binary("-", raw("1"), Precedence::Additive))
+        }
+        [text, start] if method == Method::Substring => {
+            Some(function("substr", [text.sql.clone(), first_character(&start.sql)]))
+        }
+        [text, start, length] if method == Method::Substring => {
+            // A negative length is an error.
+            let length = match integer(&length.sql) {
+                Some(length) => SqlExpression::parameter(DbValue::Int32(length.max(0))),
+                None => function("greatest", [length.sql.clone(), raw("0")]),
+            };
+            Some(function("substr", [text.sql.clone(), first_character(&start.sql), length]))
+        }
+        [text, old, new] if method == Method::Replace => {
+            Some(function("replace", [text.sql.clone(), old.sql.clone(), new.sql.clone()]))
+        }
         [text, value] => {
             let (text, value) = (text.sql.clone(), value.sql.clone());
             if method == Method::Like {
@@ -172,6 +209,15 @@ fn translate_member(method: Method, argument: &MethodArgument<'_>) -> Option<Sql
         return Some(part);
     }
     Some(value.case([(raw("'-infinity'"), raw(smallest)), (raw("'infinity'"), raw(largest))], part))
+}
+
+/// Converts between `timestamptz` and `timestamp` in UTC. `column_type` is that
+/// of the column that the value comes from.
+pub(crate) fn switch_time_zone(value: &SqlExpression, column_type: Option<&str>) -> SqlExpression {
+    let is_date = column_type.is_some_and(|t| t.trim().eq_ignore_ascii_case("date"));
+    // The server would take a date for a `timestamptz`.
+    let value = if is_date { value.clone().cast("timestamp") } else { value.clone() };
+    value.suffix("AT TIME ZONE 'UTC'")
 }
 
 /// Whether a column type is `timestamp without time zone`, which can also be

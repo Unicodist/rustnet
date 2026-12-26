@@ -187,6 +187,21 @@ pub enum Method {
     ToUpper,
     /// `string.Trim()`
     Trim,
+    /// `string.TrimStart()`
+    TrimStart,
+    /// `string.TrimEnd()`
+    TrimEnd,
+    /// `string.Replace(oldValue, newValue)`. The text stays the same if the old
+    /// value is empty.
+    Replace,
+    /// `string.Substring(startIndex, length)`, or up to the end without the
+    /// third argument. What is outside of the text is left out: the result has
+    /// the characters from `startIndex` to before `startIndex + length` that
+    /// exist.
+    Substring,
+    /// `string.IndexOf(value)`, in characters: -1 if the text doesn't contain
+    /// it, and 0 if the value is empty.
+    IndexOf,
     /// `string.Contains(value)`
     Contains,
     /// `string.StartsWith(value)`
@@ -243,7 +258,13 @@ impl Method {
     /// The type that the method returns.
     pub fn db_type(self) -> DbType {
         match self {
-            Self::ToLower | Self::ToUpper | Self::Trim => DbType::String,
+            Self::ToLower
+            | Self::ToUpper
+            | Self::Trim
+            | Self::TrimStart
+            | Self::TrimEnd
+            | Self::Replace
+            | Self::Substring => DbType::String,
             Self::Contains | Self::StartsWith | Self::EndsWith | Self::Like => DbType::Boolean,
             _ => DbType::Int32,
         }

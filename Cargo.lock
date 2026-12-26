@@ -3923,6 +3923,7 @@ dependencies = [
 name = "rustnet-entity-framework-core"
 version = "0.1.0"
 dependencies = [
+ "futures-core",
  "hashbrown 0.16.1",
  "parking_lot",
  "rustnet-collections",

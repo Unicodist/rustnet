@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use rustnet_entity_framework_core::metadata::{EntityType, Property};
 use rustnet_entity_framework_core::query::{BinaryOperator, Method};
-use rustnet_entity_framework_core::storage::{Aggregate, DatabaseFuture};
+use rustnet_entity_framework_core::storage::{Aggregate, DatabaseFuture, IRowReader};
 use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
@@ -34,12 +34,43 @@ pub struct DbCommand {
     /// The types to read the columns of the result as. The driver converts
     /// what the database returns.
     pub columns: Arc<[DbType]>,
+    /// The names of the columns to read, if the database decides about their
+    /// order: then the driver finds each of them by its name, with
+    /// [`column_ordinals`]. Otherwise, the result has exactly
+    /// [`columns`](Self::columns).
+    pub column_names: Option<Arc<[Arc<str>]>>,
+    /// Whether the application has written the text, or a part of it. It can
+    /// have several statements, and change the settings of the session.
+    pub is_raw: bool,
+}
+
+/// `BuildIndexMap`: the positions of the columns in a result that has the
+/// columns `actual`. An exact name goes before one in another case.
+pub fn column_ordinals(names: &[Arc<str>], actual: &[impl AsRef<str>]) -> Result<Vec<usize>> {
+    let find = |name: &Arc<str>| {
+        let mut positions = actual.iter().map(AsRef::as_ref);
+        let position = positions.clone().position(|a| *a == **name);
+        position.or_else(|| positions.position(|a| a.to_lowercase() == name.to_lowercase())).ok_or_else(|| {
+            // RelationalStrings.FromSqlMissingColumn
+            Exception::invalid_operation(format!(
+                "The required column '{name}' was not present in the results of a 'from_sql' or 'sql_query' operation."
+            ))
+        })
+    };
+    names.iter().map(find).collect()
 }
 
 impl DbCommand {
     /// A statement without parameters and results.
     pub fn new(text: impl Into<Arc<str>>) -> Self {
-        Self { text: text.into(), masked_text: None, parameters: Vec::new(), columns: Arc::new([]) }
+        Self {
+            text: text.into(),
+            masked_text: None,
+            parameters: Vec::new(),
+            columns: Arc::new([]),
+            column_names: None,
+            is_raw: false,
+        }
     }
 
     /// The text, without values unless `is_sensitive_data_logged`.
@@ -181,9 +212,41 @@ pub trait DbConnection: Send + Sync {
     /// don't run.
     fn execute<'a>(&'a self, batch: Arc<DbBatch>, token: &'a CancellationToken) -> ExecuteFuture<'a>;
 
+    /// `ExecuteReaderAsync()`: runs a batch with one query, whose rows are read
+    /// one after the other. An error comes with the first rows that are read.
+    ///
+    /// The batch runs until the reader is dropped or has returned the last row.
+    /// Until then, [`execute`](Self::execute) must fail with
+    /// [`open_reader`], and batches that are posted wait. The timeout is for
+    /// each wait for the database.
+    fn execute_reader(&self, batch: Arc<DbBatch>, token: &CancellationToken) -> Box<dyn IRowReader>;
+
     /// Runs a batch without waiting for it, and ignores errors. Used to clean
     /// up after an operation that was dropped.
     fn post(&self, batch: DbBatch);
+}
+
+/// The error for a batch while there is a reader on the same connection. It
+/// can't wait, because the reader could be read after it.
+pub fn open_reader() -> Exception {
+    Exception::invalid_operation(
+        "There is already an open DataReader associated with this Connection which must be closed first: read the \
+         stream to its end or drop it.",
+    )
+}
+
+/// A reader for a batch that couldn't start.
+pub fn failed_reader(error: Exception) -> Box<dyn IRowReader> {
+    struct FailedReader(Option<Exception>);
+
+    impl IRowReader for FailedReader {
+        fn read(&mut self) -> DatabaseFuture<'_, Option<Vec<Vec<DbValue>>>> {
+            let error = self.0.take();
+            Box::pin(async { error.map_or(Ok(None), Err) })
+        }
+    }
+
+    Box::new(FailedReader(Some(error)))
 }
 
 /// `ISqlGenerationHelper`: how the database writes SQL. The defaults are
@@ -303,7 +366,8 @@ pub trait IRelationalProvider: Send + Sync {
 
     /// `IMethodCallTranslator` and `IMemberTranslator`: the SQL for a method,
     /// given its arguments, or `None` for the one of standard
-    /// SQL. Only `LENGTH`, `LOWER`, `UPPER`, `TRIM` and `LIKE` have one. When
+    /// SQL. Only `LENGTH`, `LOWER`, `UPPER`, `TRIM`, `LTRIM`, `RTRIM` and `LIKE`
+    /// have one. When
     /// an argument is null, the result must be null too.
     fn translate_method(&self, method: Method, arguments: &[MethodArgument<'_>]) -> Option<SqlExpression>;
 
@@ -342,6 +406,21 @@ pub trait IRelationalProvider: Send + Sync {
     /// does the right thing by itself.
     fn translate_store_type(&self, value: &SqlExpression, db_type: DbType, column_type: &str) -> Option<SqlExpression> {
         let _ = (value, db_type, column_type);
+        None
+    }
+
+    /// The SQL for a value that `ExecuteUpdate` stores in a column, or `None`
+    /// for `value` itself. The types are those that the model gives to the
+    /// column that the value comes from, if there is one, and to the column
+    /// that it is stored in; `None` is [`type_name`](Self::type_name).
+    fn translate_assignment(
+        &self,
+        value: &SqlExpression,
+        db_type: DbType,
+        source_type: Option<&str>,
+        column_type: Option<&str>,
+    ) -> Option<SqlExpression> {
+        let _ = (value, db_type, source_type, column_type);
         None
     }
 

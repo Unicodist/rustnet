@@ -129,6 +129,8 @@ mod exception;
 mod pool;
 mod provider;
 mod query;
+mod raw_sql;
+mod reader;
 mod value;
 mod worker;
 

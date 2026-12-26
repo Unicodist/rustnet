@@ -140,6 +140,8 @@ mod exception;
 mod pool;
 mod provider;
 mod query;
+mod raw_sql;
+mod reader;
 mod session;
 mod tls;
 mod value;

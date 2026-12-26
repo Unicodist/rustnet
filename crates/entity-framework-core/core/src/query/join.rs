@@ -121,7 +121,7 @@ impl<S: Entity, T: Entity> CollectionSelector<Outer<S>> for NavigationExpression
             // The entity is from a query of another context, which is an error
             // when the query runs. Until then, the other query doesn't matter.
             return JoinSource {
-                query: Query::all(outer.entity_type.clone()),
+                query: Query::from_source(outer.source.clone()),
                 keys: Vec::new(),
                 includes: Vec::new(),
                 context: None,

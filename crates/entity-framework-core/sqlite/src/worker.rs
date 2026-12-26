@@ -14,19 +14,22 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
-use rusqlite::{CachedStatement, Connection, OpenFlags, Statement, ffi};
+use rusqlite::fallible_iterator::FallibleIterator;
+use rusqlite::{Batch, CachedStatement, Connection, OpenFlags, Statement, ffi};
 use rustnet_entity_framework_core::DbValue;
 use rustnet_entity_framework_core_relational::storage::{
-    BatchKind, DbBatch, DbBatchResult, DbCommand, DbResult, TransactionId,
+    BatchKind, DbBatch, DbBatchResult, DbCommand, DbResult, TransactionId, column_ordinals,
 };
 use rustnet_entity_framework_core_relational::transaction_completed;
 use rustnet_system::{Exception, Result};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::connection_string::{SqliteCacheMode, SqliteConnectionStringBuilder, SqliteOpenMode};
 use crate::exception::{extended_code, sqlite_exception, without_sql};
 use crate::pool::{self, Status};
-use crate::value::{read, to_parameter};
+use crate::raw_sql::{changes_connection, is_script};
+use crate::reader::{self, Message, RowSender};
+use crate::value::{Parameter, read, to_parameter};
 
 /// Statements that stay compiled, for each connection.
 const STATEMENT_CACHE_CAPACITY: usize = 64;
@@ -44,8 +47,17 @@ impl Cancellation {
         self.0.store(true, Ordering::Relaxed);
     }
 
-    fn is_canceled(&self) -> bool {
+    pub(crate) fn is_canceled(&self) -> bool {
         self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Cancels a batch when the future or the reader that waits for it is dropped.
+pub(crate) struct CancelOnDrop(pub(crate) Arc<Cancellation>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
     }
 }
 
@@ -54,6 +66,12 @@ enum Job {
         batch: Arc<DbBatch>,
         cancellation: Arc<Cancellation>,
         reply: Option<oneshot::Sender<DbBatchResult>>,
+    },
+    /// Runs a query, and sends its rows while it runs.
+    Read {
+        batch: Arc<DbBatch>,
+        cancellation: Arc<Cancellation>,
+        rows: RowSender,
     },
     /// The connection goes to the pool.
     Park,
@@ -66,6 +84,7 @@ enum Job {
 pub(crate) struct Worker {
     jobs: Sender<Job>,
     status: Arc<Status>,
+    has_reader: AtomicBool,
 }
 
 impl Drop for Worker {
@@ -79,7 +98,7 @@ impl Worker {
         let (jobs, receiver) = channel();
         let (reply, opened) = oneshot::channel();
         let (status, registration) = pool::register(settings.clone());
-        let worker = Self { jobs, status: status.clone() };
+        let worker = Self { jobs, status: status.clone(), has_reader: AtomicBool::new(false) };
         thread::Builder::new()
             .name("sqlite".to_owned())
             .spawn(move || {
@@ -112,6 +131,18 @@ impl Worker {
         result.await.unwrap_or_else(|_| DbBatchResult::failed(connection_lost()))
     }
 
+    /// Whether a [`ReaderGuard`](crate::reader::ReaderGuard) exists.
+    pub(crate) fn has_reader(&self) -> &AtomicBool {
+        &self.has_reader
+    }
+
+    pub(crate) fn read(&self, batch: Arc<DbBatch>, cancellation: Arc<Cancellation>) -> mpsc::Receiver<Message> {
+        let (messages, receiver) = mpsc::channel(reader::CAPACITY);
+        // If the thread is gone, so is the sender, which the reader notices.
+        let _ = self.jobs.send(Job::Read { batch, cancellation, rows: RowSender::new(messages) });
+        receiver
+    }
+
     pub(crate) fn post(&self, batch: DbBatch) {
         let _ = self.jobs.send(Job::Run { batch: Arc::new(batch), cancellation: Arc::default(), reply: None });
     }
@@ -127,7 +158,7 @@ impl Worker {
     }
 }
 
-fn connection_lost() -> Exception {
+pub(crate) fn connection_lost() -> Exception {
     Exception::invalid_operation("The thread of the SQLite connection has ended.")
 }
 
@@ -246,10 +277,15 @@ fn run(connection: Connection, jobs: &Receiver<Job>, status: &Status) {
         };
         match job {
             Job::Run { batch, cancellation, reply } => {
-                let result = run_batch(&connection, &mut transaction, &batch, cancellation);
+                let result = run_batch(&connection, status, &mut transaction, &batch, cancellation, None);
                 if let Some(reply) = reply {
                     let _ = reply.send(result);
                 }
+            }
+            Job::Read { batch, cancellation, mut rows } => {
+                let sender = Some(&mut rows);
+                let result = run_batch(&connection, status, &mut transaction, &batch, cancellation, sender);
+                rows.finish(result.error);
             }
             Job::Park => {
                 is_parked = true;
@@ -263,11 +299,15 @@ fn run(connection: Connection, jobs: &Receiver<Job>, status: &Status) {
     }
 }
 
+/// Runs a batch. The rows are in the result, unless there is a `sender` for
+/// them.
 fn run_batch(
     connection: &Connection,
+    status: &Status,
     transaction: &mut Option<TransactionId>,
     batch: &DbBatch,
     cancellation: Arc<Cancellation>,
+    mut sender: Option<&mut RowSender>,
 ) -> DbBatchResult {
     let is_in_transaction = !connection.is_autocommit();
     if batch.kind == BatchKind::BeginTransaction {
@@ -299,8 +339,18 @@ fn run_batch(
             can_interrupt: batch.kind == BatchKind::Query,
             deadline: (!batch.timeout.is_zero()).then(|| start + batch.timeout),
         }));
-        match execute(connection, command, &mut statement) {
-            Ok(done) => result.results.push(DbResult { elapsed: start.elapsed(), ..done }),
+        if command.is_raw && changes_connection(&command.text) {
+            status.retire();
+        }
+        let mut rows = match &mut sender {
+            Some(sender) => RowSink::Send(sender),
+            None => RowSink::Collect(Vec::new()),
+        };
+        match execute(connection, command, batch.kind, &mut statement, &mut rows) {
+            Ok(rows_affected) => {
+                let rows = if let RowSink::Collect(rows) = rows { rows } else { Vec::new() };
+                result.results.push(DbResult { rows, rows_affected, elapsed: start.elapsed() });
+            }
             Err(error) => {
                 result.error = Some(error);
                 break;
@@ -322,16 +372,129 @@ fn run_batch(
 /// The statement that ran last, and its text.
 type LastStatement<'a> = Option<(&'a Arc<str>, CachedStatement<'a>)>;
 
-fn execute<'a>(connection: &'a Connection, command: &'a DbCommand, last: &mut LastStatement<'a>) -> Result<DbResult> {
+/// Where the rows of a statement go.
+enum RowSink<'a> {
+    /// Nobody wants them.
+    Ignore,
+    Collect(Vec<Vec<DbValue>>),
+    Send(&'a mut RowSender),
+}
+
+impl RowSink<'_> {
+    /// Forgets the rows, or returns false if somebody has seen them already.
+    fn restart(&mut self) -> bool {
+        match self {
+            Self::Ignore => true,
+            Self::Collect(rows) => {
+                rows.clear();
+                true
+            }
+            Self::Send(sender) => sender.restart(),
+        }
+    }
+
+    /// Returns false if no more rows are wanted.
+    fn push(&mut self, row: Vec<DbValue>) -> bool {
+        match self {
+            Self::Ignore => true,
+            Self::Collect(rows) => {
+                rows.push(row);
+                true
+            }
+            Self::Send(sender) => sender.push(row),
+        }
+    }
+}
+
+/// Why a statement has failed.
+enum Failure {
+    Sqlite(rusqlite::Error),
+    Other(Exception),
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+/// Runs a command and returns how many rows it has changed.
+fn execute<'a>(
+    connection: &'a Connection,
+    command: &'a DbCommand,
+    kind: BatchKind,
+    last: &mut LastStatement<'a>,
+    rows: &mut RowSink<'_>,
+) -> Result<usize> {
     let parameters = command.parameters.iter().map(to_parameter).collect::<Result<Vec<_>>>()?;
+    if command.is_raw && is_script(&command.text) {
+        // It can wait for a statement to return to the cache.
+        *last = None;
+        return execute_script(connection, command, kind, &parameters, rows);
+    }
+    retry(connection, command, rows, |rows| {
+        let mut single_use;
+        let statement: &mut Statement<'a> = if command.masked_text.is_some() {
+            // Its text is long and won't come again.
+            single_use = connection.prepare(&command.text)?;
+            &mut single_use
+        } else {
+            if last.as_ref().is_none_or(|(text, _)| !Arc::ptr_eq(text, &command.text)) {
+                // Return the last one to the cache first.
+                *last = None;
+                *last = Some((&command.text, connection.prepare_cached(&command.text)?));
+            }
+            &mut last.as_mut().expect("set above").1
+        };
+        step(connection, statement, command, kind, &parameters, rows)
+    })
+}
+
+/// Runs several statements. The first one that returns rows decides about
+/// those of the command, as the first result of a `DbDataReader`.
+fn execute_script(
+    connection: &Connection,
+    command: &DbCommand,
+    kind: BatchKind,
+    parameters: &[Parameter<'_>],
+    rows: &mut RowSink<'_>,
+) -> Result<usize> {
+    let mut statements = Batch::new(connection, &command.text);
+    let mut rows_affected = 0;
+    let mut has_rows = false;
+    // Each statement only once the one before has run, which it can depend on.
+    while let Some(mut statement) = retry(connection, command, &mut RowSink::Ignore, |_| Ok(statements.next()?))? {
+        let mut ignored = RowSink::Ignore;
+        let returns_rows = statement.column_count() > 0 && !has_rows;
+        has_rows |= returns_rows;
+        let rows = if returns_rows { &mut *rows } else { &mut ignored };
+        rows_affected +=
+            retry(connection, command, rows, |rows| step(connection, &mut statement, command, kind, parameters, rows))?;
+    }
+    if !has_rows {
+        if let Some(names) = &command.column_names {
+            column_ordinals(names, &[""; 0])?;
+        }
+    }
+    Ok(rows_affected)
+}
+
+/// Runs a statement again while the database is locked.
+fn retry<'r, T>(
+    connection: &Connection,
+    command: &DbCommand,
+    rows: &mut RowSink<'r>,
+    mut run: impl FnMut(&mut RowSink<'r>) -> std::result::Result<T, Failure>,
+) -> Result<T> {
     let mut attempt = 0;
     loop {
         if is_canceled() {
             return Err(Exception::operation_canceled());
         }
-        let error = match step(connection, command, &parameters, last) {
+        let error = match run(rows) {
             Ok(result) => return Ok(result),
-            Err(error) => without_sql(error, &command.text),
+            Err(Failure::Sqlite(error)) => without_sql(error, &command.text),
+            Err(Failure::Other(error)) => return Err(error),
         };
         let code = extended_code(&error);
         // SQLite doesn't call the busy handler for a lock in a shared cache,
@@ -343,7 +506,7 @@ fn execute<'a>(connection: &'a Connection, command: &'a DbCommand, last: &mut La
             Some(code) => code & 0xFF == ffi::SQLITE_BUSY && connection.is_autocommit(),
             None => false,
         };
-        if is_worth_waiting && wait_for_lock(attempt) {
+        if is_worth_waiting && rows.restart() && wait_for_lock(attempt) {
             attempt += 1;
             continue;
         }
@@ -359,41 +522,81 @@ fn execute<'a>(connection: &'a Connection, command: &'a DbCommand, last: &mut La
     }
 }
 
-fn step<'a>(
-    connection: &'a Connection,
-    command: &'a DbCommand,
-    parameters: &[crate::value::Parameter<'_>],
-    last: &mut LastStatement<'a>,
-) -> rusqlite::Result<DbResult> {
-    let mut single_use;
-    let statement: &mut Statement<'a> = if command.masked_text.is_some() {
-        // Its text is long and won't come again.
-        single_use = connection.prepare(&command.text)?;
-        &mut single_use
+fn step(
+    connection: &Connection,
+    statement: &mut Statement<'_>,
+    command: &DbCommand,
+    kind: BatchKind,
+    parameters: &[Parameter<'_>],
+    sink: &mut RowSink<'_>,
+) -> std::result::Result<usize, Failure> {
+    if command.is_raw {
+        bind_by_name(statement, parameters)?;
+        // An `INSERT` can return rows too.
+        let can_interrupt = kind == BatchKind::Query && statement.readonly();
+        CURRENT.with_borrow_mut(|current| current.iter_mut().for_each(|c| c.can_interrupt = can_interrupt));
     } else {
-        if last.as_ref().is_none_or(|(text, _)| !Arc::ptr_eq(text, &command.text)) {
-            // Return the last one to the cache first.
-            *last = None;
-            *last = Some((&command.text, connection.prepare_cached(&command.text)?));
+        for (index, parameter) in parameters.iter().enumerate() {
+            statement.raw_bind_parameter(index + 1, parameter)?;
         }
-        &mut last.as_mut().expect("set above").1
-    };
-    for (index, parameter) in parameters.iter().enumerate() {
-        statement.raw_bind_parameter(index + 1, parameter)?;
     }
-    let mut result = DbResult::default();
+    let changes = connection.total_changes();
+    let is_wanted = !command.columns.is_empty() && !matches!(sink, RowSink::Ignore);
+    // Where the columns are, if that isn't their order.
+    let mut ordinals = None;
+    let ordinals_of = |statement: &Statement<'_>| {
+        let names = command.column_names.as_ref().filter(|_| is_wanted);
+        names.map(|names| column_ordinals(names, &statement.column_names())).transpose().map_err(Failure::Other)
+    };
+    let mut is_first = true;
     let mut rows = statement.raw_query();
     while let Some(row) = rows.next()? {
-        if !command.columns.is_empty() {
-            let values = command.columns.iter().enumerate().map(|(i, t)| Ok(read(row.get_ref(i)?, *t)));
-            result.rows.push(values.collect::<rusqlite::Result<Vec<DbValue>>>()?);
+        if !is_wanted {
+            continue;
+        }
+        if is_first {
+            // Not before the first step, which compiles the statement again if
+            // the tables have changed.
+            ordinals = ordinals_of(row.as_ref())?;
+            is_first = false;
+        }
+        let ordinal = |i: usize| ordinals.as_ref().map_or(i, |ordinals: &Vec<usize>| ordinals[i]);
+        let values = command.columns.iter().enumerate().map(|(i, t)| Ok(read(row.get_ref(ordinal(i))?, *t)));
+        if !sink.push(values.collect::<rusqlite::Result<Vec<DbValue>>>()?) || is_canceled() {
+            return Err(Failure::Other(Exception::operation_canceled()));
         }
     }
     drop(rows);
-    if !statement.readonly() {
-        result.rows_affected = usize::try_from(connection.changes()).unwrap_or(usize::MAX);
+    if is_first {
+        ordinals_of(statement)?;
     }
-    Ok(result)
+    // `changes` still has the number of an earlier statement if this one can't
+    // change rows.
+    let has_changed = connection.total_changes() != changes;
+    Ok(if has_changed { usize::try_from(connection.changes()).unwrap_or(usize::MAX) } else { 0 })
+}
+
+/// The application can use parameters in any order, and in several statements.
+fn bind_by_name(statement: &mut Statement<'_>, parameters: &[Parameter<'_>]) -> std::result::Result<(), Failure> {
+    let mut missing = Vec::new();
+    for index in 1..=statement.parameter_count() {
+        let name = statement.parameter_name(index).unwrap_or("?");
+        let number = name.strip_prefix("@p").and_then(|n| n.parse::<usize>().ok());
+        // Not `@p01`.
+        let number = number.filter(|n| name.len() == format!("@p{n}").len());
+        match number.and_then(|n| parameters.get(n)) {
+            Some(parameter) => statement.raw_bind_parameter(index, parameter)?,
+            None => missing.push(name.to_owned()),
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // Resources.MissingParameters
+    Err(Failure::Other(Exception::invalid_operation(format!(
+        "Must add values for the following parameters: {}",
+        missing.join(", ")
+    ))))
 }
 
 #[cfg(test)]
@@ -404,7 +607,7 @@ mod tests {
     fn a_save_that_is_canceled_after_it_got_the_lock_is_not_written() {
         let connection = open(&"Data Source=:memory:".parse().unwrap()).unwrap();
         connection.execute_batch("CREATE TABLE t (a);").unwrap();
-        let insert = || step(&connection, &DbCommand::new("INSERT INTO t VALUES (1);"), &[], &mut None).map(|_| ());
+        let insert = || connection.execute("INSERT INTO t VALUES (1);", []).map(|_| ());
         let count = || connection.query_row("SELECT COUNT(*) FROM t", [], |row| row.get::<_, i64>(0)).unwrap();
         let cancellation = Arc::new(Cancellation::default());
         CURRENT.set(Some(Current { cancellation: cancellation.clone(), can_interrupt: false, deadline: None }));

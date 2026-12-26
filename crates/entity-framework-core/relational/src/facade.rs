@@ -1,12 +1,14 @@
-//! `RelationalDatabaseFacadeExtensions`
+//! `RelationalDatabaseFacadeExtensions` and `RelationalQueryableExtensions`
 
 use std::future::Future;
 
-use rustnet_entity_framework_core::DatabaseFacade;
+use rustnet_entity_framework_core::query::SqlQueryResult;
+use rustnet_entity_framework_core::{DatabaseFacade, DbSet, Entity, FormattableSql, Queryable, SqlParameters};
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
 use crate::database::RelationalDatabase;
+use crate::query::raw_command;
 
 /// `RelationalDatabaseFacadeExtensions`: what `context.database()` can also do
 /// for a SQL database. With another provider, such as the in-memory one, the
@@ -31,6 +33,129 @@ pub trait RelationalDatabaseFacadeExtensions {
     /// `CloseConnection()`: takes back one
     /// [`open_connection_async`](Self::open_connection_async).
     fn close_connection(&self) -> Result<()>;
+
+    /// `ExecuteSqlAsync($"...")`: runs SQL that returns no rows, and returns how
+    /// many rows it has inserted, updated or deleted. The values in
+    /// [`sql!`](rustnet_entity_framework_core::sql) are sent as parameters:
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::{DbContext, DbContextOptions, DbSet, Entity, sql};
+    /// # use rustnet_entity_framework_core_relational::RelationalDatabaseFacadeExtensions;
+    /// # use rustnet_system::Result;
+    /// # #[derive(Entity)]
+    /// # struct Blog { blog_id: i32, url: String }
+    /// # #[derive(DbContext)]
+    /// # struct BloggingContext { options: DbContextOptions<BloggingContext>, blogs: DbSet<Blog> }
+    /// async fn rename(context: &BloggingContext, id: i32, url: &str) -> Result<usize> {
+    ///     context.database().execute_sql_async(sql!("UPDATE blogs SET url = {url} WHERE blog_id = {id}")).await
+    /// }
+    /// ```
+    ///
+    /// It is part of the current transaction if there is one. Otherwise, each
+    /// statement is on its own, depending on the database. Don't start or end
+    /// transactions with SQL: use `begin_transaction_async`.
+    fn execute_sql_async(&self, sql: FormattableSql) -> impl Future<Output = Result<usize>> + Send;
+
+    /// [`execute_sql_async`](Self::execute_sql_async), which stops when `token`
+    /// is canceled.
+    fn execute_sql_async_with_token(
+        &self,
+        sql: FormattableSql,
+        token: &CancellationToken,
+    ) -> impl Future<Output = Result<usize>> + Send;
+
+    /// `ExecuteSqlRawAsync("... {0} ...", value)`: the same for a text that
+    /// isn't known when the program is compiled. `{0}`, `{1}` and so on stand
+    /// for the parameters, and a brace is written twice.
+    ///
+    /// **The text must never contain input of users**, which could then run
+    /// other SQL. Pass it in `parameters`.
+    fn execute_sql_raw_async(
+        &self,
+        sql: &str,
+        parameters: impl SqlParameters,
+    ) -> impl Future<Output = Result<usize>> + Send;
+
+    /// `SqlQuery<T>($"...")`: a query with SQL that returns values, or
+    /// structs with `#[derive(Projection)]`, that aren't in the model.
+    ///
+    /// The SQL must return a column with the name of each field, or for a
+    /// single value, one with the name `value`. Other operators can follow, if
+    /// the SQL is a `SELECT` that can be a subquery:
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::{DbContext, DbContextOptions, Projection, sql};
+    /// # use rustnet_entity_framework_core_relational::RelationalDatabaseFacadeExtensions;
+    /// # use rustnet_system::Result;
+    /// # #[derive(DbContext)]
+    /// # struct BloggingContext { options: DbContextOptions<BloggingContext> }
+    /// #[derive(Projection)]
+    /// struct Author { name: String, posts: i64 }
+    ///
+    /// async fn authors(context: &BloggingContext, year: i32) -> Result<Vec<Author>> {
+    ///     context
+    ///         .database()
+    ///         .sql_query::<Author>(sql!(
+    ///             "SELECT author AS name, COUNT(*) AS posts FROM posts WHERE year = {year} GROUP BY author"
+    ///         ))
+    ///         .where_(|a| a.posts.gt(10))
+    ///         .to_list_async()
+    ///         .await
+    /// }
+    /// ```
+    fn sql_query<T: SqlQueryResult>(&self, sql: FormattableSql) -> Queryable<T>;
+
+    /// `SqlQueryRaw<T>("... {0} ...", value)`: [`sql_query`](Self::sql_query)
+    /// for a text that isn't known when the program is compiled. It must never
+    /// contain input of users; see
+    /// [`execute_sql_raw_async`](Self::execute_sql_raw_async).
+    fn sql_query_raw<T: SqlQueryResult>(&self, sql: &str, parameters: impl SqlParameters) -> Queryable<T>;
+}
+
+/// `RelationalQueryableExtensions`: queries for entities with SQL of the
+/// application.
+pub trait RelationalQueryableExtensions<T: Entity> {
+    /// `FromSql($"...")`: a query for entities that starts with SQL. The values
+    /// in [`sql!`](rustnet_entity_framework_core::sql) are sent as parameters:
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::{DbSet, Entity, Tracked, sql};
+    /// # use rustnet_entity_framework_core_relational::RelationalQueryableExtensions;
+    /// # use rustnet_system::Result;
+    /// # #[derive(Entity)]
+    /// # struct Blog { blog_id: i32, url: String, rating: i32 }
+    /// async fn search(blogs: &DbSet<Blog>, term: &str) -> Result<Vec<Tracked<Blog>>> {
+    ///     blogs
+    ///         .from_sql(sql!("SELECT * FROM search_blogs({term})"))
+    ///         .where_(|b| b.rating.gt(3))
+    ///         .order_by(|b| b.url)
+    ///         .to_list_async()
+    ///         .await
+    /// }
+    /// ```
+    ///
+    /// The SQL must return the columns of all properties, in any order. If
+    /// other operators follow, it becomes a subquery, so it must be a `SELECT`
+    /// then. The entities are tracked as in every query.
+    fn from_sql(&self, sql: FormattableSql) -> Queryable<T>;
+
+    /// `FromSqlRaw("... {0} ...", value)`: [`from_sql`](Self::from_sql) for a
+    /// text that isn't known when the program is compiled. `{0}`, `{1}` and so
+    /// on stand for the parameters, and a brace is written twice.
+    ///
+    /// **The text must never contain input of users**, which could then run
+    /// other SQL. Pass it in `parameters`.
+    fn from_sql_raw(&self, sql: &str, parameters: impl SqlParameters) -> Queryable<T>;
+}
+
+impl<T: Entity> RelationalQueryableExtensions<T> for DbSet<T> {
+    fn from_sql(&self, sql: FormattableSql) -> Queryable<T> {
+        self.__from_sql(sql)
+    }
+
+    fn from_sql_raw(&self, sql: &str, parameters: impl SqlParameters) -> Queryable<T> {
+        self.__from_sql(FormattableSql::from_raw(sql, parameters))
+    }
 }
 
 fn services(facade: &DatabaseFacade) -> Result<&RelationalDatabase> {
@@ -68,5 +193,33 @@ impl RelationalDatabaseFacadeExtensions for DatabaseFacade {
         let _operation = self.begin_operation()?;
         database.connection.close_explicitly();
         Ok(())
+    }
+
+    async fn execute_sql_async(&self, sql: FormattableSql) -> Result<usize> {
+        self.execute_sql_async_with_token(sql, &CancellationToken::default()).await
+    }
+
+    async fn execute_sql_async_with_token(&self, sql: FormattableSql, token: &CancellationToken) -> Result<usize> {
+        let database = services(self)?;
+        let command = raw_command(&sql, &*database.connection.provider)?;
+        token.throw_if_cancellation_requested()?;
+        let _operation = self.begin_operation()?;
+        database.execute(command, token).await
+    }
+
+    fn execute_sql_raw_async(
+        &self,
+        sql: &str,
+        parameters: impl SqlParameters,
+    ) -> impl Future<Output = Result<usize>> + Send {
+        self.execute_sql_async(FormattableSql::from_raw(sql, parameters))
+    }
+
+    fn sql_query<T: SqlQueryResult>(&self, sql: FormattableSql) -> Queryable<T> {
+        self.__sql_query(sql)
+    }
+
+    fn sql_query_raw<T: SqlQueryResult>(&self, sql: &str, parameters: impl SqlParameters) -> Queryable<T> {
+        self.__sql_query(FormattableSql::from_raw(sql, parameters))
     }
 }

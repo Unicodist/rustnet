@@ -1,5 +1,6 @@
 //! `RelationalQueryableMethodTranslatingExpressionVisitor` and
-//! `QuerySqlGenerator`: turns queries into `SELECT` statements.
+//! `QuerySqlGenerator`: turns queries into `SELECT`, `UPDATE` and `DELETE`
+//! statements.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -9,9 +10,10 @@ use rustnet_entity_framework_core::query::{
     Aggregation, BinaryOperator, ExpressionNode, Method, NodeRef, UnaryOperator,
 };
 use rustnet_entity_framework_core::storage::{
-    Aggregate, JoinKind, Ordering, Query, QueryColumn, QueryOperator, QueryResultKind,
+    Aggregate, ExecuteTarget, JoinKind, Ordering, PropertySetter, Query, QueryColumn, QueryOperator, QueryResultKind,
+    QuerySource, SqlPart,
 };
-use rustnet_entity_framework_core::{DbType, DbValue};
+use rustnet_entity_framework_core::{DbType, DbValue, FormattableSql};
 use rustnet_system::{Exception, Result};
 
 use crate::metadata::{RelationalModel, truncate};
@@ -45,6 +47,8 @@ struct TableReference {
 enum Source {
     /// The name, quoted.
     Table(String),
+    /// SQL of the application.
+    Sql(Vec<Part>),
     Subquery(Box<Subquery>),
 }
 
@@ -88,6 +92,9 @@ struct Column {
     is_computed: bool,
     /// The column type that the model gives to the values.
     column_type: Option<String>,
+    /// The alias of the table, if it is a column of one that isn't in a
+    /// subquery.
+    table_alias: Option<String>,
 }
 
 #[derive(Clone)]
@@ -161,6 +168,8 @@ pub(crate) struct QueryTranslator<'a> {
     /// How many tables have an alias that starts with this name.
     aliases: RefCell<HashMap<String, usize>>,
     subqueries: Cell<usize>,
+    /// Whether the statement has SQL of the application.
+    is_raw: Cell<bool>,
 }
 
 fn not_supported() -> Exception {
@@ -185,11 +194,16 @@ fn and(earlier: Option<SqlExpression>, condition: SqlExpression) -> SqlExpressio
 
 impl<'a> QueryTranslator<'a> {
     pub(crate) fn new(provider: &'a dyn IRelationalProvider, model: &'a RelationalModel) -> Self {
-        Self { provider, model, aliases: RefCell::default(), subqueries: Cell::new(0) }
+        Self { provider, model, aliases: RefCell::default(), subqueries: Cell::new(0), is_raw: Cell::new(false) }
     }
 
     /// The statement for a query without a key.
     pub(crate) fn translate(&self, query: &Query) -> Result<DbCommand> {
+        if let (true, QueryResultKind::Rows) = (query.operators.is_empty(), &query.result) {
+            if let Some(command) = self.raw_query(&query.source)? {
+                return Ok(command);
+            }
+        }
         let mut select = self.select(query)?;
         let one = SqlExpression::raw("1");
         let count = SqlExpression::raw("COUNT(*)");
@@ -235,31 +249,168 @@ impl<'a> QueryTranslator<'a> {
             }
             _ => return Err(not_supported()),
         };
+        self.command(parts, columns)
+    }
+
+    fn command(&self, mut parts: Vec<Part>, columns: Arc<[DbType]>) -> Result<DbCommand> {
         parts.push(text(";"));
         let rendered = render(&parts, self.provider)?;
-        let masked_text = rendered.masked_text.map(Into::into);
-        Ok(DbCommand { text: rendered.text.into(), masked_text, parameters: rendered.parameters, columns })
+        Ok(DbCommand {
+            masked_text: rendered.masked_text.map(Into::into),
+            parameters: rendered.parameters,
+            columns,
+            is_raw: self.is_raw.get(),
+            ..DbCommand::new(rendered.text)
+        })
+    }
+
+    /// The SQL of the application as it is, or `None` for a table.
+    fn raw_query(&self, source: &QuerySource) -> Result<Option<DbCommand>> {
+        let (names, sql): (Vec<Arc<str>>, _) = match source {
+            QuerySource::EntitySql(entity_type, sql) => {
+                let properties = entity_type.properties().iter();
+                (properties.map(|p| self.provider.column_name(entity_type, p).into()).collect(), sql)
+            }
+            QuerySource::ColumnSql(columns, sql) => (columns.iter().map(|c| c.name.into()).collect(), sql),
+            _ => return Ok(None),
+        };
+        let columns = source.columns().iter().map(|c| c.db_type).collect();
+        Ok(Some(DbCommand { columns, column_names: Some(names.into()), ..raw_command(sql, self.provider)? }))
+    }
+
+    /// `VisitDelete`: the statement that deletes the rows of the target that
+    /// the query returns.
+    pub(crate) fn translate_delete(&self, query: &Query, target: &ExecuteTarget) -> Result<DbCommand> {
+        let select = self.select_rows(query)?;
+        let table = self.model.table(&target.entity_type);
+        let mut parts = vec![text("DELETE FROM ")];
+        let is_direct =
+            select.joins.is_empty() && !select.is_reduced() && matches!(select.from.source, Source::Table(_));
+        if is_direct {
+            self.append_table(&mut parts, &select.from, &UsedColumns::default(), 0)?;
+            if let Some(predicate) = &select.predicate {
+                parts.push(text("\nWHERE "));
+                parts.extend_from_slice(&predicate.parts);
+            }
+        } else {
+            let key = target.key.as_ref().ok_or_else(|| keyless(target, "execute_delete_async"))?;
+            let alias = self.unique_alias(&table_alias(table.name()));
+            let delimited = self.delimit(&alias);
+            let columns: Vec<_> = target.entity_type.key_properties().map(|p| &table.columns[p.index()]).collect();
+            let columns: Vec<_> = columns.iter().map(|c| format!("{delimited}.{c}")).collect();
+            let columns = columns.join(", ");
+            // One value doesn't need the parentheses of a row value.
+            let columns = if key.len() == 1 { columns } else { format!("({columns})") };
+            parts.push(Part::Text(
+                format!("{} AS {delimited}\nWHERE {columns} IN (\n    ", table.delimited_name).into(),
+            ));
+            let keys: Vec<_> = key.iter().map(|column| (&select.row.columns[*column].sql, None)).collect();
+            self.append_select(&mut parts, &select, &keys, 1)?;
+            parts.push(text("\n)"));
+        }
+        self.command(parts, Arc::new([]))
+    }
+
+    /// `VisitUpdate`: the statement that changes the rows of the target that
+    /// the query returns.
+    pub(crate) fn translate_update(
+        &self,
+        query: &Query,
+        target: &ExecuteTarget,
+        setters: &[PropertySetter],
+    ) -> Result<DbCommand> {
+        let mut select = self.select_rows(query)?;
+        let table = self.model.table(&target.entity_type);
+        // The table itself can only be changed where it is one of those in an
+        // inner join, because `UPDATE` has no other.
+        let is_direct = !select.is_reduced() && select.joins.iter().all(|j| j.kind != JoinKind::Left);
+        let alias = select.row.columns[target.column].table_alias.clone().filter(|_| is_direct);
+        let (alias, mut conditions) = match alias {
+            Some(alias) => (alias, Vec::new()),
+            None => {
+                let key = target.key.as_ref().ok_or_else(|| keyless(target, "execute_update_async"))?;
+                let is_subquery = matches!(select.from.source, Source::Subquery(_))
+                    && select.joins.is_empty()
+                    && select.predicate.is_none()
+                    && !select.is_reduced();
+                if !is_subquery {
+                    select = self.push_down(select);
+                }
+                let alias = self.unique_alias(&table_alias(table.name()));
+                let delimited = self.delimit(&alias);
+                let equal = target.entity_type.key_properties().zip(key).map(|(property, column)| {
+                    let own = SqlExpression::raw(format!("{delimited}.{}", table.columns[property.index()]));
+                    own.binary("=", select.row.columns[*column].sql.clone(), Precedence::Comparison)
+                });
+                let equal = equal.collect();
+                (alias, equal)
+            }
+        };
+        let values = setters.iter().map(|s| self.assignment(s, target, &select.row)).collect::<Result<Vec<_>>>()?;
+        conditions.extend(select.joins.iter_mut().filter_map(|j| j.condition.take()));
+        conditions.extend(select.predicate.take());
+        let mut used = UsedColumns::default();
+        values.iter().chain(&conditions).for_each(|sql| used.add(sql));
+
+        let mut parts =
+            vec![Part::Text(format!("UPDATE {} AS {}\nSET ", table.delimited_name, self.delimit(&alias)).into())];
+        for (index, (setter, value)) in setters.iter().zip(values).enumerate() {
+            let separator = if index > 0 { ",\n    " } else { "" };
+            parts.push(Part::Text(format!("{separator}{} = ", table.columns[setter.property]).into()));
+            parts.extend(value.parts);
+        }
+        let others = std::iter::once(&select.from).chain(select.joins.iter().map(|j| &j.table));
+        for (index, other) in others.filter(|t| t.alias != alias).enumerate() {
+            parts.push(text(if index > 0 { ", " } else { "\nFROM " }));
+            self.append_table(&mut parts, other, &used, 0)?;
+        }
+        if let Some(condition) = conditions.into_iter().reduce(SqlExpression::and) {
+            parts.push(text("\nWHERE "));
+            parts.extend(condition.parts);
+        }
+        self.command(parts, Arc::new([]))
+    }
+
+    /// The rows of a query, for a statement to which their order and how often
+    /// they are there makes no difference.
+    fn select_rows(&self, query: &Query) -> Result<Select> {
+        let mut select = self.select(query)?;
+        if !select.is_limited() {
+            select.is_distinct = false;
+            select.orderings.clear();
+        } else if select.is_distinct {
+            // With other columns, other rows would be equal.
+            select = self.push_down(select);
+            select.orderings.clear();
+        }
+        Ok(select)
+    }
+
+    /// The value that a column is set to.
+    fn assignment(&self, setter: &PropertySetter, target: &ExecuteTarget, row: &Row) -> Result<SqlExpression> {
+        let node = &setter.value;
+        match node {
+            // The column tells their type.
+            ExpressionNode::Constant(DbValue::Null, _) => return Ok(SqlExpression::raw("NULL")),
+            ExpressionNode::Constant(value, _) => return Ok(SqlExpression::parameter(value.clone())),
+            _ => {}
+        }
+        let column_type = target.entity_type.properties()[setter.property].column_type();
+        let value = match has_type(node) {
+            true => self.value(node, row)?,
+            false => self.alternatives(node, row, column_type)?,
+        };
+        let source_type = match has_type(node) {
+            true => self.column_type(node, row),
+            false => column_type,
+        };
+        let converted = self.provider.translate_assignment(&value, node.db_type(&row.infos), source_type, column_type);
+        Ok(converted.unwrap_or(value))
     }
 
     /// The rows of a query, without looking at its result.
     fn select(&self, query: &Query) -> Result<Select> {
-        let table = self.model.table(&query.entity_type);
-        let first = table.name().chars().next().filter(|c| c.is_alphabetic());
-        let alias = self.unique_alias(&first.map_or_else(|| "t".to_owned(), |c| c.to_lowercase().to_string()));
-        let delimited_alias = self.delimit(&alias);
-        let infos = QueryColumn::of_entity(&query.entity_type);
-        let columns = infos.iter().zip(&table.columns).map(|(info, name)| {
-            let property = info.property();
-            Column {
-                sql: SqlExpression::raw(format!("{delimited_alias}.{name}")),
-                name: property.map(|p| self.provider.column_name(&query.entity_type, p).to_owned()),
-                can_be_undefined: false,
-                is_computed: false,
-                column_type: property.and_then(|p| p.column_type()).map(str::to_owned),
-            }
-        });
-        let row = Row { columns: columns.collect(), infos };
-        let from = TableReference { source: Source::Table(table.delimited_name.clone()), alias };
+        let (from, row) = self.source(&query.source)?;
         let mut select = Select::new(from, row);
         for operator in &query.operators {
             select = self.apply(select, operator)?;
@@ -270,6 +421,47 @@ impl<'a> QueryTranslator<'a> {
             }
         }
         Ok(select)
+    }
+
+    fn source(&self, source: &QuerySource) -> Result<(TableReference, Row)> {
+        let infos = source.columns();
+        let (entity_type, sql) = match source {
+            QuerySource::Table(entity_type) => (Some(entity_type), None),
+            QuerySource::EntitySql(entity_type, sql) => (Some(entity_type), Some(sql)),
+            QuerySource::ColumnSql(_, sql) => (None, Some(sql)),
+            _ => return Err(not_supported()),
+        };
+        let table = entity_type.map(|t| self.model.table(t));
+        let alias = self.unique_alias(&table.map_or_else(|| "s".to_owned(), |t| table_alias(t.name())));
+        let delimited_alias = self.delimit(&alias);
+        let columns = infos.iter().enumerate().map(|(index, info)| {
+            let property = info.property();
+            let (name, delimited_name) = match (source, entity_type, table, property) {
+                (_, Some(entity_type), Some(table), Some(property)) => {
+                    (self.provider.column_name(entity_type, property), table.columns[index].clone())
+                }
+                (QuerySource::ColumnSql(columns, _), ..) => (columns[index].name, self.delimit(columns[index].name)),
+                _ => return Err(not_supported()),
+            };
+            Ok(Column {
+                sql: SqlExpression::raw(format!("{delimited_alias}.{delimited_name}")),
+                name: Some(name.to_owned()),
+                can_be_undefined: false,
+                is_computed: sql.is_some(),
+                column_type: property.and_then(|p| p.column_type()).map(str::to_owned),
+                table_alias: sql.is_none().then(|| alias.clone()),
+            })
+        });
+        let columns = columns.collect::<Result<_>>()?;
+        let source = match (sql, table) {
+            (Some(sql), _) => {
+                self.is_raw.set(true);
+                Source::Sql(composable_sql(sql)?)
+            }
+            (None, Some(table)) => Source::Table(table.delimited_name.clone()),
+            _ => return Err(not_supported()),
+        };
+        Ok((TableReference { source, alias }, Row { infos, columns }))
     }
 
     fn apply(&self, mut select: Select, operator: &QueryOperator) -> Result<Select> {
@@ -372,6 +564,7 @@ impl<'a> QueryTranslator<'a> {
                 can_be_undefined: false,
                 is_computed: true,
                 column_type: None,
+                table_alias: None,
             };
             columns.push(SubqueryColumn { sql: sql.clone(), needs_alias: name != Some(&unique), name: unique });
             column
@@ -430,6 +623,7 @@ impl<'a> QueryTranslator<'a> {
             can_be_undefined: self.is_undefined_null(node, row),
             is_computed: true,
             column_type: self.column_type(node, row).map(str::to_owned),
+            table_alias: None,
         })
     }
 
@@ -615,6 +809,12 @@ impl<'a> QueryTranslator<'a> {
         let alias = self.delimit(&table.alias);
         match &table.source {
             Source::Table(name) => parts.push(Part::Text(format!("{name} AS {alias}").into())),
+            Source::Sql(sql) => {
+                let new_line = format!("\n{}", "    ".repeat(depth));
+                parts.push(Part::Text(format!("({new_line}    ").into()));
+                parts.extend_from_slice(sql);
+                parts.push(Part::Text(format!("{new_line}) AS {alias}").into()));
+            }
             Source::Subquery(subquery) => {
                 let new_line = format!("\n{}", "    ".repeat(depth));
                 parts.push(Part::Text(format!("({new_line}    ").into()));
@@ -718,7 +918,7 @@ impl<'a> QueryTranslator<'a> {
             (Some(selector), Aggregate::Min | Aggregate::Max) => self.column_type(selector, row).map(str::to_owned),
             _ => None,
         };
-        Ok(Column { sql, name: None, can_be_undefined, is_computed: true, column_type })
+        Ok(Column { sql, name: None, can_be_undefined, is_computed: true, column_type, table_alias: None })
     }
 
     /// The condition `node`, or its opposite. In C#, a condition is true or
@@ -1025,6 +1225,8 @@ impl<'a> QueryTranslator<'a> {
             Method::ToLower => SqlExpression::function("LOWER", [next()?]),
             Method::ToUpper => SqlExpression::function("UPPER", [next()?]),
             Method::Trim => SqlExpression::function("TRIM", [next()?]),
+            Method::TrimStart => SqlExpression::function("LTRIM", [next()?]),
+            Method::TrimEnd => SqlExpression::function("RTRIM", [next()?]),
             Method::Like => {
                 let sql = next()?.binary("LIKE", next()?, Precedence::Comparison);
                 match next() {
@@ -1040,6 +1242,81 @@ impl<'a> QueryTranslator<'a> {
                 )));
             }
         })
+    }
+}
+
+/// The alias of a table, without a number.
+fn table_alias(name: &str) -> String {
+    let first = name.chars().next().filter(|c| c.is_alphabetic());
+    first.map_or_else(|| "t".to_owned(), |c| c.to_lowercase().to_string())
+}
+
+fn keyless(target: &ExecuteTarget, operation: &str) -> Exception {
+    // RelationalStrings.ExecuteOperationOnKeylessEntityTypeWithUnsupportedOperator
+    Exception::invalid_operation(format!(
+        "The operation '{operation}' cannot be performed on keyless entity type '{}', since it contains an operator \
+         not natively supported by the database provider.",
+        target.entity_type.name()
+    ))
+}
+
+/// `RawSqlCommandBuilder.Build`: a statement of the application, without the
+/// columns that it returns.
+pub(crate) fn raw_command(sql: &FormattableSql, provider: &dyn IRelationalProvider) -> Result<DbCommand> {
+    let rendered = render(&raw_parts(sql)?, provider)?;
+    Ok(DbCommand { parameters: rendered.parameters, is_raw: true, ..DbCommand::new(rendered.text) })
+}
+
+fn raw_parts(sql: &FormattableSql) -> Result<Vec<Part>> {
+    // An argument that is there twice is one parameter.
+    let arguments: Vec<_> = sql.arguments().iter().map(|value| Arc::new(value.clone())).collect();
+    let parts = sql.parts()?.into_iter().map(|part| match part {
+        SqlPart::Text(text) => Part::Text(text.into_owned().into()),
+        SqlPart::Argument(index) => Part::Parameter(arguments[index].clone()),
+    });
+    Ok(parts.collect())
+}
+
+/// `CheckComposableSql`: SQL of the application for a subquery.
+fn composable_sql(sql: &FormattableSql) -> Result<Vec<Part>> {
+    let mut parts = raw_parts(sql)?;
+    let start = match parts.first() {
+        Some(Part::Text(text)) => skip_comments(text),
+        _ => "",
+    };
+    let is_select = ["SELECT", "WITH"].iter().any(|keyword| {
+        let rest = start
+            .get(keyword.len()..)
+            .filter(|_| start.as_bytes()[..keyword.len()].eq_ignore_ascii_case(keyword.as_bytes()));
+        rest.is_some_and(|r| r.starts_with(char::is_whitespace) || r.starts_with("--") || r.starts_with("/*"))
+    });
+    if !is_select {
+        // RelationalStrings.FromSqlNonComposable
+        return Err(Exception::invalid_operation(
+            "'from_sql' or 'sql_query' was called with non-composable SQL and with a query composing over it. Read the \
+             rows first, and do the rest in memory.",
+        ));
+    }
+    // A subquery can't end with one.
+    if let Some(Part::Text(text)) = parts.last_mut() {
+        let length = text.trim_end_matches(|c: char| c == ';' || c.is_whitespace()).len();
+        text.to_mut().truncate(length);
+    }
+    Ok(parts)
+}
+
+/// The rest of a statement after white space and comments.
+fn skip_comments(sql: &str) -> &str {
+    let mut rest = sql.trim_start();
+    loop {
+        let end = if rest.starts_with("--") {
+            rest.find('\n').map(|i| i + 1)
+        } else if rest.starts_with("/*") {
+            rest.find("*/").map(|i| i + 2)
+        } else {
+            return rest;
+        };
+        rest = end.map_or("", |end| rest[end..].trim_start());
     }
 }
 

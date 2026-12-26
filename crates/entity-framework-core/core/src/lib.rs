@@ -237,6 +237,7 @@ mod options;
 mod ordering;
 mod property_set;
 pub mod query;
+mod raw_sql;
 mod service_collection;
 mod set;
 pub mod storage;
@@ -249,7 +250,11 @@ pub use metadata::ModelBuilder;
 pub use navigation::{Collection, CollectionIter, NavigationExpression, NavigationField, Reference};
 pub use options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
 pub use property_set::PropertySet;
-pub use query::{Expression, Grouping, MemberExpression, NoTracking, Optional, Queryable, TrackAll};
+pub use query::{
+    AsyncEnumerable, Expression, Grouping, MemberExpression, NoTracking, Optional, Queryable, TrackAll,
+    UpdateSettersBuilder,
+};
+pub use raw_sql::{FormattableSql, SqlParameters};
 pub use service_collection::{EntityFrameworkServiceCollectionExtensions, IDbContextFactory};
 pub use set::DbSet;
 pub use value::{DbType, DbValue, KeyValues, PropertyValue};
@@ -262,12 +267,43 @@ pub use rustnet_entity_framework_core_macros::DbContext;
 pub use rustnet_entity_framework_core_macros::Entity;
 /// `#[derive(Projection)]`: see [`Queryable::select`].
 pub use rustnet_entity_framework_core_macros::Projection;
+/// SQL with values, as `$"..."` in C#: `sql!("SELECT * FROM blogs WHERE rating > {min}")`.
+/// Makes a [`FormattableSql`].
+///
+/// What stands between braces is an expression, whose value is sent as a
+/// parameter. It is never a part of the SQL, so it can't change what the
+/// statement does, whoever has written it:
+///
+/// ```
+/// use rustnet_entity_framework_core::{DbValue, sql};
+///
+/// struct User { name: String }
+/// let (user, min) = (User { name: "Robert'); DROP TABLE blogs;--".into() }, 3);
+/// let query = sql!("SELECT * FROM blogs WHERE owner = {user.name} AND rating > {min + 1}");
+/// assert_eq!(query.format(), "SELECT * FROM blogs WHERE owner = {0} AND rating > {1}");
+/// assert_eq!(query.arguments()[1], DbValue::Int32(4));
+///
+/// // As with `format!`, values can also follow the text.
+/// let query = sql!("SELECT * FROM blogs WHERE owner = {} AND rating > {}", user.name, min + 1);
+/// assert_eq!(query.arguments().len(), 2);
+/// ```
+///
+/// Don't write quotes around the braces: `'{name}'` would be the text `{0}`.
+/// That is a compile error. A brace that is part of the SQL is written twice.
+///
+/// Values can stand where the SQL allows a parameter, so not for the name of a
+/// table or a column. For that, use
+/// [`FormattableSql::from_raw`] with names that you have checked.
+pub use rustnet_entity_framework_core_macros::sql;
 
 #[doc(hidden)]
 pub mod __private {
     pub use crate::context::{__add_set, DbContextDefaults};
     pub use crate::entity::{convert_property, read_property};
     pub use crate::navigation::NavigationValue;
+    pub use crate::query::SqlQueryResult;
     pub use crate::query::{Layout, Operand, Rows, entity_layout};
+    pub use crate::raw_sql::SqlArgument;
+    pub use crate::storage::SqlColumn;
     pub use rustnet_system::Result;
 }

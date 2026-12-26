@@ -2,12 +2,13 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use rustnet_entity_framework_core::storage::DatabaseFuture;
+use rustnet_entity_framework_core::storage::{DatabaseFuture, IRowReader};
 use rustnet_entity_framework_core_relational::storage::{
-    BatchKind, DbBatch, DbBatchResult, DbConnection, ExecuteFuture,
+    BatchKind, DbBatch, DbBatchResult, DbConnection, ExecuteFuture, failed_reader, open_reader,
 };
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
@@ -15,6 +16,7 @@ use rustnet_threading::CancellationToken;
 use crate::connection_string::NpgsqlConnectionStringBuilder;
 use crate::connector::Target;
 use crate::pool::{Lease, Pool};
+use crate::reader::{NpgsqlDataReader, ReaderGuard};
 use crate::session::Cancellation;
 
 /// `NpgsqlConnection`: a connection to a PostgreSQL database. Contexts create
@@ -171,6 +173,10 @@ impl NpgsqlConnection {
     }
 }
 
+fn not_open() -> Exception {
+    Exception::invalid_operation("Connection is not open")
+}
+
 /// Cancels a batch when the future that waits for it is dropped.
 struct CancelOnDrop(Arc<Cancellation>);
 
@@ -225,12 +231,30 @@ impl DbConnection for NpgsqlConnection {
                 if batch.kind == BatchKind::Rollback {
                     return DbBatchResult::default(); // closing has rolled it back
                 }
-                return DbBatchResult::failed(Exception::invalid_operation("Connection is not open"));
+                return DbBatchResult::failed(not_open());
             };
+            if lease.session.has_reader.load(Ordering::Acquire) {
+                return DbBatchResult::failed(open_reader());
+            }
             let cancellation = CancelOnDrop(Arc::default());
             let target = cancellation.0.clone();
             let _registration = token.register(move || target.cancel());
             lease.session.execute(batch, cancellation.0.clone()).await
+        })
+    }
+
+    fn execute_reader(&self, batch: Arc<DbBatch>, token: &CancellationToken) -> Box<dyn IRowReader> {
+        let lease = self.inner.state.lock().lease.clone();
+        let Some(lease) = lease else { return failed_reader(not_open()) };
+        let Some(guard) = ReaderGuard::new(lease) else { return failed_reader(open_reader()) };
+        let cancellation = Arc::<Cancellation>::default();
+        let target = cancellation.clone();
+        Box::new(NpgsqlDataReader {
+            is_in_transaction: batch.transaction.is_some(),
+            messages: guard.0.session.read(batch, cancellation.clone()),
+            _registration: token.register(move || target.cancel()),
+            cancellation,
+            guard,
         })
     }
 

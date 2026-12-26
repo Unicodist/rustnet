@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use rustnet_entity_framework_core::metadata::Model;
 use rustnet_entity_framework_core::storage::{
-    DatabaseFuture, IDatabase, IDatabaseProvider, IDbContextTransaction, KeyPropagator, Query, SaveResult, UpdateEntry,
+    DatabaseFuture, ExecuteTarget, IDatabase, IDatabaseProvider, IDbContextTransaction, IRowReader, KeyPropagator,
+    PropertySetter, Query, QuerySource, SaveResult, UpdateEntry,
 };
 use rustnet_entity_framework_core::{CoreOptions, DbValue};
 use rustnet_system::Result;
@@ -111,17 +112,16 @@ impl RelationalDatabase {
     }
 
     fn query_command(&self, query: &Query) -> Result<DbCommand> {
-        match &query.key {
-            Some(key) => {
-                let table = self.model.table(&query.entity_type);
+        match (&query.key, &query.source) {
+            (Some(key), QuerySource::Table(entity_type)) => {
+                let table = self.model.table(entity_type);
                 Ok(DbCommand {
-                    text: table.select_by_key.clone(),
-                    masked_text: None,
                     parameters: key.clone(),
                     columns: table.column_types.clone(),
+                    ..DbCommand::new(table.select_by_key.clone())
                 })
             }
-            None => QueryTranslator::new(self.provider(), &self.model).translate(query),
+            _ => QueryTranslator::new(self.provider(), &self.model).translate(query),
         }
     }
 
@@ -141,6 +141,24 @@ impl RelationalDatabase {
         let _lease = self.connection.open(token).await?;
         let transaction = self.connection.current_transaction().map(|t| t.id());
         self.connection.execute_command(command, BatchKind::Query, transaction, token).await
+    }
+
+    async fn read(&self, query: &Query, token: &CancellationToken) -> Result<Box<dyn IRowReader>> {
+        let command = self.query_command(query)?;
+        let lease = self.connection.open(token).await?;
+        let transaction = self.connection.current_transaction().map(|t| t.id());
+        Ok(Box::new(self.connection.execute_reader(command, lease, transaction, token)))
+    }
+
+    /// `ExecuteNonQuery()`: the number of rows that a statement has changed.
+    pub(crate) async fn execute(&self, command: DbCommand, token: &CancellationToken) -> Result<usize> {
+        let _lease = self.connection.open(token).await?;
+        let transaction = self.connection.current_transaction().map(|t| t.id());
+        let mut result = self.connection.execute(vec![command], BatchKind::Update, transaction, token).await;
+        match result.error {
+            Some(error) => Err(error),
+            None => Ok(result.results.pop().unwrap_or_default().rows_affected),
+        }
     }
 
     /// `BatchExecutor.Execute`
@@ -256,6 +274,36 @@ impl RelationalDatabase {
 impl IDatabase for RelationalDatabase {
     fn query<'a>(&'a self, query: &'a Query, token: &'a CancellationToken) -> DatabaseFuture<'a, Vec<Vec<DbValue>>> {
         Box::pin(self.query(query, token))
+    }
+
+    fn read<'a>(&'a self, query: &'a Query, token: &'a CancellationToken) -> DatabaseFuture<'a, Box<dyn IRowReader>> {
+        Box::pin(self.read(query, token))
+    }
+
+    fn execute_delete<'a>(
+        &'a self,
+        query: &'a Query,
+        target: &'a ExecuteTarget,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, usize> {
+        Box::pin(async move {
+            let command = QueryTranslator::new(self.provider(), &self.model).translate_delete(query, target)?;
+            self.execute(command, token).await
+        })
+    }
+
+    fn execute_update<'a>(
+        &'a self,
+        query: &'a Query,
+        target: &'a ExecuteTarget,
+        setters: &'a [PropertySetter],
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, usize> {
+        Box::pin(async move {
+            let command =
+                QueryTranslator::new(self.provider(), &self.model).translate_update(query, target, setters)?;
+            self.execute(command, token).await
+        })
     }
 
     fn query_string(&self, query: &Query) -> Result<String> {
