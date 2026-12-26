@@ -1,5 +1,5 @@
 //! A game that keeps its state in a cookie which players can't read or change:
-//! `cargo run --example web_api_cookies --features aspnetcore-data-protection`,
+//! `cargo run --example web_api_cookies --features aspnetcore`,
 //! then open <http://localhost:5000> and reload it.
 
 use rustnet::prelude::*;

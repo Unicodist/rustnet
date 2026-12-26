@@ -515,6 +515,7 @@ async fn map_controllers_finds_them_all() {
 
     let get = endpoints.iter().find(|endpoint| endpoint.display_name() == "controllers::TodosController::get").unwrap();
     let metadata = get.metadata();
+    assert!(metadata.get_metadata::<DisableCookieRedirectMetadata>().is_some());
     let tags: Vec<_> = metadata.get_ordered_metadata::<TagsMetadata>().map(|tags| tags.0[0].as_str()).collect();
     assert_eq!(tags, ["all", "todo"]);
     assert_eq!(metadata.get_metadata::<Marker>(), Some(&Marker("get")));

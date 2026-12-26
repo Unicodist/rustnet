@@ -39,7 +39,7 @@ impl fmt::Debug for AuthenticationScheme {
 /// `AuthenticationOptions`: which scheme to use when none is named. The
 /// `default_*_scheme`s fall back to [`default_scheme`](Self::default_scheme),
 /// and that to the only scheme there is.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AuthenticationOptions {
     /// `DefaultScheme`
     pub default_scheme: Option<String>,
@@ -50,7 +50,30 @@ pub struct AuthenticationOptions {
     /// `DefaultForbidScheme`: refuses a user who lacks permission. Falls
     /// back to the challenge scheme.
     pub default_forbid_scheme: Option<String>,
+    /// `DefaultSignInScheme`: remembers who signed in.
+    pub default_sign_in_scheme: Option<String>,
+    /// `DefaultSignOutScheme`: forgets who signed in. Falls back to the
+    /// sign-in scheme.
+    pub default_sign_out_scheme: Option<String>,
+    /// `RequireAuthenticatedSignIn`: whether only an identity with an
+    /// authentication type can sign in. True by default.
+    pub require_authenticated_sign_in: bool,
     schemes: Vec<Arc<AuthenticationScheme>>,
+}
+
+impl Default for AuthenticationOptions {
+    fn default() -> Self {
+        Self {
+            default_scheme: None,
+            default_authenticate_scheme: None,
+            default_challenge_scheme: None,
+            default_forbid_scheme: None,
+            default_sign_in_scheme: None,
+            default_sign_out_scheme: None,
+            require_authenticated_sign_in: true,
+            schemes: Vec::new(),
+        }
+    }
 }
 
 impl AuthenticationOptions {
@@ -76,6 +99,14 @@ impl AuthenticationOptions {
 
     pub(crate) fn forbid_scheme(&self) -> Option<&str> {
         self.default_forbid_scheme.as_deref().or_else(|| self.challenge_scheme())
+    }
+
+    pub(crate) fn sign_in_scheme(&self) -> Option<&str> {
+        self.default_or(&self.default_sign_in_scheme)
+    }
+
+    pub(crate) fn sign_out_scheme(&self) -> Option<&str> {
+        self.default_sign_out_scheme.as_deref().or_else(|| self.sign_in_scheme())
     }
 }
 

@@ -64,6 +64,8 @@ members = [
     "crates/aspnetcore/data-protection",
     "crates/aspnetcore/authorization",
     "crates/aspnetcore/authentication-jwt-bearer",
+    "crates/aspnetcore/authentication-cookies",
+    "crates/aspnetcore/cookie-policy",
     "crates/aspnetcore/test-host",
     "crates/aspnetcore/mvc-testing",
     "crates/desktop",
@@ -150,6 +152,8 @@ rustnet-aspnetcore-authentication = { path = "crates/aspnetcore/authentication",
 rustnet-aspnetcore-authorization = { path = "crates/aspnetcore/authorization", version = "0.1.0" }
 rustnet-aspnetcore-data-protection = { path = "crates/aspnetcore/data-protection", version = "0.1.0" }
 rustnet-aspnetcore-authentication-jwt-bearer = { path = "crates/aspnetcore/authentication-jwt-bearer", version = "0.1.0" }
+rustnet-aspnetcore-authentication-cookies = { path = "crates/aspnetcore/authentication-cookies", version = "0.1.0" }
+rustnet-aspnetcore-cookie-policy = { path = "crates/aspnetcore/cookie-policy", version = "0.1.0" }
 rustnet-aspnetcore-test-host = { path = "crates/aspnetcore/test-host", version = "0.1.0" }
 rustnet-aspnetcore-mvc-testing = { path = "crates/aspnetcore/mvc-testing", version = "0.1.0" }
 rustnet-desktop = { path = "crates/desktop", version = "0.1.0" }

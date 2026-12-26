@@ -6,7 +6,8 @@ use crate::matcher::{Matcher, Route};
 use crate::{RouteOptions, RoutePattern};
 use parking_lot::Mutex;
 use rustnet_aspnetcore_http::{
-    CorsMetadata, CorsPolicyMetadata, Endpoint, EndpointMetadataCollection, RequestDelegate,
+    AllowCookieRedirectAttribute, CorsMetadata, CorsPolicyMetadata, DisableCookieRedirectMetadata, Endpoint,
+    EndpointMetadataCollection, RequestDelegate,
 };
 use rustnet_extensions_dependency_injection_abstractions::IServiceProvider;
 use rustnet_system::{Exception, Result};
@@ -203,6 +204,20 @@ pub trait EndpointConventionBuilderExtensions: IEndpointConventionBuilder {
         self.with_metadata(TagsMetadata(tags.into_iter().map(Into::into).collect()))
     }
 
+    /// `DisableCookieRedirect()`: to a request that must sign in first,
+    /// cookie authentication answers with 401 (or 403) here, instead of
+    /// redirecting to the login page. Endpoints that read or return JSON
+    /// have this already.
+    fn disable_cookie_redirect(&self) -> &Self {
+        self.with_metadata(DisableCookieRedirectMetadata)
+    }
+
+    /// `AllowCookieRedirect()`: redirects to the login page, also from an
+    /// endpoint that reads or returns JSON.
+    fn allow_cookie_redirect(&self) -> &Self {
+        self.with_metadata(AllowCookieRedirectAttribute)
+    }
+
     /// `WithDisplayName(displayName)`: the name in logs and errors.
     fn with_display_name(&self, name: impl Into<String>) -> &Self {
         self.conventions().state.lock().display_name = Some(name.into());
@@ -299,7 +314,11 @@ impl EndpointRoutes {
         order: i32,
         handler: H,
     ) -> RouteHandlerBuilder {
-        self.add_entry(pattern, methods, order, Ok(handler_factory(handler)), H::BODY_PARAMETERS)
+        let endpoint = self.add_entry(pattern, methods, order, Ok(handler_factory(handler)), H::BODY_PARAMETERS);
+        if H::JSON {
+            endpoint.disable_cookie_redirect();
+        }
+        endpoint
     }
 
     fn add_entry(

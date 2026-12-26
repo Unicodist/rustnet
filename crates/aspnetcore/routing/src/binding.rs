@@ -114,6 +114,10 @@ pub trait IBindableFromHttpContext: Sized + Send {
     /// Whether binding reads the request body, which only one parameter can.
     const READS_BODY: bool = false;
 
+    /// Whether the body is JSON.
+    #[doc(hidden)]
+    const READS_JSON: bool = false;
+
     /// `BindAsync(context, parameter)`
     fn bind_async(binder: &mut ParameterBinder<'_>) -> impl Future<Output = Result<Self>> + Send;
 }
@@ -261,6 +265,7 @@ async fn read_body<T: DeserializeOwned>(binder: &mut ParameterBinder<'_>) -> Res
 
 impl<T: DeserializeOwned + Send> IBindableFromHttpContext for FromBody<T> {
     const READS_BODY: bool = true;
+    const READS_JSON: bool = true;
 
     async fn bind_async(binder: &mut ParameterBinder<'_>) -> Result<Self> {
         read_body(binder).await?.map(Self).ok_or_else(|| {
@@ -274,6 +279,7 @@ impl<T: DeserializeOwned + Send> IBindableFromHttpContext for FromBody<T> {
 
 impl<T: DeserializeOwned + Send> IBindableFromHttpContext for Option<FromBody<T>> {
     const READS_BODY: bool = true;
+    const READS_JSON: bool = true;
 
     async fn bind_async(binder: &mut ParameterBinder<'_>) -> Result<Self> {
         Ok(read_body(binder).await?.map(FromBody))
@@ -341,6 +347,10 @@ pub trait IRouteHandler<Marker>: Send + Sync + 'static {
     /// How many parameters read the request body.
     #[doc(hidden)]
     const BODY_PARAMETERS: usize;
+
+    /// Whether the endpoint reads or returns JSON.
+    #[doc(hidden)]
+    const JSON: bool;
 
     /// `RequestDelegateFactory.Create(handler)`
     fn into_request_delegate(self) -> RequestDelegate
@@ -431,6 +441,7 @@ macro_rules! handlers {
             $($parameter: IBindableFromHttpContext + 'static,)*
         {
             const BODY_PARAMETERS: usize = 0 $(+ $parameter::READS_BODY as usize)*;
+            const JSON: bool = Returned::IS_JSON $(|| $parameter::READS_JSON)*;
 
             fn create_request_delegate(self: Arc<Self>, build: &EndpointBuild<'_>) -> RequestDelegate {
                 let handler = self;
@@ -446,6 +457,7 @@ macro_rules! handlers {
             $($parameter: IBindableFromHttpContext + 'static,)*
         {
             const BODY_PARAMETERS: usize = 0 $(+ $parameter::READS_BODY as usize)*;
+            const JSON: bool = <Returned::Output as IResult>::IS_JSON $(|| $parameter::READS_JSON)*;
 
             fn create_request_delegate(self: Arc<Self>, build: &EndpointBuild<'_>) -> RequestDelegate {
                 let handler = self;

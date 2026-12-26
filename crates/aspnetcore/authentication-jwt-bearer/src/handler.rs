@@ -1,13 +1,14 @@
 //! `JwtBearerHandler`
 
-use crate::events::{ChallengeDetails, raise};
+use crate::events::ChallengeDetails;
 use crate::{
     AuthenticationFailedContext, ForbiddenContext, JsonWebTokenHandler, JwtBearerChallengeContext, JwtBearerOptions,
     MessageReceivedContext, SecurityTokenError, SecurityTokenExceptionExt, TokenValidatedContext,
 };
+use rustnet_aspnetcore_authentication::events::raise;
 use rustnet_aspnetcore_authentication::{
     AuthenticateResult, AuthenticationHandler, AuthenticationHandlerContext, AuthenticationProperties,
-    AuthenticationTicket,
+    AuthenticationSchemeOptions, AuthenticationTicket,
 };
 use rustnet_aspnetcore_http::StatusCodes;
 use rustnet_extensions_dependency_injection_abstractions::Injectable;
@@ -24,6 +25,10 @@ type Context = AuthenticationHandlerContext<JwtBearerOptions>;
 
 impl AuthenticationHandler for JwtBearerHandler {
     type Options = JwtBearerOptions;
+
+    fn scheme_options(options: &JwtBearerOptions) -> Option<&AuthenticationSchemeOptions> {
+        Some(options)
+    }
 
     async fn handle_authenticate_async(&self, context: &Context) -> Result<AuthenticateResult> {
         let options = context.options();

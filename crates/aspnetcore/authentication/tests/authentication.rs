@@ -262,3 +262,259 @@ fn mistakes_are_reported_at_the_start() {
     };
     assert_eq!(try_start(twice, use_it).err().unwrap().message(), "Scheme already exists: A");
 }
+
+/// Says what it is asked to do in the `X-Result` header.
+#[derive(Injectable)]
+struct NamedHandler {}
+
+impl NamedHandler {
+    fn say(context: &AuthenticationHandlerContext<PolicySchemeOptions>, what: &str) -> Result<()> {
+        let response = context.http_context().response();
+        response.headers().append("X-Result", &format!("{} {what}", context.scheme().name()))
+    }
+}
+
+impl AuthenticationHandler for NamedHandler {
+    type Options = PolicySchemeOptions;
+
+    fn scheme_options(options: &PolicySchemeOptions) -> Option<&AuthenticationSchemeOptions> {
+        Some(options)
+    }
+
+    async fn handle_authenticate_async(
+        &self,
+        context: &AuthenticationHandlerContext<PolicySchemeOptions>,
+    ) -> Result<AuthenticateResult> {
+        let scheme = context.scheme().name();
+        let user = ClaimsIdentity::new([Claim::new(ClaimTypes::NAME, scheme)], "Test");
+        Ok(AuthenticateResult::success(AuthenticationTicket::new(user.into(), scheme)))
+    }
+
+    async fn handle_challenge_async(
+        &self,
+        context: &AuthenticationHandlerContext<PolicySchemeOptions>,
+        _: &AuthenticationProperties,
+    ) -> Result<()> {
+        Self::say(context, "challenge")
+    }
+
+    async fn handle_forbidden_async(
+        &self,
+        context: &AuthenticationHandlerContext<PolicySchemeOptions>,
+        _: &AuthenticationProperties,
+    ) -> Result<()> {
+        Self::say(context, "forbid")
+    }
+
+    async fn handle_sign_in_async(
+        &self,
+        context: &AuthenticationHandlerContext<PolicySchemeOptions>,
+        user: ClaimsPrincipal,
+        properties: AuthenticationProperties,
+    ) -> Result<()> {
+        Self::say(context, &format!("in {} {}", user.name().unwrap_or("-"), properties.is_persistent))
+    }
+
+    async fn handle_sign_out_async(
+        &self,
+        context: &AuthenticationHandlerContext<PolicySchemeOptions>,
+        _: &AuthenticationProperties,
+    ) -> Result<()> {
+        Self::say(context, "out")
+    }
+}
+
+fn ada() -> ClaimsIdentity {
+    ClaimsIdentity::new([Claim::new(ClaimTypes::NAME, "Ada")], "Password")
+}
+
+/// What each operation of the default scheme came to.
+async fn operations(services: impl FnOnce(&mut ServiceCollection)) -> Vec<String> {
+    let app = start(services, |context| async move {
+        let user = context.user().name().unwrap_or("-").to_owned();
+        context.response().headers().append("X-Result", &user)?;
+        context.challenge_async().await?;
+        context.forbid_async().await?;
+        context.sign_in_async(ada()).await?;
+        context.sign_out_async().await
+    });
+    let response = app.send(&[]).await;
+    assert_eq!(response.status(), 200);
+    response.headers().get_all("x-result").iter().map(|value| value.to_str().unwrap().to_owned()).collect()
+}
+
+#[tokio::test]
+async fn schemes_forward_to_others() {
+    let expected = |schemes: [&str; 5]| {
+        let [user, challenge, forbid, sign_in, sign_out] = schemes;
+        let of = |scheme: &str, what: &str| format!("{scheme} {what}");
+        vec![
+            user.to_owned(),
+            of(challenge, "challenge"),
+            of(forbid, "forbid"),
+            of(sign_in, "in Ada false"),
+            of(sign_out, "out"),
+        ]
+    };
+    let with = |configure: fn(&mut PolicySchemeOptions)| {
+        move |services: &mut ServiceCollection| {
+            services
+                .add_authentication_with_scheme("A")
+                .add_scheme::<NamedHandler>("A", configure)
+                .add_scheme::<NamedHandler>("B", |_| {})
+                .add_scheme::<NamedHandler>("C", |_| {});
+        }
+    };
+    assert_eq!(operations(with(|_| {})).await, expected(["A"; 5]));
+    assert_eq!(operations(with(|options| options.forward_default = Some("B".into()))).await, expected(["B"; 5]));
+    // The option of the operation, the selector, the default, itself.
+    let mixed = operations(with(|options| {
+        options.forward_authenticate = Some("A".into());
+        options.forward_challenge = Some("C".into());
+        options.forward_default = Some("B".into());
+        options.set_forward_default_selector(|context| {
+            assert_eq!(context.request().path().value(), "/");
+            None
+        });
+    }));
+    assert_eq!(mixed.await, expected(["A", "C", "B", "B", "B"]));
+    let selected = operations(with(|options| {
+        options.forward_forbid = Some("A".into());
+        options.forward_default = Some("B".into());
+        options.set_forward_default_selector(|_| Some("C".into()));
+    }));
+    assert_eq!(selected.await, expected(["C", "C", "A", "C", "C"]));
+
+    let policy = operations(|services| {
+        services
+            .add_authentication_with_scheme("P")
+            .add_policy_scheme("P", |options| {
+                options.forward_default = Some("A".into());
+                options.forward_sign_in = Some("B".into());
+            })
+            .add_scheme::<NamedHandler>("A", |_| {})
+            .add_scheme::<NamedHandler>("B", |_| {});
+    });
+    assert_eq!(policy.await, expected(["A", "A", "A", "B", "A"]));
+}
+
+/// The error of `run`, for schemes that `services` adds.
+async fn error_of<F, Fut>(services: impl FnOnce(&mut ServiceCollection), run: F) -> String
+where
+    F: Fn(HttpContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    let run = Arc::new(run);
+    let app = try_start(services, |app| {
+        app.run_terminal(move |context: HttpContext| {
+            let run = run.clone();
+            async move {
+                let error = run(context.clone()).await.unwrap_err();
+                context.response().headers().set("X-Result", &error.message())
+            }
+        });
+    });
+    app.unwrap().result(&[]).await
+}
+
+#[tokio::test]
+async fn forwarding_in_circles_fails() {
+    let circle = |services: &mut ServiceCollection| {
+        services
+            .add_authentication()
+            .add_scheme::<NamedHandler>("A", |options| options.forward_default = Some("B".into()))
+            .add_scheme::<NamedHandler>("B", |options| options.forward_default = Some("A".into()));
+    };
+    let none = AuthenticationProperties::new;
+    let expected = "The scheme 'A' forwards to 'B', which forwards back to it.";
+    let run = |context: HttpContext| async move { context.authenticate_async_with_scheme("A").await.map(drop) };
+    assert_eq!(error_of(circle, run).await, expected);
+    let run = move |context: HttpContext| async move { context.challenge_async_with(Some("A"), &none()).await };
+    assert_eq!(error_of(circle, run).await, expected);
+    let run = move |context: HttpContext| async move { context.sign_in_async_with(Some("A"), ada(), none()).await };
+    assert_eq!(error_of(circle, run).await, expected);
+}
+
+#[tokio::test]
+async fn mistakes_in_signing_in() {
+    let header = |services: &mut ServiceCollection| {
+        services.add_authentication().add_scheme::<HeaderHandler>("A", header("X-A"));
+    };
+    let error = error_of(header, |context| async move { context.sign_in_async(ada()).await }).await;
+    assert!(error.contains("'A' is") && error.contains("HeaderHandler' which cannot be used for sign_in_async"));
+    let error = error_of(header, |context| async move { context.sign_out_async().await }).await;
+    assert!(error.contains("cannot be used for sign_out_async"), "{error}");
+
+    let anonymous = |context: HttpContext| async move { context.sign_in_async(ClaimsIdentity::default()).await };
+    let error = error_of(header, anonymous).await;
+    assert!(error.contains("Signing in needs an authenticated identity"), "{error}");
+    let allowed = |services: &mut ServiceCollection| {
+        services
+            .add_authentication_with(|options| options.require_authenticated_sign_in = false)
+            .add_policy_scheme("P", |_| {});
+    };
+    let error = error_of(allowed, anonymous).await;
+    assert!(error.contains("The policy scheme 'P' doesn't say which scheme to forward this to"), "{error}");
+}
+
+#[tokio::test]
+async fn sign_in_and_out_results_and_defaults() {
+    let app = start(
+        |services| {
+            services
+                .add_authentication_with(|options| {
+                    options.default_scheme = Some("A".into());
+                    options.default_sign_in_scheme = Some("B".into());
+                })
+                .add_scheme::<NamedHandler>("A", |_| {})
+                .add_scheme::<NamedHandler>("B", |_| {});
+        },
+        |context| async move {
+            let properties = AuthenticationProperties { is_persistent: true, ..Default::default() };
+            Results::sign_in(ada()).execute_async(context.clone()).await?;
+            // Signing out uses the scheme for signing in.
+            Results::sign_out().execute_async(context.clone()).await?;
+            Results::sign_in_with(ada(), properties.clone(), Some("A")).execute_async(context.clone()).await?;
+            Results::sign_out_with(properties, ["A", "B"]).execute_async(context).await
+        },
+    );
+    let response = app.send(&[]).await;
+    let results: Vec<_> = response.headers().get_all("x-result").iter().collect();
+    assert_eq!(results, ["B in Ada false", "B out", "A in Ada true", "A out", "B out"]);
+}
+
+#[tokio::test]
+async fn the_original_path() {
+    #[derive(Injectable)]
+    struct PathHandler {}
+
+    impl AuthenticationHandler for PathHandler {
+        type Options = ();
+
+        async fn handle_authenticate_async(&self, _: &AuthenticationHandlerContext<()>) -> Result<AuthenticateResult> {
+            Ok(AuthenticateResult::no_result())
+        }
+
+        async fn handle_challenge_async(
+            &self,
+            context: &AuthenticationHandlerContext<()>,
+            _: &AuthenticationProperties,
+        ) -> Result<()> {
+            let (base, path) = (context.original_path_base(), context.original_path());
+            let url = context.build_redirect_uri("/login?a=1");
+            context.http_context().response().headers().set("X-Result", &format!("{base}|{path}|{url}"))
+        }
+    }
+
+    let app = start(
+        |services| {
+            services.add_authentication().add_scheme::<PathHandler>("A", |_| {});
+        },
+        |context| async move {
+            context.request().set_path_base("/app");
+            context.request().set_path("/changed");
+            context.challenge_async().await
+        },
+    );
+    assert_eq!(app.result(&[("Host", "example.com")]).await, "|/|http://example.com/login?a=1");
+}

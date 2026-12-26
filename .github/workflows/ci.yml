@@ -81,7 +81,6 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features aspnetcore-jwt-bearer -- -D warnings
           cargo clippy -p rustnet --no-default-features --features aspnetcore-response-compression -- -D warnings
           cargo clippy -p rustnet-aspnetcore-response-compression --no-default-features -- -D warnings
-          cargo clippy -p rustnet --no-default-features --features aspnetcore-data-protection -- -D warnings
           cargo clippy -p rustnet --no-default-features --features aspnetcore-test-host -- -D warnings
           cargo clippy -p rustnet --no-default-features --features aspnetcore-mvc-testing -- -D warnings
           cargo clippy -p rustnet --no-default-features --features desktop -- -D warnings

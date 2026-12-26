@@ -364,6 +364,27 @@ fn microsoft_asp_net_core_static_files_and_health_checks() -> rustnet::system::R
     Ok(())
 }
 
+#[cfg(feature = "aspnetcore")]
+#[test]
+fn microsoft_asp_net_core_authentication_cookies() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::asp_net_core::authentication::cookies::CookieAuthenticationOptions;
+    use rustnet::microsoft::asp_net_core::cookie_policy::HttpOnlyPolicy;
+    use rustnet::prelude::*;
+
+    let mut builder = WebApplication::create_builder();
+    builder.services.add_data_protection().use_ephemeral_data_protection_provider();
+    builder.authentication().add_cookie_with(|options: &mut CookieAuthenticationOptions| {
+        options.login_path = "/login".into();
+    });
+    builder.services.add_authorization();
+    builder.services.add_cookie_policy(|options| options.http_only = HttpOnlyPolicy::Always);
+    let app = builder.build()?;
+    app.use_cookie_policy();
+    app.map_get("/me", || "me").require_authorization().allow_cookie_redirect();
+    app.map_post("/logout", |context: HttpContext| async move { context.sign_out_async().await });
+    Ok(())
+}
+
 #[cfg(feature = "aspnetcore-response-compression")]
 #[test]
 fn microsoft_asp_net_core_response_compression() -> rustnet::system::Result<()> {

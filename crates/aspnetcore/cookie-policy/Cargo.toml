@@ -1,0 +1,21 @@
+[package]
+name = "rustnet-aspnetcore-cookie-policy"
+description = "Microsoft.AspNetCore.CookiePolicy for rustnet: rules for every cookie an application sets, and consent to cookies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-aspnetcore-http.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+rustnet-extensions-dependency-injection.workspace = true
+http = "1.1"
+tokio = { workspace = true, features = ["rt", "macros"] }

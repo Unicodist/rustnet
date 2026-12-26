@@ -42,6 +42,11 @@ const TEXT: &str = "text/plain; charset=utf-8";
     note = "return text, `Json(value)`, a value from `Results` (such as `Results::ok(value)`), or a `Result` of one of them"
 )]
 pub trait IResult: Send {
+    /// Whether this is JSON, which makes the endpoint one for programs: see
+    /// [`DisableCookieRedirectMetadata`](crate::DisableCookieRedirectMetadata).
+    #[doc(hidden)]
+    const IS_JSON: bool = false;
+
     /// `ExecuteAsync(httpContext)`: writes the response.
     fn execute_async(self, context: HttpContext) -> impl Future<Output = Result<()>> + Send;
 
@@ -96,6 +101,8 @@ impl IResult for &'static str {
 
 /// `Results.Problem(problemDetails)`
 impl IResult for ProblemDetails {
+    const IS_JSON: bool = true;
+
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         Results::problem_with(self).execute_async(context).await
     }
@@ -107,6 +114,8 @@ impl IResult for ProblemDetails {
 
 /// `Results.ValidationProblem(...)`
 impl IResult for HttpValidationProblemDetails {
+    const IS_JSON: bool = true;
+
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         Results::validation_problem_with(self).execute_async(context).await
     }
@@ -117,6 +126,8 @@ impl IResult for HttpValidationProblemDetails {
 }
 
 impl<R: IResult> IResult for Result<R> {
+    const IS_JSON: bool = R::IS_JSON;
+
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         self?.execute_async(context).await
     }
@@ -139,6 +150,8 @@ impl<R: IResult> IResult for Result<R> {
 pub struct Json<T>(pub T);
 
 impl<T: Serialize + Send> IResult for Json<T> {
+    const IS_JSON: bool = true;
+
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         let body = json::serialize(&self.0)?;
         drop(self);
@@ -408,6 +421,8 @@ impl<T> From<HttpResult> for ActionResult<T> {
 }
 
 impl<T: Serialize + Send + 'static> IResult for ActionResult<T> {
+    const IS_JSON: bool = true;
+
     async fn execute_async(self, context: HttpContext) -> Result<()> {
         self.into_http_result()?.execute_async(context).await
     }
@@ -648,6 +663,52 @@ impl Results {
             content_type: Some(content_type.to_owned()),
             ..HttpResult::status(StatusCodes::STATUS_200_OK)
         }
+    }
+
+    /// `Results.LocalRedirect(localUrl)`: 302, but only to this application,
+    /// such as to a return URL that the request names. Any other URL is an
+    /// error. `~/` stands for the application's base path.
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_http::Results;
+    ///
+    /// assert!(Results::is_local_url("/orders?page=2"));
+    /// assert!(!Results::is_local_url("https://evil.example"));
+    /// assert!(!Results::is_local_url("//evil.example"));
+    /// ```
+    pub fn local_redirect(local_url: impl Into<String>) -> HttpResult {
+        Self::local_redirect_with(local_url, false, false)
+    }
+
+    /// `Results.LocalRedirect(localUrl, permanent, preserveMethod)`: 301,
+    /// 302, 307 or 308.
+    pub fn local_redirect_with(local_url: impl Into<String>, permanent: bool, preserve_method: bool) -> HttpResult {
+        let url = local_url.into();
+        HttpResult::new(move |context| async move {
+            if !Self::is_local_url(&url) {
+                return Err(Exception::invalid_operation(
+                    "The supplied URL is not local. A URL with an absolute path is considered local if it does not \
+                     have a host/authority part. URLs using virtual paths ('~/') are also local.",
+                ));
+            }
+            let url = match url.strip_prefix('~') {
+                Some(path) => {
+                    let base = context.request().path_base().to_uri_component();
+                    format!("{}{path}", base.strip_suffix('/').unwrap_or(&base))
+                }
+                None => url,
+            };
+            context.response().redirect_with(&url, permanent, preserve_method)
+        })
+    }
+
+    /// `RedirectHttpResult.IsLocalUrl(url)`: whether `url` is a path of this
+    /// application, so that it is safe to send a browser there.
+    pub fn is_local_url(url: &str) -> bool {
+        let path = url.strip_prefix('~').unwrap_or(url);
+        // Browsers read `//host` and `/\host` as another site, and leave out
+        // tabs and line breaks in between.
+        path.starts_with('/') && !path[1..].starts_with(['/', '\\']) && !path.contains(char::is_control)
     }
 
     /// `Results.Redirect(url)`: 302.

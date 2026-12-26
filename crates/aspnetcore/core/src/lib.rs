@@ -41,6 +41,9 @@
 //! | `AddEndpointFilter(...)`, `IEndpointFilter` | [`EndpointFilterExtensions`], [`IEndpointFilter`] |
 //! | `[MyFilter]`, `IActionFilter`, `IExceptionFilter`, `IResultFilter` | `#[filter(MyFilter)]` on a controller or an action, [`IActionFilter`], [`IExceptionFilter`], [`IResultFilter`] |
 //! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
+//! | `AddCookie()`, `context.SignInAsync(user)`, `Results.SignOut()` | [`CookieExtensions`], [`AuthenticationHttpContextExtensions`], [`AuthenticationResultsExtensions`] |
+//! | `services.AddCookiePolicy(...)`, `app.UseCookiePolicy()` | [`CookiePolicyServiceCollectionExtensions`], [`CookiePolicyAppBuilderExtensions`] |
+//! | `services.AddDataProtection()` | [`DataProtectionServiceCollectionExtensions`] |
 //! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
 //! | `builder.Services.AddCors()`, `app.UseCors()`, `RequireCors()` | [`CorsServiceCollectionExtensions`], [`CorsMiddlewareExtensions`], [`CorsEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
@@ -101,6 +104,31 @@
 //! ```
 //!
 //! JWT bearer tokens are in `rustnet-aspnetcore-authentication-jwt-bearer`.
+//! A website signs its users in with a cookie:
+//!
+//! ```
+//! use rustnet_aspnetcore::*;
+//!
+//! # fn main() -> rustnet_system::Result<()> {
+//! let mut builder = WebApplication::create_builder();
+//! builder.authentication().add_cookie_with(|options| options.login_path = "/login".into());
+//! builder.services.add_authorization();
+//! let app = builder.build()?;
+//! // Redirects to /login?ReturnUrl=%2Faccount if nobody is signed in.
+//! app.map_get("/account", |user: ClaimsPrincipal| async move { user.name().unwrap_or("?").to_owned() })
+//!     .require_authorization();
+//! app.map_post("/login", |context: HttpContext| async move {
+//!     // Once the password is right:
+//!     let claims = [Claim::new(ClaimTypes::NAME, "Ada")];
+//!     context.sign_in_async(ClaimsIdentity::new(claims, CookieAuthenticationDefaults::AUTHENTICATION_SCHEME)).await
+//! });
+//! app.map_post("/logout", |context: HttpContext| async move { context.sign_out_async().await });
+//! # Ok(()) }
+//! ```
+//!
+//! Data Protection encrypts the cookie. In a container, keep its keys in a
+//! directory that lasts, with `add_data_protection()` and
+//! `persist_keys_to_file_system`.
 //!
 //! ## Compression
 //!
@@ -174,8 +202,11 @@ mod web_host_service;
 pub use application::{ServerAddresses, WebApplication};
 pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplicationOptions};
 pub use rustnet_aspnetcore_authentication::*;
+pub use rustnet_aspnetcore_authentication_cookies::*;
 pub use rustnet_aspnetcore_authorization::*;
+pub use rustnet_aspnetcore_cookie_policy::*;
 pub use rustnet_aspnetcore_cors::*;
+pub use rustnet_aspnetcore_data_protection::*;
 pub use rustnet_aspnetcore_diagnostics::*;
 pub use rustnet_aspnetcore_health_checks::*;
 pub use rustnet_aspnetcore_http::*;

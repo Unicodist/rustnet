@@ -38,7 +38,8 @@ Modeled on in `crates/aspnetcore`: `HttpContext`, the middleware pipeline,
 route template parsing and precedence, minimal-API parameter binding,
 `WebApplication`, error handling (`Microsoft.AspNetCore.Diagnostics`,
 `ProblemDetails`), Kestrel, authentication, JWT bearer tokens,
-authorization, cookies, Data Protection, the static file middleware (with its
+authorization, cookies, cookie authentication, the cookie policy, Data
+Protection, the static file middleware (with its
 table of content types), response compression, `TestServer`, `WebApplicationFactory` and health checks (also in
 `crates/extensions/diagnostics-health-checks`), for their behavior,
 defaults, log messages and event ids. The same license applies.

@@ -74,10 +74,14 @@ pub use compression::{forget_https_compression, select_encoding, vary_by_accept_
 pub use context::{
     ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary, RequestServicesScope,
 };
-pub use cookies::{CookieOptions, RequestCookieCollection, ResponseCookies, SameSiteMode};
+pub use cookies::{
+    CookieBuilder, CookieOptions, CookieSecurePolicy, RequestCookieCollection, ResponseCookies, SameSiteMode,
+};
+#[doc(hidden)]
+pub use cookies::{IResponseCookiesPolicy, ResponseCookiesPolicyFeature};
 pub use endpoint::{
-    AllowAnonymousAttribute, AuthorizeAttribute, DisableCorsAttribute, EnableCorsAttribute, Endpoint,
-    EndpointMetadataCollection,
+    AllowAnonymousAttribute, AllowCookieRedirectAttribute, AuthorizeAttribute, DisableCookieRedirectMetadata,
+    DisableCorsAttribute, EnableCorsAttribute, Endpoint, EndpointMetadataCollection,
 };
 #[doc(hidden)]
 pub use endpoint::{

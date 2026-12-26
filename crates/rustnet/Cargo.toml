@@ -158,9 +158,10 @@ file-providers = ["dep:rustnet-extensions-file-providers"]
 ## publishers; implies `threading` and `logging`
 health-checks = ["threading", "logging", "dep:rustnet-extensions-diagnostics-health-checks"]
 ## `Microsoft.AspNetCore.App`: `WebApplication`, middleware, routing, minimal APIs
-## (`app.map_get(...)`), static files and health check endpoints on the Kestrel server;
+## (`app.map_get(...)`), cookie authentication, Data Protection, static files and health check
+## endpoints on the Kestrel server;
 ## implies `hosting`, `file-providers`, `health-checks` and `x509-certificates`
-aspnetcore = ["hosting", "json", "file-providers", "health-checks", "x509-certificates", "dep:rustnet-aspnetcore"]
+aspnetcore = ["hosting", "json", "file-providers", "health-checks", "x509-certificates", "dep:rustnet-aspnetcore", "dep:rustnet-aspnetcore-data-protection"]
 ## `System.Security.Cryptography.X509Certificates`: `X509Certificate2`, `X509CertificateLoader`
 ## (PEM and PKCS#12 files)
 x509-certificates = ["dep:rustnet-x509-certificates"]
@@ -170,9 +171,8 @@ aspnetcore-jwt-bearer = ["aspnetcore", "dep:rustnet-aspnetcore-authentication-jw
 ## `Microsoft.AspNetCore.ResponseCompression`: `app.use_response_compression()` with Zstandard,
 ## Brotli and gzip; implies `aspnetcore`. Compiles zstd, which needs a C compiler
 aspnetcore-response-compression = ["aspnetcore", "dep:rustnet-aspnetcore-response-compression"]
-## `Microsoft.AspNetCore.DataProtection`: `add_data_protection()`, for data that only the application
-## can read and make, such as cookies; implies `aspnetcore`
-aspnetcore-data-protection = ["aspnetcore", "dep:rustnet-aspnetcore-data-protection"]
+## `Microsoft.AspNetCore.DataProtection`: the same as `aspnetcore`, which includes it
+aspnetcore-data-protection = ["aspnetcore"]
 ## `Microsoft.AspNetCore.TestHost`: `TestServer`, which runs a web application in memory, for tests;
 ## implies `aspnetcore` and `http-json`
 aspnetcore-test-host = ["aspnetcore", "http-json", "dep:rustnet-aspnetcore-test-host"]
@@ -403,7 +403,11 @@ required-features = ["aspnetcore-jwt-bearer"]
 
 [[example]]
 name = "web_api_cookies"
-required-features = ["aspnetcore-data-protection"]
+required-features = ["aspnetcore"]
+
+[[example]]
+name = "web_api_sign_in"
+required-features = ["aspnetcore"]
 
 [[example]]
 name = "web_api_testing"

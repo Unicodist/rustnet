@@ -1,7 +1,10 @@
 //! `AuthenticationHandler<TOptions>`
 
-use crate::{AuthenticateResult, AuthenticationProperties, AuthenticationScheme};
-use rustnet_aspnetcore_http::{HttpContext, StatusCodes};
+use crate::{
+    AuthenticateResult, AuthenticationHttpContextExtensions, AuthenticationProperties, AuthenticationScheme,
+    AuthenticationSchemeOptions,
+};
+use rustnet_aspnetcore_http::{HttpContext, PathString, StatusCodes};
 use rustnet_extensions_dependency_injection_abstractions::{ActivatorUtilities, Injectable, ServiceProviderExt};
 use rustnet_extensions_logging_abstractions::{
     ILogger, ILoggerFactory, NullLogger, category_name_of, log_debug, log_information,
@@ -25,6 +28,18 @@ pub type AuthenticationFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + 
 pub trait AuthenticationHandler: Send + Sync + Sized + 'static {
     /// The scheme's options, configured when it is added.
     type Options: Default + Send + Sync + 'static;
+
+    /// Whether a challenge first authenticates the request, so that
+    /// [`authenticate_result`](AuthenticationHandlerContext::authenticate_result)
+    /// says what is wrong with it.
+    const AUTHENTICATES_BEFORE_CHALLENGE: bool = true;
+
+    /// The part of `options` that every scheme in .NET has: return it to
+    /// support forwarding to other schemes. `None` by default.
+    fn scheme_options(options: &Self::Options) -> Option<&AuthenticationSchemeOptions> {
+        let _ = options;
+        None
+    }
 
     /// `HandleAuthenticateAsync()`: runs at most once per request. Return
     /// [`AuthenticateResult::fail`] for bad credentials; an `Err` is an
@@ -55,6 +70,49 @@ pub trait AuthenticationHandler: Send + Sync + Sized + 'static {
         let _ = properties;
         async { context.http_context().response().set_status_code(StatusCodes::STATUS_403_FORBIDDEN) }
     }
+
+    /// `HandleSignInAsync(user, properties)`: remembers `user` for the
+    /// client's next requests. Fails by default: most schemes can't
+    /// (`SignInAuthenticationHandler`).
+    fn handle_sign_in_async(
+        &self,
+        context: &AuthenticationHandlerContext<Self::Options>,
+        user: ClaimsPrincipal,
+        properties: AuthenticationProperties,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (user, properties);
+        async { Err(cannot::<Self>(context.scheme().name(), "sign_in_async")) }
+    }
+
+    /// `HandleSignOutAsync(properties)`: forgets the user. Fails by default
+    /// (`SignOutAuthenticationHandler`).
+    fn handle_sign_out_async(
+        &self,
+        context: &AuthenticationHandlerContext<Self::Options>,
+        properties: &AuthenticationProperties,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = properties;
+        async { Err(cannot::<Self>(context.scheme().name(), "sign_out_async")) }
+    }
+}
+
+fn cannot<H>(scheme: &str, method: &str) -> Exception {
+    Exception::invalid_operation(format!(
+        "The authentication handler registered for scheme '{scheme}' is '{}' which cannot be used for {method}. Did \
+         you forget to call add_authentication().add_cookie() and to name the scheme \"Cookies\", either in \
+         {method}_with or as the default?",
+        category_name_of::<H>()
+    ))
+}
+
+/// `IAuthenticationFeature`: the path of the request when the authentication
+/// middleware saw it, before `map_branch` and the like changed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticationFeature {
+    /// `OriginalPath`
+    pub original_path: PathString,
+    /// `OriginalPathBase`
+    pub original_path_base: PathString,
 }
 
 /// What an [`AuthenticationHandler`] works with: the properties of its base
@@ -92,6 +150,26 @@ impl<O> AuthenticationHandlerContext<O> {
     /// authenticating the request came to.
     pub fn authenticate_result(&self) -> Option<&AuthenticateResult> {
         self.result.as_ref()
+    }
+
+    /// `OriginalPath`
+    pub fn original_path(&self) -> PathString {
+        let feature = self.http_context.features().get::<AuthenticationFeature>();
+        feature.map_or_else(|| self.http_context.request().path(), |feature| feature.original_path.clone())
+    }
+
+    /// `OriginalPathBase`
+    pub fn original_path_base(&self) -> PathString {
+        let feature = self.http_context.features().get::<AuthenticationFeature>();
+        feature.map_or_else(|| self.http_context.request().path_base(), |feature| feature.original_path_base.clone())
+    }
+
+    /// `BuildRedirectUri(targetPath)`: the absolute URL of a path, with its
+    /// query, of this application.
+    pub fn build_redirect_uri(&self, target_path: &str) -> String {
+        let request = self.http_context.request();
+        let base = self.original_path_base().to_uri_component();
+        format!("{}://{}{base}{target_path}", request.scheme(), request.host())
     }
 }
 
@@ -141,6 +219,19 @@ pub(crate) trait IAuthenticationHandler: Send + Sync {
     ) -> AuthenticationFuture<'a, ()>;
 
     fn forbid_async<'a>(
+        &'a self,
+        context: &'a HttpContext,
+        properties: &'a AuthenticationProperties,
+    ) -> AuthenticationFuture<'a, ()>;
+
+    fn sign_in_async<'a>(
+        &'a self,
+        context: &'a HttpContext,
+        user: ClaimsPrincipal,
+        properties: AuthenticationProperties,
+    ) -> AuthenticationFuture<'a, ()>;
+
+    fn sign_out_async<'a>(
         &'a self,
         context: &'a HttpContext,
         properties: &'a AuthenticationProperties,
@@ -222,9 +313,43 @@ impl<H: AuthenticationHandler> SchemeHandler<H> {
         let principal = transformation.transform_async(ticket.principal().clone()).await?;
         Ok(AuthenticateResult::success(ticket.clone().replace_principal(principal)))
     }
+
+    /// The scheme that does `operation` in place of this one.
+    fn target(&self, operation: Operation, context: &HttpContext) -> Option<String> {
+        H::scheme_options(&self.options)?.resolve_target(operation, self.scheme.name(), context)
+    }
+
+    /// Runs `run`, which passes `operation` on to `target`.
+    async fn forward<T>(&self, operation: Operation, target: &str, run: impl Future<Output = Result<T>>) -> Result<T> {
+        let mut around = FORWARDING.try_with(Clone::clone).unwrap_or_default();
+        let this = (operation, std::ptr::from_ref(self) as usize);
+        if around.contains(&this) {
+            // Would go round in circles forever.
+            return Err(Exception::invalid_operation(format!(
+                "The scheme '{}' forwards to '{target}', which forwards back to it.",
+                self.scheme.name()
+            )));
+        }
+        around.push(this);
+        FORWARDING.scope(around, run).await
+    }
+}
+
+/// What can be forwarded to another scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Operation {
+    Authenticate,
+    Challenge,
+    Forbid,
+    SignIn,
+    SignOut,
 }
 
 tokio::task_local! {
+    /// What is being forwarded around the current code, and by which
+    /// handlers.
+    static FORWARDING: Vec<(Operation, usize)>;
+
     /// The handlers that are authenticating around the current code, by
     /// address.
     static AUTHENTICATING: Vec<usize>;
@@ -233,6 +358,10 @@ tokio::task_local! {
 impl<H: AuthenticationHandler> IAuthenticationHandler for SchemeHandler<H> {
     fn authenticate_async<'a>(&'a self, context: &'a HttpContext) -> AuthenticationFuture<'a, AuthenticateResult> {
         Box::pin(async move {
+            if let Some(target) = self.target(Operation::Authenticate, context) {
+                let run = context.authenticate_async_with_scheme(&target);
+                return self.forward(Operation::Authenticate, &target, run).await;
+            }
             if let Some(result) = self.result.get() {
                 return Ok(result.clone());
             }
@@ -257,8 +386,16 @@ impl<H: AuthenticationHandler> IAuthenticationHandler for SchemeHandler<H> {
         properties: &'a AuthenticationProperties,
     ) -> AuthenticationFuture<'a, ()> {
         Box::pin(async move {
-            let result = self.authenticate_async(context).await.unwrap_or_else(AuthenticateResult::fail);
-            self.handler.handle_challenge_async(&self.context(context, Some(result)), properties).await?;
+            if let Some(target) = self.target(Operation::Challenge, context) {
+                let run = context.challenge_async_with(Some(&target), properties);
+                return self.forward(Operation::Challenge, &target, run).await;
+            }
+            let result = if H::AUTHENTICATES_BEFORE_CHALLENGE {
+                Some(self.authenticate_async(context).await.unwrap_or_else(AuthenticateResult::fail))
+            } else {
+                None
+            };
+            self.handler.handle_challenge_async(&self.context(context, result), properties).await?;
             log_information!(
                 self.logger,
                 event_id = 12,
@@ -275,11 +412,58 @@ impl<H: AuthenticationHandler> IAuthenticationHandler for SchemeHandler<H> {
         properties: &'a AuthenticationProperties,
     ) -> AuthenticationFuture<'a, ()> {
         Box::pin(async move {
+            if let Some(target) = self.target(Operation::Forbid, context) {
+                let run = context.forbid_async_with(Some(&target), properties);
+                return self.forward(Operation::Forbid, &target, run).await;
+            }
             self.handler.handle_forbidden_async(&self.context(context, None), properties).await?;
             log_information!(
                 self.logger,
                 event_id = 13,
                 "AuthenticationScheme: {AuthenticationScheme} was forbidden.",
+                self.scheme.name()
+            );
+            Ok(())
+        })
+    }
+
+    fn sign_in_async<'a>(
+        &'a self,
+        context: &'a HttpContext,
+        user: ClaimsPrincipal,
+        properties: AuthenticationProperties,
+    ) -> AuthenticationFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(target) = self.target(Operation::SignIn, context) {
+                let run = context.sign_in_async_with(Some(&target), user, properties);
+                return self.forward(Operation::SignIn, &target, run).await;
+            }
+            self.handler.handle_sign_in_async(&self.context(context, None), user, properties).await?;
+            log_information!(
+                self.logger,
+                event_id = 10,
+                "AuthenticationScheme: {AuthenticationScheme} signed in.",
+                self.scheme.name()
+            );
+            Ok(())
+        })
+    }
+
+    fn sign_out_async<'a>(
+        &'a self,
+        context: &'a HttpContext,
+        properties: &'a AuthenticationProperties,
+    ) -> AuthenticationFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(target) = self.target(Operation::SignOut, context) {
+                let run = context.sign_out_async_with(Some(&target), properties);
+                return self.forward(Operation::SignOut, &target, run).await;
+            }
+            self.handler.handle_sign_out_async(&self.context(context, None), properties).await?;
+            log_information!(
+                self.logger,
+                event_id = 11,
+                "AuthenticationScheme: {AuthenticationScheme} signed out.",
                 self.scheme.name()
             );
             Ok(())

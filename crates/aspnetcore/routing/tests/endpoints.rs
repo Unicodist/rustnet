@@ -245,3 +245,27 @@ async fn custom_constraints_come_from_the_options() {
     assert_eq!(app.get("/4").await, "200 even");
     assert_eq!(app.get("/5").await, "200 other");
 }
+
+/// Whether an endpoint asks cookie authentication for a status in place of a
+/// redirect.
+fn is_cookie_redirect_disabled(map: impl FnOnce(&EndpointRoutes) -> RouteHandlerBuilder) -> bool {
+    let source = Arc::new(EndpointDataSource::new());
+    map(&EndpointRoutes::new(source.clone()));
+    let endpoints = source.endpoints().unwrap();
+    let metadata = endpoints[0].metadata();
+    metadata.get_metadata::<DisableCookieRedirectMetadata>().is_some()
+        && metadata.get_metadata::<AllowCookieRedirectAttribute>().is_none()
+}
+
+#[test]
+fn json_endpoints_disable_cookie_redirects() {
+    use is_cookie_redirect_disabled as disabled;
+    assert!(disabled(|routes| routes.map_get("/", || async { Json(1) })));
+    assert!(disabled(|routes| routes.map_get("/", || async { Result::Ok(Json(1)) })));
+    assert!(disabled(|routes| routes.map_post("/", |FromBody(_): FromBody<u32>| async { "" })));
+    assert!(disabled(|routes| routes.map_post("/", |_: Option<FromBody<u32>>| async { "" })));
+    assert!(!disabled(|routes| routes.map_get("/", || "text")));
+    assert!(!disabled(|routes| routes.map_get("/", || async { Results::ok(1) })));
+    assert!(disabled(|routes| routes.map_get("/", || "text").disable_cookie_redirect().clone()));
+    assert!(!disabled(|routes| routes.map_get("/", || async { Json(1) }).allow_cookie_redirect().clone()));
+}

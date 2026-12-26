@@ -3,6 +3,7 @@
 //! aspnetcore-jwt-bearer --bench aspnetcore_auth`.
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use rustnet::microsoft::asp_net_core::authentication::AuthenticationOptions;
 use rustnet::microsoft::identity_model::json_web_tokens::JsonWebTokenHandler;
 use rustnet::microsoft::identity_model::tokens::{
     SecurityAlgorithms, SecurityTokenDescriptor, SigningCredentials, SymmetricSecurityKey,
@@ -27,6 +28,12 @@ async fn start(auth: bool) -> (WebApplication, SocketAddr) {
             options.token_validation_parameters.valid_issuer = Some("bench".into());
             options.token_validation_parameters.issuer_signing_key = Some(SymmetricSecurityKey::new(SECRET).into());
         });
+        builder.services.add_data_protection().use_ephemeral_data_protection_provider();
+        builder.authentication().add_cookie_with(|options| {
+            // Compared with a token, which isn't renewed either.
+            options.sliding_expiration = false;
+        });
+        builder.services.configure::<AuthenticationOptions>(|options| options.default_scheme = Some("Bearer".into()));
         builder.services.add_authorization();
     }
     let app = builder.build().unwrap();
@@ -34,10 +41,29 @@ async fn start(auth: bool) -> (WebApplication, SocketAddr) {
     if auth {
         app.map_get("/role", || "Hello, World!")
             .require_authorization_with(|policy| policy.require_authenticated_user().require_role(["admin"]));
+        app.map_get("/cookie", || "Hello, World!").require_authorization_with(|policy| {
+            policy.add_authentication_schemes(["Cookies"]).require_role(["admin"])
+        });
+        app.map_get("/sign-in", |context: HttpContext| async move {
+            let claims = [Claim::new(ClaimTypes::NAME, "Ada"), Claim::new(ClaimTypes::ROLE, "admin")];
+            let user = ClaimsIdentity::new(claims, "Cookies");
+            context.sign_in_async_with(Some("Cookies"), user, AuthenticationProperties::new()).await
+        });
     }
     app.start_async().await.unwrap();
     let address = app.urls().to_vec()[0].strip_prefix("http://").unwrap().parse().unwrap();
     (app, address)
+}
+
+/// The `name=value` of the cookie that signs a user in.
+async fn cookie(address: SocketAddr) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = b"GET /sign-in HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    stream.write_all(request).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let line = response.lines().find_map(|line| line.strip_prefix("set-cookie: ")).unwrap();
+    line.split(';').next().unwrap().to_owned()
 }
 
 fn token() -> String {
@@ -58,11 +84,13 @@ fn requests(c: &mut Criterion) {
     let (_plain, plain) = runtime.block_on(start(false));
     let (_auth, auth) = runtime.block_on(start(true));
     let bearer = format!("Authorization: Bearer {}\r\n", token());
+    let cookie = format!("Cookie: {}\r\n", runtime.block_on(cookie(auth)));
     let mut group = c.benchmark_group("web/auth");
     for (name, address, path, header) in [
         ("without", plain, "/open", ""),
         ("anonymous", auth, "/open", ""),
         ("jwt_and_role", auth, "/role", bearer.as_str()),
+        ("cookie_and_role", auth, "/cookie", cookie.as_str()),
     ] {
         let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{header}\r\n");
         let mut stream = runtime.block_on(TcpStream::connect(address)).unwrap();
