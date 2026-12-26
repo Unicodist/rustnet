@@ -11,11 +11,12 @@ use rustnet_extensions_logging_abstractions::{ILogger, ILoggerFactory, NullLogge
 use rustnet_system::{Exception, ExceptionKind, Guid, Result};
 use rustnet_threading::CancellationToken;
 
-use crate::change_tracking::state_manager::StateManager;
+use crate::change_tracking::state_manager::Key;
+use crate::change_tracking::state_manager::{StateManager, owned_without_owner};
 use crate::change_tracking::{AnyEntityEntry, ChangeTracker, EntityEntry, EntityState};
 use crate::entity::{Entity, Tracked};
 use crate::errors::short_name;
-use crate::metadata::{EntityType, Model, ModelBuilder};
+use crate::metadata::{EntityType, Model, ModelBuilder, Navigation};
 use crate::options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
 use crate::query::{self, Data, IncludeRoot, QueryResult, QueryTrackingBehavior, Queryable, Rows, SqlQueryResult};
 use crate::raw_sql::FormattableSql;
@@ -173,16 +174,49 @@ impl ContextInner {
         let layout = T::layout(&self.model)?;
         let rows = self.execute_query(query, token).await?;
         let mut data = Data::new(&layout, rows)?;
-        if !includes.is_empty() {
+        if !includes.is_empty() || layout.has_owned() {
             let mut entities = Vec::new();
             data.entities(0, &mut entities);
             for (offset, sets) in entities {
-                if let Some(root) = includes.iter().find(|i| i.offset == offset) {
-                    query::load(self, token, sets, &root.includes).await?;
+                let root = includes.iter().find(|i| i.offset == offset);
+                if root.is_some() || sets[0].has_owned() {
+                    query::load(self, token, sets, root.map_or(&[], |r| &r.includes)).await?;
                 }
             }
         }
         M::read::<T>(Rows { context: self, data })
+    }
+
+    /// Reads and tracks the owned entities of a navigation of the tracked entity
+    /// with this key.
+    pub(crate) async fn load_owned<T: Entity>(
+        &self,
+        navigation: &Navigation,
+        key: &Key,
+        token: &CancellationToken,
+    ) -> Result<()> {
+        token.throw_if_cancellation_requested()?;
+        let _section = self.enter_critical_section()?;
+        query::load_owned::<T>(self, token, navigation, key).await
+    }
+
+    /// The changes to save. The caller has begun the operation.
+    async fn entries_to_save(&self, token: &CancellationToken) -> Result<Vec<UpdateEntry>> {
+        let mut read = (Vec::new(), Vec::new());
+        loop {
+            let (ids, rows): (Vec<u64>, Vec<_>) = {
+                let mut state = self.lock_detected()?;
+                let owners = state.replaced_owners();
+                // The application can have changed something while they were read.
+                if owners.iter().map(|(id, _)| id).eq(&read.0) {
+                    return state.entries_to_save(read.1);
+                }
+                owners.into_iter().unzip()
+            };
+            // The row of a replaced entity is updated, so the database doesn't
+            // delete what belongs to it.
+            read = (ids, query::read_parts(self, token, rows).await?);
+        }
     }
 
     pub(crate) fn model(&self) -> &Arc<Model> {
@@ -319,6 +353,8 @@ impl DbContext {
 
     /// `Set<T>()`: the entities of a type, which must be part of the model.
     pub fn set<T: Entity>(&self) -> Result<DbSet<T>> {
+        // CoreStrings.InvalidSetTypeOwned
+        const { assert!(!T::IS_OWNED, "an owned type has no `DbSet`: its entities are read with their owners") };
         DbSet::new(self.inner.clone())
     }
 
@@ -352,7 +388,16 @@ impl DbContext {
     }
 
     fn new_entry<T: Entity>(&self, entity: Tracked<T>) -> Result<EntityEntry<T>> {
-        let entity_type = self.inner.model.type_of(&*entity.as_cell(), self.inner.entity_type::<T>()?).clone();
+        let entity_type = if T::IS_OWNED {
+            // It depends on the owner, which says the type and the key. The owner
+            // can have got it a moment ago.
+            let find = |state: &StateManager| state.find(entity.address()).map(|e| e.entity_type.clone());
+            let known = find(&self.inner.state.lock());
+            let known = known.map_or_else(|| self.inner.lock_detected().map(|state| find(&state)), |e| Ok(Some(e)))?;
+            known.ok_or_else(|| owned_without_owner(short_name(std::any::type_name::<T>())))?
+        } else {
+            self.inner.model.type_of(&*entity.as_cell(), self.inner.entity_type::<T>()?).clone()
+        };
         Ok(EntityEntry { context: self.inner.clone(), entity_type, entity })
     }
 
@@ -464,7 +509,7 @@ impl DbContext {
         let inner = &*self.inner;
         token.throw_if_cancellation_requested()?;
         let _section = inner.enter_critical_section()?;
-        let entries: Vec<UpdateEntry> = inner.lock_detected()?.entries_to_save()?;
+        let entries: Vec<UpdateEntry> = inner.entries_to_save(token).await?;
         // From here on, also when this future is dropped.
         let _saving = Saving(&inner.state);
         if let Some(entry) = entries.iter().find(|e| e.entity_type().is_view()) {

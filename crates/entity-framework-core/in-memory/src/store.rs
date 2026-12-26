@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::{Arc, LazyLock};
 
 use parking_lot::Mutex;
-use rustnet_entity_framework_core::metadata::{EntityType, Property};
+use rustnet_entity_framework_core::metadata::{EntityType, Model, Property};
 use rustnet_entity_framework_core::storage::{
     ExecuteTarget, GeneratedValues, KeyPropagator, PropertySetter, Query, QuerySource, SaveResult, UpdateEntry,
     db_update_concurrency_exception, db_update_exception, format_properties, format_values,
@@ -134,16 +134,20 @@ impl Store {
     }
 
     /// `ExecuteTransaction`: applies all entries, or none.
-    pub(crate) fn save(&mut self, entries: &[UpdateEntry], options: SaveOptions) -> Result<SaveResult> {
+    pub(crate) fn save(&mut self, entries: &[UpdateEntry], model: &Model, options: SaveOptions) -> Result<SaveResult> {
         self.is_created = true;
-        let mut undo = Vec::new();
+        let mut undo: Vec<(&EntityType, Undo)> = Vec::new();
         let mut generated_values = Vec::new();
         let mut keys = KeyPropagator::new(entries);
         for (position, entry) in entries.iter().enumerate() {
             let result = keys.current_values(position).and_then(|current| {
                 let values = self.generate_values(entry)?;
-                let mut undo = |change| undo.push((entry, change));
-                self.table(entry.entity_type()).apply(entry, &current, &values, options, &mut undo)?;
+                let mut add = |change| undo.push((entry.entity_type(), change));
+                self.table(entry.entity_type()).apply(entry, &current, &values, options, &mut add)?;
+                if entry.entity_state() == EntityState::Deleted {
+                    // Those that the context tracks are gone already.
+                    self.delete_parts(entry.entity_type(), &[entry.original_values().to_vec()], model, &mut undo);
+                }
                 Ok(values)
             });
             match result {
@@ -154,8 +158,8 @@ impl Store {
                     generated_values.push(values);
                 }
                 Err(error) => {
-                    for (entry, change) in undo.into_iter().rev() {
-                        self.table(entry.entity_type()).undo(entry.entity_type(), change);
+                    for (entity_type, change) in undo.into_iter().rev() {
+                        self.table(entity_type).undo(entity_type, change);
                     }
                     return Err(error);
                 }
@@ -165,17 +169,49 @@ impl Store {
     }
 
     /// `ExecuteDelete`
-    pub(crate) fn execute_delete(&mut self, query: &Query, target: &ExecuteTarget) -> Result<usize> {
+    pub(crate) fn execute_delete(&mut self, query: &Query, target: &ExecuteTarget, model: &Model) -> Result<usize> {
         // Only a table without rows has no key.
         let Some(key) = &target.key else { return Ok(0) };
         let rows = query::run_update(query, key, &[], self)?;
         let table = self.table(&target.entity_type);
-        for (key, _) in &rows {
-            if let Some(id) = table.by_key.remove(key) {
-                table.rows.remove(&id);
-            }
-        }
+        let deleted = rows.iter().filter_map(|(key, _)| table.rows.remove(&table.by_key.remove(key)?));
+        let deleted: Vec<Row> = deleted.collect();
+        self.delete_parts(&target.entity_type, &deleted, model, &mut Vec::new());
         Ok(rows.len())
+    }
+
+    /// Deletes the rows of owned types that belong to deleted rows, as a cascade
+    /// does in SQL databases. Other dependents stay, as in .NET.
+    fn delete_parts<'m>(
+        &mut self,
+        owner: &EntityType,
+        rows: &[Row],
+        model: &'m Model,
+        undo: &mut Vec<(&'m EntityType, Undo)>,
+    ) {
+        for foreign_key in model.foreign_keys().iter().filter(|fk| fk.is_ownership()) {
+            let entity_type = |position: usize| &*model.entity_types()[position];
+            if entity_type(foreign_key.principal_entity_type()).root_type() != owner.root_type() {
+                continue;
+            }
+            let part = entity_type(foreign_key.declaring_entity_type());
+            let key = |row: &Row, properties: &[usize]| -> Key { properties.iter().map(|p| row[*p].clone()).collect() };
+            let owners: HashSet<Key> = rows.iter().map(|row| key(row, foreign_key.principal_properties())).collect();
+            let table = self.table(part);
+            let is_part = |(_, row): &(&u64, &Row)| owners.contains(&key(row, foreign_key.properties()));
+            let found: Vec<u64> = table.rows.iter().filter(is_part).map(|(id, _)| *id).collect();
+            if found.is_empty() {
+                continue;
+            }
+            let mut deleted = Vec::with_capacity(found.len());
+            for id in found {
+                let row = table.rows.remove(&id).expect("found above");
+                table.by_key.remove(&part.key_values(&row));
+                undo.push((part, Undo::Restore(id, row.clone())));
+                deleted.push(row);
+            }
+            self.delete_parts(part, &deleted, model, undo);
+        }
     }
 
     /// `ExecuteUpdate`: changes all rows, or none.

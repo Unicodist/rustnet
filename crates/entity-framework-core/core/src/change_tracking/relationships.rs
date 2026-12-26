@@ -388,7 +388,8 @@ impl StateManager {
     /// to `ids`. The relationships are left to
     /// [`detect_relationships`](Self::detect_relationships).
     ///
-    /// `from` is the entry and the navigation that the entity was found in.
+    /// `from` is the entry and the navigation that the entity was found in. The
+    /// `ids` from `first_new` on are those of entities that weren't tracked before.
     pub(super) fn track_graph(
         &mut self,
         entity: Arc<dyn EntityCell>,
@@ -396,6 +397,7 @@ impl StateManager {
         states: GraphStates,
         from: Option<(u64, usize)>,
         ids: &mut Vec<u64>,
+        first_new: usize,
     ) -> Result<()> {
         // The last one is next, and principals go before their dependents,
         // because a key can have a foreign key in it.
@@ -419,7 +421,8 @@ impl StateManager {
                 }
             }
             let inherited = self.inherited_key(&entity_type, &navigations, from);
-            let state = self.state_in_graph(&entity, &entity_type, states, &inherited)?;
+            let owner = self.owner_in_graph(&entity_type, &navigations, from, ids.get(first_new));
+            let state = self.state_in_graph(&entity, &entity_type, states, &inherited, owner)?;
             let id = self.start_tracking(entity, &entity_type, state, &inherited)?;
             ids.push(id);
             for (navigation, targets) in navigations.iter().rev() {
@@ -442,19 +445,48 @@ impl StateManager {
         new.map(|t| Found { entity: t.clone(), entity_type: self.type_in(navigation, t).clone(), from }).collect()
     }
 
-    /// `EntityGraphAttacher.PaintAction` with `IsKeySet`
+    /// The state of the owner of an entity that is about to be tracked, and
+    /// whether it was found together with it. `first_new` is the first entry that
+    /// was.
+    fn owner_in_graph(
+        &self,
+        entity_type: &EntityType,
+        navigations: &[ChangedNavigation],
+        from: Option<(u64, usize)>,
+        first_new: Option<&u64>,
+    ) -> Option<(EntityState, bool)> {
+        let owner = self.principal_in_graph(entity_type.ownership()?, navigations, from)?;
+        // Ids grow.
+        Some((self.entries[&owner].state, first_new.is_some_and(|first| owner >= *first)))
+    }
+
+    /// `EntityGraphAttacher.PaintAction` with `IsKeySet`. `owner` is the result
+    /// of [`owner_in_graph`](Self::owner_in_graph).
     pub(super) fn state_in_graph(
         &self,
         entity: &Arc<dyn EntityCell>,
         entity_type: &EntityType,
         states: GraphStates,
         inherited: &Inherited,
+        owner: Option<(EntityState, bool)>,
     ) -> Result<EntityState> {
         let mut is_generated = false;
-        for property in entity_type.key_properties() {
+        if let Some((EntityState::Added, _)) = owner {
+            return Ok(EntityState::Added); // nothing of it is stored
+        }
+        // The key of a stored owner says nothing about its parts.
+        let ownership = entity_type.ownership().filter(|_| owner.is_some());
+        let is_of_owner = |index: usize| ownership.is_some_and(|fk| fk.properties.contains(&index));
+        if let Some((state, true)) = owner {
+            // Without a key of its own, it is what its owner is.
+            if entity_type.key_properties().all(|p| is_of_owner(p.index)) {
+                return Ok(state);
+            }
+        }
+        for property in entity_type.key_properties().filter(|p| !is_of_owner(p.index)) {
             let index = property.index;
             if property.value_generated.for_add() || property.is_foreign_key {
-                let value = entity.value(index)?;
+                let value = entity_type.value_of(&**entity, index)?;
                 let gets_another = || inherited.iter().any(|(i, new, _)| *i == index && *new != value);
                 if property.is_unset(&value) && (gets_another() || self.generated_key(entity_type, index).is_some()) {
                     return Ok(EntityState::Added);
@@ -500,13 +532,7 @@ impl StateManager {
             if !foreign_key.properties.iter().any(|p| entity_type.key_set.contains(*p)) {
                 continue;
             }
-            let found_in = from.filter(|(owner, navigation)| {
-                let navigation = &self.entries[owner].entity_type.navigations[*navigation];
-                !navigation.is_on_dependent && navigation.foreign_key.index == foreign_key.index
-            });
-            let own = navigations.iter().find(|(n, _)| Some(*n) == foreign_key.dependent_navigation);
-            let own = own.and_then(|(_, targets)| self.id_of(targets.first()?));
-            let Some(principal) = own.or(found_in.map(|(owner, _)| owner)) else { continue };
+            let Some(principal) = self.principal_in_graph(foreign_key, navigations, from) else { continue };
             for (index, value, is_temporary) in self.values_from(foreign_key, principal) {
                 if entity_type.key_set.contains(index) && inherited.iter().all(|(i, ..)| *i != index) {
                     inherited.push((index, value, is_temporary));
@@ -514,6 +540,23 @@ impl StateManager {
             }
         }
         inherited
+    }
+
+    /// The tracked principal of an entity that isn't tracked yet.
+    fn principal_in_graph(
+        &self,
+        foreign_key: &ForeignKey,
+        navigations: &[ChangedNavigation],
+        from: Option<(u64, usize)>,
+    ) -> Option<u64> {
+        let own = navigations.iter().find(|(n, _)| Some(*n) == foreign_key.dependent_navigation);
+        let own = own.and_then(|(_, targets)| self.id_of(targets.first()?));
+        own.or_else(|| {
+            let (principal, navigation) = from?;
+            let navigation = &self.entries[&principal].entity_type.navigations[navigation];
+            let is_found = !navigation.is_on_dependent && navigation.foreign_key.index == foreign_key.index;
+            is_found.then_some(principal)
+        })
     }
 
     /// The foreign key values that refer to a principal, and whether they are
@@ -544,7 +587,7 @@ impl StateManager {
             ids.split_off(tracked_before).into_iter().for_each(|id| self.remove_entry(id));
             return Err(error);
         }
-        let (changes, new) = match self.changed_navigations(&mut ids) {
+        let (changes, new) = match self.changed_navigations(&mut ids, tracked_before) {
             Ok(changes) => {
                 // One that another entity has replaced can be gone.
                 let is_tracked = |id: &u64| self.entries.contains_key(id);
@@ -681,7 +724,11 @@ impl StateManager {
             if [dependent, principal].iter().any(|id| !self.entries.contains_key(*id)) {
                 continue;
             }
-            if let Err(error) = self.assign(*dependent, foreign_key, *principal, new.contains(dependent)) {
+            let is_moving = |other| assigned.contains_key(&(other, *position));
+            let is_free = self.release_key(*dependent, foreign_key, *principal, is_moving);
+            if let Err(error) =
+                is_free.and_then(|()| self.assign(*dependent, foreign_key, *principal, new.contains(dependent)))
+            {
                 failed.insert((*dependent, *position));
                 outcome = Err(error);
             }
@@ -731,8 +778,9 @@ impl StateManager {
     }
 
     /// The navigations of `ids` that the application has changed. Tracks the
-    /// new entities in them and adds their ids.
-    fn changed_navigations(&mut self, ids: &mut Vec<u64>) -> Result<Vec<NavigationChange>> {
+    /// new entities in them and adds their ids. The first `tracked_before` of the
+    /// ids aren't new.
+    fn changed_navigations(&mut self, ids: &mut Vec<u64>, tracked_before: usize) -> Result<Vec<NavigationChange>> {
         let mut changes = Vec::new();
         let mut position = 0;
         while let Some(&owner) = ids.get(position) {
@@ -753,19 +801,43 @@ impl StateManager {
                     }
                 }
                 for entity in &entities {
-                    if self.id_of(entity).is_none() {
+                    if let Some(id) = self.id_of(entity) {
+                        self.check_owner_navigation(id, &entity_type.navigations[navigation])?;
+                    } else {
                         if !removed.is_empty() {
                             self.release_replaced(owner, navigation, entity, &removed)?;
                         }
                         let from = Some((owner, navigation));
                         let target = self.type_in(&entity_type.navigations[navigation], entity).clone();
-                        self.track_graph(entity.clone(), &target, GraphStates::DETECTED, from, ids)?;
+                        self.track_graph(entity.clone(), &target, GraphStates::DETECTED, from, ids, tracked_before)?;
                     }
                 }
                 changes.push(NavigationChange { owner, navigation, entities });
             }
         }
         Ok(changes)
+    }
+
+    /// An owned entity is a row in the table of one navigation, so it can't be in
+    /// two of them.
+    fn check_owner_navigation(&self, id: u64, navigation: &Navigation) -> Result<()> {
+        let entry = &self.entries[&id];
+        let Some(ownership) = entry.entity_type.ownership().filter(|_| navigation.is_owned()) else { return Ok(()) };
+        if ownership.index == navigation.foreign_key.index {
+            return Ok(());
+        }
+        let describe = |foreign_key: &ForeignKey| {
+            let owner = self.type_of(foreign_key.principal_type);
+            let navigation = foreign_key.principal_navigation.map_or("", |n| owner.navigations[n].name);
+            format!("{}.{navigation}", owner.name)
+        };
+        Err(Exception::invalid_operation(format!(
+            "The same instance of the owned type '{}' cannot be in '{}' and in '{}', because each has a table of its \
+             own. Use a new instance with the same values.",
+            entry.entity_type.name,
+            describe(ownership),
+            describe(&navigation.foreign_key)
+        )))
     }
 
     /// Before a new entity takes the place of another one in a navigation: if
@@ -784,8 +856,12 @@ impl StateManager {
         let navigations = entity.changed_navigations(&snapshots(entity_type))?;
         let inherited = self.inherited_key(entity_type, &navigations, Some((owner, navigation)));
         let mut values = entity_type.values_of(&**entity)?;
-        if self.state_in_graph(entity, entity_type, GraphStates::DETECTED, &inherited)? == EntityState::Added {
-            inherited.into_iter().for_each(|(index, value, _)| values[index] = value);
+        let state = self.owner_in_graph(entity_type, &navigations, Some((owner, navigation)), None);
+        let state = self.state_in_graph(entity, entity_type, GraphStates::DETECTED, &inherited, state)?;
+        // The same as in `start_tracking`.
+        let is_inherited = |index: usize| state == EntityState::Added || entity_type.is_of_owner(index);
+        for (index, value, _) in inherited.into_iter().filter(|(index, ..)| is_inherited(*index)) {
+            values[index] = value;
         }
         let slot = (entity_type.root, Key::of(entity_type, &values));
         let Some(&replaced) = self.identity_map.get(&slot) else { return Ok(()) };
@@ -805,7 +881,7 @@ impl StateManager {
         let entry = self.entries.get_mut(&id).expect("called with ids of entries");
         for index in &foreign_key.properties {
             let property = &entry.entity_type.properties[*index];
-            if entry.temporary_value(*index).is_some() && !property.is_unset(&entry.entity.value(*index)?) {
+            if entry.temporary_value(*index).is_some() && !property.is_unset(&entry.value(*index)?) {
                 entry.temporary.retain(|(i, _)| i != index);
             }
         }
@@ -837,6 +913,36 @@ impl StateManager {
         Ok(())
     }
 
+    /// Before a deleted entity comes back to its principal: another one that has
+    /// taken its place there, and so its key, has to go if it isn't there
+    /// anymore.
+    fn release_key(
+        &mut self,
+        id: u64,
+        foreign_key: &ForeignKey,
+        principal: u64,
+        is_moving: impl Fn(u64) -> bool,
+    ) -> Result<()> {
+        let entry = &self.entries[&id];
+        let Some(other) = entry.shared.filter(|_| entry.state == EntityState::Deleted && entry.links.is_cascaded)
+        else {
+            return Ok(());
+        };
+        let has_principal = |state: &Self| state.principal_of(&state.entries[&other], foreign_key) == Some(principal);
+        if !foreign_key.has_dependent(&self.entries[&other].entity_type) || is_moving(other) {
+            return Ok(());
+        }
+        if foreign_key.is_unique && has_principal(self) {
+            self.end_relationship(other, foreign_key)?;
+        }
+        let entry = &self.entries[&other];
+        let is_severed = entry.links.severed.contains(foreign_key.position);
+        if entry.state == EntityState::Added && is_severed && foreign_key.delete_behavior.is_cascade() {
+            self.detach_with_dependents(other)?;
+        }
+        Ok(())
+    }
+
     /// Makes an entity refer to a principal.
     fn assign(&mut self, id: u64, foreign_key: &ForeignKey, principal: u64, is_new: bool) -> Result<()> {
         let entry = &self.entries[&id];
@@ -859,7 +965,7 @@ impl StateManager {
         if is_stored {
             let entry = self.entries.get_mut(&id).expect("found above");
             for index in &foreign_key.properties {
-                entry.original[*index] = entry.entity.value(*index)?;
+                entry.original[*index] = entry.value(*index)?;
             }
             entry.modified.clear();
             entry.state = EntityState::Unchanged;
@@ -938,19 +1044,26 @@ impl StateManager {
         if let Some((index, ..)) =
             values.iter().find(|(index, value, _)| is_stored && is_key(*index) && entry.original[*index] != *value)
         {
+            if foreign_key.is_ownership {
+                return Err(Exception::invalid_operation(format!(
+                    "The instance of the owned type '{}' cannot get another owner, because it is stored as a part of \
+                     the one that it had. Add a new instance with the same values to the other owner.",
+                    entity_type.name
+                )));
+            }
             return Err(key_read_only(&entity_type, &entity_type.properties[*index]));
         }
         let mut written = Vec::new();
         for (index, value, is_temporary) in &values {
             let shown = if *is_temporary { entity_type.properties[*index].unset_value() } else { value.clone() };
-            if entry.entity.value(*index)? != shown {
+            if entry.value(*index)? != shown {
                 written.push((*index, shown));
             }
         }
-        if !written.is_empty() {
-            entry.entity.set_values(&mut written.iter().map(|(i, v)| (*i, v)))?;
-        }
         let entry = self.entries.get_mut(&id).expect("found above");
+        if !written.is_empty() {
+            entry.set_values(written.iter().map(|(i, v)| (*i, v)))?;
+        }
         for (index, value, is_temporary) in values {
             entry.temporary.retain(|(i, _)| *i != index);
             if is_stored && entry.original[index] != value && entity_type.updatable.contains(index) {
@@ -1047,7 +1160,8 @@ impl StateManager {
         let own: Vec<usize> = nullable.iter().copied().filter(|p| !is_shared(*p)).collect();
         let cleared = if own.is_empty() { nullable } else { own };
         if !cleared.is_empty() {
-            entry.entity.set_values(&mut cleared.iter().map(|i| (*i, &DbValue::Null)))?;
+            let entry = self.entries.get_mut(&id).expect("found above");
+            entry.set_values(cleared.iter().map(|i| (*i, &DbValue::Null)))?;
         }
         if let Some(principal) = self.principal_of(&self.entries[&id], foreign_key) {
             self.change_links(id, foreign_key, principal, false);
@@ -1138,10 +1252,33 @@ impl StateManager {
         let (entity_type, key) = (entry.entity_type.clone(), entry.key.clone());
         let other = self.type_of_shared(entry);
         if entry.state == EntityState::Added {
+            for dependent in self.own_new_dependents(id)? {
+                self.detach_with_dependents(dependent)?;
+            }
             self.release_dependents(&entity_type, &key, other.as_ref())?;
         }
         self.remove_entry(id);
         self.cascade(&entity_type, &key, other, true)
+    }
+
+    /// The new entities that came with an added entity, if another one has the
+    /// same key: they refer to both, but were never those of the other one.
+    fn own_new_dependents(&self, id: u64) -> Result<Vec<u64>> {
+        let entry = &self.entries[&id];
+        let Some(other) = entry.shared.map(|other| &self.entries[&other]) else { return Ok(Vec::new()) };
+        // Unless the application has added them to it meanwhile.
+        let of_other = other.entity.changed_navigations(&snapshots(&other.entity_type))?;
+        let of_other: HashSet<usize> = of_other.iter().flat_map(|(_, targets)| targets).map(address_of).collect();
+        let mut found = Vec::new();
+        for navigation in entry.entity_type.navigations.iter().filter(|n| !n.is_on_dependent) {
+            if !navigation.foreign_key.delete_behavior.is_cascade() {
+                continue;
+            }
+            let addresses = entry.links.navigations[navigation.index].addresses();
+            let ids = addresses.iter().filter(|a| !of_other.contains(*a)).filter_map(|a| self.by_address.get(a));
+            found.extend(ids.filter(|id| self.entries[*id].state == EntityState::Added));
+        }
+        Ok(found)
     }
 
     /// If two entities stand for one row, the type of the other one. It keeps
@@ -1239,6 +1376,22 @@ impl StateManager {
         }
         self.delete_orphans()?;
         self.flush_links()
+    }
+
+    /// The application undid the deletion of an entity: its parts are there again,
+    /// too.
+    pub(super) fn restore_parts(&mut self, id: u64) -> Result<()> {
+        let (entity_type, key) = (self.entries[&id].entity_type.clone(), self.entries[&id].key.clone());
+        for foreign_key in entity_type.referencing_foreign_keys.iter().filter(|fk| fk.is_ownership) {
+            for part in self.dependents(foreign_key, &key) {
+                let entry = &self.entries[&part];
+                // Another one can have taken its place.
+                if entry.state == EntityState::Deleted && entry.links.is_cascaded && entry.shared.is_none() {
+                    self.undelete(part)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The application undid the changes of an entity, or its deletion: it

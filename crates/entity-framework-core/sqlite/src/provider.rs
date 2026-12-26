@@ -208,7 +208,8 @@ impl IRelationalProvider for SqliteProvider {
                     )));
                 }
             }
-            if key.len() > 1 && key.clone().any(is_generated_integer) {
+            // Those of owned types get a table where it works.
+            if key.len() > 1 && !entity_type.is_owned() && key.clone().any(is_generated_integer) {
                 let names: Vec<_> = key.map(|p| format!("'{}'", p.name())).collect();
                 return Err(Exception::invalid_operation(format!(
                     "The entity type '{}' has composite key '{{{}}}' which is configured to use generated values. \
@@ -225,8 +226,12 @@ impl IRelationalProvider for SqliteProvider {
         true
     }
 
+    /// The number in a composite key of an owned type counts the rows of the whole
+    /// table; see `with_row_id`.
     fn is_identity(&self, entity_type: &EntityType, property: &Property) -> bool {
-        property.is_primary_key() && entity_type.key_properties().len() == 1 && is_generated_integer(property)
+        property.is_primary_key()
+            && (entity_type.key_properties().len() == 1 || entity_type.is_owned())
+            && is_generated_integer(property)
     }
 
     fn identity_clause(&self, _: &DatabaseColumn) -> &'static str {

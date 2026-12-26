@@ -100,13 +100,14 @@ impl<T: Entity> EntityEntry<T> {
             // One value of a complex property isn't enough if that was null, or is.
             let mut restored = vec![index];
             for marker in &property.null_markers {
-                if entry.entity.value(*marker)?.is_null() != entry.original[*marker].is_null() {
+                if entry.value(*marker)?.is_null() != entry.original[*marker].is_null() {
                     let properties = entry.entity_type.properties.iter();
                     restored = properties.filter(|p| p.null_markers.contains(marker)).map(|p| p.index).collect();
                     break;
                 }
             }
-            entry.entity.set_values(&mut restored.iter().map(|i| (*i, &entry.original[*i])))?;
+            let original: Vec<_> = restored.iter().map(|i| (*i, entry.original[*i].clone())).collect();
+            entry.set_values(original.iter().map(|(i, v)| (*i, v)))?;
             restored.iter().for_each(|i| entry.modified.remove(*i));
             entry.temporary.retain(|(i, _)| !restored.contains(i));
             if entry.modified.is_empty() {
@@ -140,7 +141,12 @@ impl<T: Entity> EntityEntry<T> {
             return Err(null_complex_property(&self.entity_type, property));
         }
         let mut state = self.context.state.lock();
-        state.set_current_values(&self.entity.as_cell(), &values.values.iter().enumerate().collect::<Vec<_>>())
+        let is_tracked = state.find(self.entity.address()).is_some();
+        let count = if is_tracked { self.common_values(values) } else { self.entity_type.declared_count };
+        state.set_current_values(
+            &self.entity.as_cell(),
+            &values.values.iter().enumerate().take(count).collect::<Vec<_>>(),
+        )
     }
 
     /// `OriginalValues`: the values the entity had when it was read. Those of
@@ -159,14 +165,22 @@ impl<T: Entity> EntityEntry<T> {
     ///
     /// The properties that differ from the new values are marked as modified.
     pub fn set_original_values(&self, values: &PropertyValues<T>) -> Result<()> {
+        let count = self.common_values(values);
         let mut state = self.context.state.lock();
-        state.check_original_key(self.entity.address(), values.values.iter().enumerate())?;
+        state.check_original_key(self.entity.address(), values.values.iter().enumerate().take(count))?;
         if let Some(entry) = state.find_mut(self.entity.address()) {
-            for index in entry.entity_type.members.iter() {
+            for index in entry.entity_type.members.iter().filter(|index| *index < count) {
                 entry.original[index].clone_from(&values.values[index]);
             }
         }
         state.detect_changes_of(self.entity.address())
+    }
+
+    /// How many of the values belong to this entity's type. The parts of different
+    /// owners have only the properties in common that their struct declares.
+    fn common_values(&self, values: &PropertyValues<T>) -> usize {
+        let is_same = self.entity_type.root == values.entity_type.root;
+        if is_same { values.values.len() } else { self.entity_type.declared_count }
     }
 
     /// `GetDatabaseValuesAsync()`: the values that the database has now, or
@@ -203,7 +217,13 @@ impl<T: Entity> EntityEntry<T> {
         let Some(values) = values else {
             return if state.state_of(address) == EntityState::Added { Ok(()) } else { state.detach(address) };
         };
-        self.entity.as_cell().set_values(&mut values.values.iter().enumerate())?;
+        match state.find_mut(address) {
+            Some(entry) => entry.set_values(values.values.iter().enumerate())?,
+            None => {
+                let values = values.values.iter().enumerate().take(self.entity_type.declared_count);
+                self.entity.as_cell().set_values(&mut values.into_iter())?;
+            }
+        }
         state.discard_reference_changes(&self.entity.as_cell(), &self.entity_type)?;
         if let Some(entry) = state.find_mut(address) {
             // Foreign keys to entities that aren't stored yet.

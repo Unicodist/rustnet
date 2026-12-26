@@ -62,13 +62,13 @@ impl Cursor {
 
 async fn start<T: QueryResult, M: QueryTrackingBehavior>(query: Queryable<T, M>) -> Result<Option<Part<M::Result<T>>>> {
     query.check_context()?;
-    if !query.includes.is_empty() {
+    let layout = T::layout(query.context.model())?;
+    if !query.includes.is_empty() || layout.has_owned() {
         let elements = query.context.read::<T, M>(&query.query, &query.includes, &query.token).await?;
         return Ok(Some(Part { elements, next: None }));
     }
     query.token.throw_if_cancellation_requested()?;
     let operation = query.context.clone().begin_owned_operation()?;
-    let layout = T::layout(query.context.model())?;
     let translated = query.query.translated()?;
     let reader = query.context.database.read(&translated.query, &query.token).await?;
     Cursor { reader, operation, layout, converter: translated.rows }.read::<T, M>().await

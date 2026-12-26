@@ -43,6 +43,7 @@ mod generated {
     pub mod m20270101000002_other_tables;
     pub mod m20270101000003_derived_types;
     pub mod m20270101000004_complex_types;
+    pub mod m20270101000005_owned_types;
 }
 
 mod first {
@@ -344,6 +345,77 @@ mod fifth {
     }
 }
 
+/// Tags own things with tables of their own.
+mod sixth {
+    use super::*;
+    pub use fifth::{Article, Blog, Origin};
+
+    #[derive(Entity, Default)]
+    #[owned]
+    pub struct Picture {
+        #[max_length(300)]
+        pub link: String,
+        #[complex_property]
+        pub origin: Option<Origin>,
+    }
+
+    #[derive(Entity, Default)]
+    #[owned]
+    #[index(text)]
+    pub struct Example {
+        pub text: String,
+        pub about_id: Option<i32>,
+        #[foreign_key(about_id)]
+        pub about: Reference<Blog>,
+        pub pictures: Collection<Picture>,
+    }
+
+    #[derive(Entity, Default)]
+    #[table("tags", schema = "words")]
+    pub struct Tag {
+        #[key]
+        pub language: String,
+        #[key]
+        pub name: String,
+        #[complex_property]
+        pub origin: Origin,
+        #[complex_property]
+        pub usage: Option<Origin>,
+        pub parent_language: Option<String>,
+        pub parent_name: Option<String>,
+        #[foreign_key(parent_language, parent_name)]
+        #[delete_behavior(Restrict)]
+        pub parent: Reference<Tag>,
+        pub icon: Reference<Picture>,
+        pub examples: Collection<Example>,
+    }
+
+    #[derive(DbContext)]
+    pub struct Blogging {
+        pub context: DbContext,
+        pub blogs: DbSet<Blog>,
+        pub articles: DbSet<Article>,
+        pub tags: DbSet<Tag>,
+    }
+
+    impl Blogging {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.entity_with::<Tag>(|tag| {
+                tag.has_index(|t| t.origin.country);
+                tag.owns_one(|t| t.icon).to_table("tag_icons");
+                tag.owns_many_with(
+                    |t| t.examples,
+                    |example| {
+                        // The name by convention is too long for PostgreSQL.
+                        example.owns_many(|e| e.pictures).with_owner().has_constraint_name("FK_pictures_examples");
+                    },
+                );
+            });
+            Ok(())
+        }
+    }
+}
+
 fn no_migrations() -> Vec<Box<dyn Migration>> {
     Vec::new()
 }
@@ -373,6 +445,12 @@ fn four_migrations() -> Vec<Box<dyn Migration>> {
 fn five_migrations() -> Vec<Box<dyn Migration>> {
     let mut migrations = four_migrations();
     migrations.push(Box::new(generated::m20270101000004_complex_types::ComplexTypes));
+    migrations
+}
+
+fn six_migrations() -> Vec<Box<dyn Migration>> {
+    let mut migrations = five_migrations();
+    migrations.push(Box::new(generated::m20270101000005_owned_types::OwnedTypes));
     migrations
 }
 
@@ -464,6 +542,10 @@ async fn a_model_that_changes() -> Result<()> {
     let result = check_generated(&fifth, "ComplexTypes", "m20270101000004_complex_types.rs").await?;
     assert_eq!((&result["renames"], &result["warnings"]), (&json!([]), &json!([])));
 
+    let sixth: sixth::Blogging = context(sqlite, five_migrations);
+    let result = check_generated(&sixth, "OwnedTypes", "m20270101000005_owned_types.rs").await?;
+    assert_eq!((&result["renames"], &result["warnings"]), (&json!([]), &json!([])));
+
     // Nothing has changed since.
     let third: third::Blogging = context(sqlite, three_migrations);
     let result = run(&third, "migrations add", json!({ "name": "Nothing" })).await?;
@@ -541,6 +623,25 @@ async fn generated_migrations_run() -> Result<()> {
         tag.write().usage = Some(fifth::Origin { country: "Nepal".into(), year: None });
         fifth.save_changes_async().await?;
         assert_eq!(fifth.tags.count_where_async(|t| t.usage.country.eq("Nepal")).await?, 1);
+
+        let sixth: sixth::Blogging = context(server, six_migrations);
+        check_up_to_date(&sixth).await?;
+        sixth.context.database().migrate_async().await?;
+        let tag = sixth.tags.single_async().await?;
+        assert!(tag.read().icon.is_none() && tag.read().examples.is_empty());
+        let picture = |link: &str| sixth::Picture { link: link.into(), ..Default::default() };
+        tag.write().icon.set(picture("icon.png"));
+        let mut example = sixth::Example { text: "Hello".into(), ..Default::default() };
+        example.pictures.add(picture("1.png"));
+        example.pictures.add(picture("2.png"));
+        tag.write().examples.add(example);
+        assert_eq!(sixth.save_changes_async().await?, 4);
+        let sixth: sixth::Blogging = context(server, six_migrations);
+        let tag = sixth.tags.single_async().await?;
+        assert_eq!(tag.read().icon.get().unwrap().read().link, "icon.png");
+        let pictures = tag.read().examples.get(0).unwrap().read().pictures.clone();
+        assert_eq!(pictures.iter().map(|p| p.read().link.clone()).collect::<Vec<_>>(), ["1.png", "2.png"]);
+        sixth.context.database().migrate_to_async("ComplexTypes").await?;
         fifth.tags.execute_delete_async().await?;
         fifth.context.database().migrate_to_async("OtherTables").await?;
 

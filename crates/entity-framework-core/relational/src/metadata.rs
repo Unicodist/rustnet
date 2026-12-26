@@ -81,6 +81,7 @@ impl RelationalModel {
                 sharing.push(property);
             }
             check_long_names(entity_type, columns.keys(), provider)?;
+            check_index_names(entity_type, tables.iter().map(|t: &Table| &*t.entity_type))?;
             tables.push(table);
         }
         let foreign_keys = model.foreign_keys().iter().map(|foreign_key| {
@@ -257,6 +258,28 @@ fn check_long_names<'a>(
                  database doesn't look at the rest. Give one of them a shorter name with 'has_column_name'.",
                 entity_type.table_name()
             )));
+        }
+    }
+    Ok(())
+}
+
+/// A struct with `#[owned]` can have several tables, and an index of it with a
+/// name would be in each of them.
+fn check_index_names<'a>(entity_type: &EntityType, others: impl Iterator<Item = &'a EntityType>) -> Result<()> {
+    if !entity_type.is_owned() || entity_type.indexes().iter().all(|i| i.database_name().is_none()) {
+        return Ok(());
+    }
+    for other in others.filter(|o| o.is_owned() && o.schema() == entity_type.schema()) {
+        for name in entity_type.indexes().iter().filter_map(Index::database_name) {
+            if other.indexes().iter().filter_map(Index::database_name).any(|n| n.eq_ignore_ascii_case(name)) {
+                return Err(Exception::invalid_operation(format!(
+                    "The tables '{}' and '{}' of owned types both have an index with the name '{name}', which must be \
+                     unique in the database. Give one of them another name in 'on_model_creating', with \
+                     'has_database_name' after 'owns_one' or 'owns_many'.",
+                    other.table_name(),
+                    entity_type.table_name()
+                )));
+            }
         }
     }
     Ok(())

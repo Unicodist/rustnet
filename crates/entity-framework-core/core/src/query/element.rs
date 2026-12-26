@@ -150,11 +150,33 @@ pub(crate) enum Data {
     Optional(Vec<bool>, Box<Data>),
 }
 
+impl Layout {
+    /// Whether there are entities of an owned type.
+    pub(super) fn has_part(&self) -> bool {
+        match self {
+            Self::Value => false,
+            Self::Entity(entity_type) => entity_type.is_owned(),
+            Self::Group(parts) => parts.iter().any(Self::has_part),
+            Self::Optional(inner) => inner.has_part(),
+        }
+    }
+
+    /// Whether entities have others that are read with them.
+    pub(crate) fn has_owned(&self) -> bool {
+        match self {
+            Self::Value => false,
+            Self::Entity(entity_type) => entity_type.has_owned,
+            Self::Group(parts) => parts.iter().any(Self::has_owned),
+            Self::Optional(inner) => inner.has_owned(),
+        }
+    }
+}
+
 impl Data {
     /// Takes the rows apart.
     pub(crate) fn new(layout: &Layout, rows: Vec<Vec<DbValue>>) -> Result<Self> {
         if let Layout::Entity(entity_type) = layout {
-            return Ok(Self::Entities(vec![RowSet::new(entity_type, rows)?]));
+            return Ok(Self::Entities(vec![RowSet::new(entity_type, rows)?.without_owner()]));
         }
         let mut data = Self::empty(layout, rows.len());
         for row in rows {
@@ -294,6 +316,14 @@ impl<'a> Rows<'a> {
         if sets[0].is_keyless() {
             return include::create_keyless(sets);
         }
+        if sets[0].is_partial() {
+            // CoreStrings.OwnedEntitiesCannotBeTrackedWithoutTheirOwner
+            return Err(Exception::invalid_operation(
+                "A tracking query is attempting to project an owned entity without a corresponding owner in its \
+                 result, but owned entities cannot be tracked without their owner. Either query for the owner, or make \
+                 the query non-tracking using 'as_no_tracking'.",
+            ));
+        }
         include::track(self.context, sets)
     }
 
@@ -319,7 +349,11 @@ pub fn complex_layout<T: ComplexType>() -> Layout {
 /// The layout of an entity; used by the derive.
 #[doc(hidden)]
 pub fn entity_layout<T: Entity>(model: &Model) -> Result<Layout> {
-    let entity_type = model.find_entity_type::<T>().ok_or_else(|| {
+    // Every entity type of an owned type has the same properties, except for
+    // shadow properties, which such a query doesn't read.
+    let is_owned = |e: &&Arc<EntityType>| T::IS_OWNED && e.type_id == TypeId::of::<T>();
+    let entity_type = model.find_entity_type::<T>().or_else(|| model.entity_types().iter().find(is_owned));
+    let entity_type = entity_type.ok_or_else(|| {
         // CoreStrings.EntityTypeNotFound
         Exception::invalid_operation(format!(
             "The entity type '{}' was not found. Ensure that the entity type has been added to the model.",

@@ -7,6 +7,7 @@ mod foreign_key;
 mod hierarchy;
 mod index;
 mod model;
+mod ownership;
 mod relationships;
 
 pub use crate::navigation::NavigationDefinition;
@@ -20,6 +21,7 @@ pub(crate) use hierarchy::Hierarchy;
 pub use index::{Index, IndexBuilder, IndexDefinition};
 pub(crate) use model::storing_error;
 pub use model::{EntityType, Model, Property, ValueGenerated};
+pub use ownership::{OwnedNavigationBuilder, OwnershipBuilder};
 pub use relationships::{
     CollectionNavigationBuilder, OneToOneBuilder, ReferenceNavigationBuilder, RelationshipBuilder,
 };

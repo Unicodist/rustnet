@@ -43,6 +43,7 @@ mod sql;
         delete_behavior,
         base,
         derived,
+        owned,
         complex_property
     )
 )]

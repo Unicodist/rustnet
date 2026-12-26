@@ -7,19 +7,23 @@ use std::sync::Arc;
 use rustnet_system::{Exception, Result};
 
 use crate::complex_type::{ComplexField, ComplexType};
-use crate::entity::{Entity, MemberSelection};
+use crate::entity::{Entity, MemberSelection, OwnedEntity};
 use crate::metadata::hierarchy::{self, DiscriminatorBuilder, DiscriminatorDraft, TypeDraft};
 use crate::metadata::index::{self, IndexBuilder, IndexDraft};
+use crate::metadata::ownership::{self, Ownership};
 use crate::metadata::relationships::{self, Relationship, RelationshipDraft};
 use crate::metadata::{
-    CollectionNavigationBuilder, DeleteBehavior, EntityDefinition, EntityType, ForeignKey, Model, Navigation, Property,
-    PropertyDefinition, ReferenceNavigationBuilder, ValueGenerated,
+    CollectionNavigationBuilder, DeleteBehavior, EntityDefinition, EntityType, ForeignKey, Model, Navigation,
+    OwnedNavigationBuilder, Property, PropertyDefinition, ReferenceNavigationBuilder, ValueGenerated,
 };
 use crate::navigation::{Collection, NavigationExpression, Reference};
 use crate::property_set::PropertySet;
 use crate::query::{ComplexPropertyExpression, MemberExpression, NonNullable, Nullability};
 use crate::value::{DbType, DbValue, IntoPropertyValue, PropertyValue};
 use crate::value_conversion::{AnyValueConverter, ConvertTo, ValueConverter};
+
+const IS_OWNED: &str = "an owned type is a part of its owner: it has no `DbSet`, and `owns_one` or `owns_many` of the \
+                        owner configures it";
 
 /// `ModelBuilder`: configures the entity types of a context. The context's
 /// `on_model_creating` gets it after the attributes of the types are applied,
@@ -57,9 +61,30 @@ pub struct ModelBuilder {
     pub(super) entities: Vec<EntityDraft>,
     pub(super) relationships: Vec<RelationshipDraft>,
     /// What applies to all properties of a type.
-    types: Vec<(TypeId, PropertyDraft)>,
+    types: TypeDrafts,
     /// The first mistake that a method couldn't report.
     error: Option<String>,
+}
+
+/// What is configured for all properties of a type.
+#[derive(Debug, Default)]
+pub(super) struct TypeDrafts(Vec<(TypeId, PropertyDraft)>);
+
+impl TypeDrafts {
+    fn get_or_add(&mut self, type_id: TypeId) -> &mut PropertyDraft {
+        let index = self.0.iter().position(|(id, _)| *id == type_id).unwrap_or_else(|| {
+            self.0.push((type_id, PropertyDraft::default()));
+            self.0.len() - 1
+        });
+        &mut self.0[index].1
+    }
+
+    /// Gives a property what it doesn't say itself.
+    pub(super) fn configure(&self, definition: &PropertyDefinition, draft: &mut PropertyDraft) {
+        if let Some((_, of_type)) = self.0.iter().find(|(id, _)| *id == definition.value_type) {
+            draft.inherit(of_type);
+        }
+    }
 }
 
 /// An entity type with those that derive from it.
@@ -79,6 +104,7 @@ pub(super) struct EntityDraft {
     key: Option<Vec<usize>>,
     pub(super) properties: Vec<PropertyDraft>,
     indexes: Vec<IndexDraft>,
+    pub(super) ownership: Option<Ownership>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -102,6 +128,21 @@ pub(super) struct PropertyDraft {
 }
 
 impl PropertyDraft {
+    /// The configuration of a foreign key property that isn't declared.
+    pub(super) fn for_foreign_key(&self) -> Self {
+        let column_type = self.column_type.clone().filter(|t| !ownership::is_serial(t));
+        Self {
+            max_length: self.max_length,
+            precision: self.precision,
+            scale: self.scale,
+            column_type,
+            converter: self.converter.clone(),
+            is_converter_of_type: self.is_converter_of_type,
+            is_column_type_of_type: self.is_column_type_of_type,
+            ..Self::default()
+        }
+    }
+
     /// Takes what isn't set from the configuration of the type.
     fn inherit(&mut self, other: &Self) {
         // The column type would win over what the property says itself.
@@ -133,8 +174,9 @@ impl ModelBuilder {
     /// `Entity<T>()`: adds `T` to the model if it isn't part of it yet, and
     /// returns its configuration.
     pub fn entity<T: Entity>(&mut self) -> EntityTypeBuilder<'_, T> {
+        const { assert!(!T::IS_OWNED, "{}", IS_OWNED) };
         let (index, _) = self.entity_index::<T>();
-        EntityTypeBuilder { model: self, index, _entity: PhantomData }
+        EntityTypeBuilder::new(self, index)
     }
 
     /// `Entity<T>(entity => ...)`
@@ -172,16 +214,12 @@ impl ModelBuilder {
     /// # Ok::<(), rustnet_system::Exception>(())
     /// ```
     pub fn properties<P: NonNullable>(&mut self) -> PropertiesConfigurationBuilder<'_, P> {
-        let type_id = TypeId::of::<P>();
-        let index = self.types.iter().position(|(id, _)| *id == type_id).unwrap_or_else(|| {
-            self.types.push((type_id, PropertyDraft::default()));
-            self.types.len() - 1
-        });
-        PropertiesConfigurationBuilder { draft: &mut self.types[index].1, _property: PhantomData }
+        PropertiesConfigurationBuilder { draft: self.types.get_or_add(TypeId::of::<P>()), _property: PhantomData }
     }
 
     /// Adds the type of a `DbSet`, which gives the table its name.
     pub(crate) fn add_set<T: Entity>(&mut self, set_name: &'static str) {
+        const { assert!(!T::IS_OWNED, "{}", IS_OWNED) };
         let (index, ordinal) = self.entity_index::<T>();
         // The table is that of the root.
         if ordinal == 0 {
@@ -199,10 +237,15 @@ impl ModelBuilder {
     pub(super) fn entity_index<T: Entity>(&mut self) -> (usize, usize) {
         let ordinal = T::START.types;
         let type_id = TypeId::of::<T::Root>();
-        if let Some(index) = self.entities.iter().position(|e| e.types[0].type_id == type_id) {
+        if let Some(index) = self.entities.iter().position(|e| e.types[0].type_id == type_id && e.ownership.is_none()) {
             return (index, ordinal);
         }
-        let (definition, types, discriminator) = hierarchy::merge::<T::Root>();
+        (self.add_draft::<T::Root>(None, true), ordinal)
+    }
+
+    /// Adds an entity type, and the ones that its navigations refer to.
+    pub(super) fn add_draft<T: Entity>(&mut self, ownership: Option<Ownership>, has_targets: bool) -> usize {
+        let (definition, types, discriminator) = hierarchy::merge::<T>();
         let targets: Vec<_> = definition.navigations.iter().map(|n| n.add_target).collect();
         self.entities.push(EntityDraft {
             types,
@@ -215,10 +258,13 @@ impl ModelBuilder {
             properties: vec![PropertyDraft::default(); definition.properties.len()],
             indexes: definition.indexes.iter().map(IndexDraft::from).collect(),
             definition,
+            ownership,
         });
         let index = self.entities.len() - 1;
-        targets.into_iter().for_each(|add| add(self));
-        (index, ordinal)
+        if has_targets {
+            targets.into_iter().enumerate().for_each(|(navigation, add)| add(self, (index, navigation)));
+        }
+        index
     }
 
     /// `FinalizeModel()`: applies the conventions, checks the configuration
@@ -229,14 +275,12 @@ impl ModelBuilder {
         }
         for entity in &mut self.entities {
             for (definition, draft) in entity.definition.properties.iter().zip(&mut entity.properties) {
-                if let Some((_, of_type)) = self.types.iter().find(|(id, _)| *id == definition.value_type) {
-                    draft.inherit(of_type);
-                }
+                self.types.configure(definition, draft);
             }
             entity.configure_discriminator()?;
         }
-        let keys = self.entities.iter().map(EntityDraft::find_key).collect::<Result<Vec<_>>>()?;
-        let relationships = relationships::discover(&self.entities, &keys, self.relationships)?;
+        let (keys, ownerships) = ownership::find_keys(&mut self.entities, &self.relationships)?;
+        let relationships = relationships::discover(&self.entities, &keys, self.relationships, ownerships)?;
         let mut is_foreign_key: Vec<_> =
             self.entities.iter().map(|e| vec![false; e.definition.properties.len()]).collect();
         for relationship in &relationships {
@@ -262,7 +306,7 @@ impl ModelBuilder {
                 std::iter::once(index).chain(derived).collect()
             })
             .collect();
-        let mut entity_types = Vec::with_capacity(self.entities.len());
+        let mut entity_types: Vec<EntityType> = Vec::with_capacity(self.entities.len());
         let mut hierarchies = Vec::with_capacity(self.entities.len());
         let drafts = self.entities.into_iter().zip(keys).zip(is_foreign_key);
         let mut navigations = Vec::with_capacity(drafts.len());
@@ -271,6 +315,7 @@ impl ModelBuilder {
             navigations.push(draft.definition.navigations.clone());
             uniqueness.push(draft.indexes.iter().map(IndexDraft::uniqueness).collect::<Vec<_>>());
             let discriminator = draft.discriminator.take();
+            draft.configure_owned_table(&entity_types)?;
             let (entity_type, types) = draft.finish(index, key, &is_foreign_key)?;
             entity_types.push(entity_type);
             hierarchies.push((types, discriminator));
@@ -300,6 +345,7 @@ impl ModelBuilder {
                 principal_properties: entity_types[principal].key.clone(),
                 is_unique: relationship.is_unique,
                 is_required,
+                is_ownership: relationship.is_ownership,
                 delete_behavior: relationship.delete_behavior.unwrap_or(default_behavior),
                 dependent_navigation: relationship.dependent.navigation(),
                 principal_navigation: relationship.principal.navigation(),
@@ -307,6 +353,10 @@ impl ModelBuilder {
             });
             entity_types[foreign_key.dependent].foreign_keys.push(foreign_key.clone());
             entity_types[principal].referencing_foreign_keys.push(foreign_key.clone());
+            if foreign_key.is_ownership {
+                entity_types[foreign_key.dependent].ownership = Some(foreign_key.clone());
+                entity_types[principal].has_owned = true;
+            }
             foreign_key
         });
         let foreign_keys: Vec<_> = foreign_keys.collect();
@@ -382,10 +432,18 @@ fn inherit_converters(entities: &mut [EntityDraft], keys: &[Vec<usize>], relatio
         for ((dependent, property), (principal, key)) in &pairs {
             let types = |entity: usize, property: usize| entities[entity].definition.properties[property].value_type;
             let converter = entities[*principal].properties[*key].converter.clone();
+            let has_column_type = entities[*principal].properties[*key].column_type.is_some();
             let has_same_type = types(*dependent, *property) == types(*principal, *key);
             let draft = &mut entities[*dependent].properties[*property];
             let has_own = draft.converter.is_some() && !draft.is_converter_of_type;
-            if has_own || !has_same_type || converter.is_none() || draft.converter == converter {
+            // The number that the database generates for owned entities has
+            // nothing of its type.
+            if has_same_type && !has_own && !has_column_type && draft.is_column_type_of_type {
+                draft.is_column_type_of_type = false;
+                draft.column_type = None;
+                is_changed = true;
+            }
+            if has_own || !has_same_type || draft.converter == converter {
                 continue;
             }
             draft.converter = converter;
@@ -464,13 +522,29 @@ impl EntityDraft {
     /// The root of the hierarchy, still with the members of all types.
     fn finish(self, index: usize, key: Vec<usize>, is_foreign_key: &[bool]) -> Result<(EntityType, Vec<TypeDraft>)> {
         let name = self.definition.name;
+        let declared_count = match self.ownership {
+            Some(_) => self.types[0].properties.end,
+            None => self.properties.len(),
+        };
         let mut properties = Vec::with_capacity(self.properties.len());
         let types: Vec<_> = (0..self.properties.len()).map(|p| self.types[self.declaring_type(p)].name).collect();
         let columns = self.column_names();
+        // `ValueGenerationConvention.ShouldHaveGeneratedProperty`
+        let is_generated_key = |index: usize| match self.ownership {
+            Some(_) => !is_foreign_key[index] && key.iter().filter(|p| !is_foreign_key[**p]).count() == 1,
+            None => !is_foreign_key[index] && key.len() == 1,
+        };
         let drafts = self.definition.properties.iter().zip(self.properties).zip(types.iter().zip(columns));
         for (index, ((definition, mut draft), (name, column))) in drafts.enumerate() {
             draft.column_name = Some(column);
-            properties.push(draft.finish(name, index, definition, &key, is_foreign_key[index])?);
+            properties.push(draft.finish(
+                name,
+                index,
+                definition,
+                &key,
+                is_generated_key(index),
+                is_foreign_key[index],
+            )?);
         }
         check_optional_values(&properties, &types)?;
         let indexes = self.indexes.into_iter().map(|i| i.finish(name, &properties)).collect::<Result<_>>()?;
@@ -478,7 +552,7 @@ impl EntityDraft {
         let root = &self.types[0];
         let entity_type = EntityType {
             name,
-            full_name: root.full_name,
+            full_name: root.full_name.clone(),
             type_id: root.type_id,
             create: root.create,
             root: index,
@@ -509,11 +583,56 @@ impl EntityDraft {
             principal_count: 0,
             navigations: Vec::new(),
             indexes,
+            declared_count,
+            ownership: None,
+            has_owned: false,
         };
         Ok((entity_type, self.types))
     }
 
-    fn find_key(&self) -> Result<Vec<usize>> {
+    /// The table of an owned type, if it isn't configured. The owner is one of
+    /// the types that are finished.
+    fn configure_owned_table(&mut self, finished: &[EntityType]) -> Result<()> {
+        let Some(ownership) = &self.ownership else { return Ok(()) };
+        let owner = &finished[ownership.owner()];
+        if self.schema.is_none() && self.definition.schema.is_none() {
+            self.schema.clone_from(&owner.schema);
+        }
+        if self.table.is_some() || self.definition.table.is_some() {
+            return Ok(());
+        }
+        let (navigation, is_collection) = ownership.navigation();
+        if !is_collection {
+            return Err(Exception::invalid_operation(format!(
+                "The owned type '{0}' of the navigation '{1}.{navigation}' has no table. Add '#[table(\"...\")]' to \
+                 '{0}', or call 'owns_one(|o| o.{navigation}).to_table(...)' in 'on_model_creating'. To store it in \
+                 columns of the table '{2}', make it a complex type: derive 'ComplexType' for '{0}', and use a field \
+                 with '#[complex_property]'.",
+                self.definition.name, owner.name, owner.table_name
+            )));
+        }
+        self.table = Some(format!("{}_{navigation}", owner.table_name));
+        Ok(())
+    }
+
+    pub(super) fn find_key(&self) -> Result<Vec<usize>> {
+        if let Some(key) = self.configured_key()? {
+            return Ok(key);
+        }
+        self.find_id().map(|id| vec![id]).ok_or_else(|| {
+            Exception::invalid_operation(format!(
+                "The entity type '{}' requires a primary key to be defined. Name a property 'id' or add '#[key]' to \
+                 it, or call 'has_key' in 'on_model_creating'. If you intended to use a keyless entity type, add \
+                 '#[keyless]' or call 'has_no_key'. For more information on keyless entity types, see \
+                 https://go.microsoft.com/fwlink/?linkid=2141943.",
+                self.definition.name
+            ))
+        })
+    }
+
+    /// The key that the attributes and `on_model_creating` say. Empty for a
+    /// keyless type.
+    pub(super) fn configured_key(&self) -> Result<Option<Vec<usize>>> {
         // Only the root of a hierarchy has a key.
         let properties = &self.definition.properties[self.types[0].properties.clone()];
         if let Some(key) = &self.key {
@@ -528,29 +647,23 @@ impl EntityDraft {
                     properties[key[i]].name
                 )));
             }
-            return Ok(key.clone());
+            return Ok(Some(key.clone()));
         }
         if self.definition.is_keyless {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let attributes: Vec<_> = (0..properties.len()).filter(|i| properties[*i].is_key).collect();
-        if !attributes.is_empty() {
-            return Ok(attributes);
-        }
-        // KeyDiscoveryConvention: `id`, or else the name of the type and `id`.
-        // Case and underscores don't matter, as `Blog.BlogId` is `blog_id`.
+        Ok((!attributes.is_empty()).then_some(attributes))
+    }
+
+    /// `KeyDiscoveryConvention`: `id`, or else the name of the type and `id`.
+    /// Case and underscores don't matter, as `Blog.BlogId` is `blog_id`.
+    pub(super) fn find_id(&self) -> Option<usize> {
+        let properties = &self.definition.properties[self.types[0].properties.clone()];
         let normalize = |name: &str| name.replace('_', "").to_lowercase();
         let type_id_name = normalize(self.definition.name) + "id";
         let find = |wanted: &str| properties.iter().position(|p| normalize(&p.name) == wanted);
-        find("id").or_else(|| find(&type_id_name)).map(|i| vec![i]).ok_or_else(|| {
-            Exception::invalid_operation(format!(
-                "The entity type '{}' requires a primary key to be defined. Name a property 'id' or add '#[key]' to \
-                 it, or call 'has_key' in 'on_model_creating'. If you intended to use a keyless entity type, add \
-                 '#[keyless]' or call 'has_no_key'. For more information on keyless entity types, see \
-                 https://go.microsoft.com/fwlink/?linkid=2141943.",
-                self.definition.name
-            ))
-        })
+        find("id").or_else(|| find(&type_id_name))
     }
 }
 
@@ -583,6 +696,7 @@ impl PropertyDraft {
         index: usize,
         definition: &PropertyDefinition,
         key: &[usize],
+        is_generated_key: bool,
         is_foreign_key: bool,
     ) -> Result<Property> {
         let is_key = key.contains(&index);
@@ -608,8 +722,7 @@ impl PropertyDraft {
         // ValueGenerationConvention: integers and Guids that are the whole key.
         // A foreign key gets the value of the entity it refers to.
         let generated_by_convention = is_key
-            && !is_foreign_key
-            && key.len() == 1
+            && is_generated_key
             && !definition.is_enum
             && match definition.db_type {
                 // The context generates it.
@@ -667,11 +780,17 @@ pub struct EntityTypeBuilder<'a, T> {
     _entity: PhantomData<fn() -> T>,
 }
 
-impl<T: Entity> EntityTypeBuilder<'_, T> {
-    fn draft(&mut self) -> &mut EntityDraft {
-        &mut self.model.entities[self.index]
+impl<'a, T> EntityTypeBuilder<'a, T> {
+    pub(super) fn new(model: &'a mut ModelBuilder, index: usize) -> Self {
+        Self { model, index, _entity: PhantomData }
     }
 
+    pub(super) fn draft(&mut self) -> &mut EntityDraft {
+        &mut self.model.entities[self.index]
+    }
+}
+
+impl<T: Entity> EntityTypeBuilder<'_, T> {
     /// Whether `T` is the root of its hierarchy. If not, the model gets an error,
     /// whose text the function returns for the names of the type and the root.
     fn check_root(&mut self, message: impl FnOnce(&str, &str) -> String) -> bool {
@@ -718,7 +837,13 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
     /// `HasNoKey()`: the entities can be queried, but not tracked or saved.
     /// For views and tables without a key.
     pub fn has_no_key(&mut self) -> &mut Self {
-        if self.check_key_type() {
+        if T::IS_OWNED {
+            let message = format!(
+                "The entity type '{}' cannot be keyless, because it is owned. Its key has the key of the owner.",
+                self.draft().definition.name
+            );
+            self.model.fail(message);
+        } else if self.check_key_type() {
             self.draft().key = Some(Vec::new());
         }
         self
@@ -951,6 +1076,98 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
     ) -> CollectionNavigationBuilder<'_, T, D> {
         let navigation = navigation(T::properties()).index();
         CollectionNavigationBuilder::new(self.model, (self.index, T::START.types), Some(navigation))
+    }
+
+    /// `OwnsOne(o => o.ShippingAddress)`: configures the
+    /// [owned type](trait@Entity#owned-types) of a [`Reference`]. It needs a table
+    /// of its own: with `to_table`, or `#[table]` on the type.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{Entity, ModelBuilder, Reference};
+    ///
+    /// #[derive(Entity)]
+    /// #[owned]
+    /// struct Address { street: String, city: String }
+    ///
+    /// #[derive(Entity)]
+    /// struct Order { id: i32, shipping: Reference<Address>, billing: Reference<Address> }
+    ///
+    /// let mut model = ModelBuilder::new();
+    /// model.entity_with::<Order>(|order| {
+    ///     order.owns_one(|o| o.shipping).to_table("shipping_addresses");
+    ///     order.owns_one_with(|o| o.billing, |address| {
+    ///         address.to_table("billing_addresses");
+    ///         address.property(|a| a.street).has_max_length(200);
+    ///     });
+    /// });
+    /// # let model = model.finalize_model()?;
+    /// # let tables: Vec<_> = model.entity_types().iter().map(|e| e.table_name()).collect();
+    /// # assert_eq!(tables, ["Order", "shipping_addresses", "billing_addresses"]);
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    ///
+    /// For columns in the table of the owner, use a
+    /// [complex property](Self::complex_property).
+    pub fn owns_one<D: OwnedEntity>(
+        &mut self,
+        navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, Reference<D>>,
+    ) -> OwnedNavigationBuilder<'_, T, D> {
+        let navigation = navigation(T::properties()).index();
+        OwnedNavigationBuilder::new(self.model, (self.index, navigation))
+    }
+
+    /// `OwnsOne(o => o.ShippingAddress, address => ...)`
+    pub fn owns_one_with<D: OwnedEntity>(
+        &mut self,
+        navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, Reference<D>>,
+        configure: impl FnOnce(&mut OwnedNavigationBuilder<'_, T, D>),
+    ) -> &mut Self {
+        configure(&mut self.owns_one(navigation));
+        self
+    }
+
+    /// `OwnsMany(o => o.Lines)`: configures the
+    /// [owned type](trait@Entity#owned-types) of a [`Collection`]. Without
+    /// `to_table`, its table has the name of the owner's table and that of the
+    /// navigation: `orders_lines`.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{Collection, Entity, ModelBuilder};
+    ///
+    /// #[derive(Entity)]
+    /// #[owned]
+    /// struct OrderLine { product: String, quantity: i32 }
+    ///
+    /// #[derive(Entity)]
+    /// struct Order { id: i32, lines: Collection<OrderLine> }
+    ///
+    /// let mut model = ModelBuilder::new();
+    /// model.entity::<Order>().owns_many_with(|o| o.lines, |line| {
+    ///     line.to_table("order_lines");
+    ///     line.with_owner().has_foreign_key_names(["order"]);
+    ///     line.property(|l| l.product).has_max_length(100);
+    /// });
+    /// let model = model.finalize_model()?;
+    /// let key = model.entity_types()[1].key_properties().map(|p| p.name().to_owned());
+    /// assert_eq!(key.collect::<Vec<_>>(), ["order", "id"]);
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn owns_many<D: OwnedEntity>(
+        &mut self,
+        navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, Collection<D>>,
+    ) -> OwnedNavigationBuilder<'_, T, D> {
+        let navigation = navigation(T::properties()).index();
+        OwnedNavigationBuilder::new(self.model, (self.index, navigation))
+    }
+
+    /// `OwnsMany(o => o.Lines, line => ...)`
+    pub fn owns_many_with<D: OwnedEntity>(
+        &mut self,
+        navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, Collection<D>>,
+        configure: impl FnOnce(&mut OwnedNavigationBuilder<'_, T, D>),
+    ) -> &mut Self {
+        configure(&mut self.owns_many(navigation));
+        self
     }
 }
 

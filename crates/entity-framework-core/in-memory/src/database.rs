@@ -25,15 +25,16 @@ impl IDatabaseProvider for InMemoryDatabaseProvider {
         env!("CARGO_PKG_NAME")
     }
 
-    fn create_database(&self, _model: &Arc<Model>, options: &CoreOptions) -> Result<Arc<dyn IDatabase>> {
+    fn create_database(&self, model: &Arc<Model>, options: &CoreOptions) -> Result<Arc<dyn IDatabase>> {
         let options =
             SaveOptions { null_checks: self.null_checks, sensitive: options.is_sensitive_data_logging_enabled() };
-        Ok(Arc::new(InMemoryDatabase { store: self.store.clone(), options }))
+        Ok(Arc::new(InMemoryDatabase { store: self.store.clone(), model: model.clone(), options }))
     }
 }
 
 struct InMemoryDatabase {
     store: Arc<Mutex<Store>>,
+    model: Arc<Model>,
     options: SaveOptions,
 }
 
@@ -48,7 +49,7 @@ impl IDatabase for InMemoryDatabase {
         target: &'a ExecuteTarget,
         _token: &'a CancellationToken,
     ) -> DatabaseFuture<'a, usize> {
-        Box::pin(async move { self.store.lock().execute_delete(query, target) })
+        Box::pin(async move { self.store.lock().execute_delete(query, target, &self.model) })
     }
 
     fn execute_update<'a>(
@@ -73,7 +74,7 @@ impl IDatabase for InMemoryDatabase {
         entries: &'a [UpdateEntry],
         _token: &'a CancellationToken,
     ) -> DatabaseFuture<'a, SaveResult> {
-        Box::pin(async move { self.store.lock().save(entries, self.options) })
+        Box::pin(async move { self.store.lock().save(entries, &self.model, self.options) })
     }
 
     fn generate_value(&self, entity_type: &EntityType, property: &Property) -> Result<Option<DbValue>> {

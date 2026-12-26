@@ -50,10 +50,18 @@ pub(super) struct Relationship {
     pub(super) is_required: Option<bool>,
     pub(super) delete_behavior: Option<DeleteBehavior>,
     pub(super) constraint_name: Option<String>,
+    /// Whether the dependent type is owned by the principal type.
+    pub(super) is_ownership: bool,
+}
+
+impl RelationshipDraft {
+    pub(super) fn has_end(&self, end: End) -> bool {
+        self.ends.contains(&end)
+    }
 }
 
 impl End {
-    fn new(entities: &[EntityDraft], (entity, ordinal): (usize, usize), navigation: Option<usize>) -> Self {
+    pub(super) fn new(entities: &[EntityDraft], (entity, ordinal): (usize, usize), navigation: Option<usize>) -> Self {
         let declaring = navigation.map(|n| entities[entity].declaring_type_of_navigation(n));
         Self { entity, ordinal: declaring.unwrap_or(ordinal), navigation }
     }
@@ -71,7 +79,7 @@ impl End {
         (self.entity, self.ordinal)
     }
 
-    fn type_name(self, entities: &[EntityDraft]) -> &'static str {
+    pub(super) fn type_name(self, entities: &[EntityDraft]) -> &'static str {
         entities[self.entity].types[self.ordinal].name
     }
 
@@ -79,12 +87,12 @@ impl End {
         self.navigation
     }
 
-    fn definition(self, entities: &[EntityDraft]) -> Option<&NavigationDefinition> {
+    pub(super) fn definition(self, entities: &[EntityDraft]) -> Option<&NavigationDefinition> {
         Some(&entities[self.entity].definition.navigations[self.navigation?])
     }
 
     /// `Blog.posts`, or `Blog` without a navigation.
-    fn describe(self, entities: &[EntityDraft]) -> String {
+    pub(super) fn describe(self, entities: &[EntityDraft]) -> String {
         let name = self.type_name(entities);
         self.definition(entities).map_or_else(|| name.to_owned(), |n| format!("{name}.{}", n.name))
     }
@@ -116,29 +124,43 @@ impl ModelBuilder {
     }
 }
 
-/// Finds all relationships of the model.
+/// Finds all relationships of the model. Those between owned types and their
+/// owners are known already.
 pub(super) fn discover(
     entities: &[EntityDraft],
     keys: &[Vec<usize>],
     configured: Vec<RelationshipDraft>,
+    ownerships: Vec<Relationship>,
 ) -> Result<Vec<Relationship>> {
     let mut drafts = configured;
     let mut free: Vec<End> = Vec::new();
     for (entity, draft) in entities.iter().enumerate() {
         for navigation in 0..draft.definition.navigations.len() {
             let end = End::new(entities, (entity, 0), Some(navigation));
-            if !drafts.iter().any(|d| d.ends.contains(&end)) {
+            let is_ownership = ownerships.iter().any(|o| o.principal == end || o.dependent == end);
+            if !is_ownership && !drafts.iter().any(|d| d.has_end(end)) {
                 free.push(end);
             }
         }
     }
-    let target = |end: End| -> (usize, usize) {
-        let target = end.definition(entities).expect("the end has a navigation").target;
+    let find_target = |end: &End| -> Option<(usize, usize)> {
+        let target = end.definition(entities)?.target;
         let find = |(entity, draft): (usize, &EntityDraft)| {
             draft.types.iter().position(|t| t.type_id == target).map(|ordinal| (entity, ordinal))
         };
-        entities.iter().enumerate().find_map(find).expect("the types of navigations are part of the model")
+        entities.iter().enumerate().filter(|(_, e)| e.ownership.is_none()).find_map(find)
     };
+    // Only the owner of an owned type can refer to it, and what it owns itself
+    // can refer to it once.
+    if let Some(end) = free.iter().find(|end| find_target(end).is_none()) {
+        return Err(Exception::invalid_operation(format!(
+            "The navigation '{}' cannot refer to an owned type, because '{}' has another navigation to its owner \
+             already. Ignore the field with '#[not_mapped]'.",
+            end.describe(entities),
+            end.type_name(entities)
+        )));
+    }
+    let target = |end: End| find_target(&end).expect("the types of navigations are part of the model");
 
     // A type has the navigations of its base type, but other types have them too.
     for draft in &drafts {
@@ -221,7 +243,8 @@ pub(super) fn discover(
         }
     }
 
-    let mut relationships: Vec<Relationship> = Vec::with_capacity(drafts.len());
+    let mut relationships = ownerships;
+    relationships.reserve(drafts.len());
     let mut by_convention: HashMap<(usize, Vec<usize>), usize> = HashMap::new();
     for draft in drafts {
         let (relationship, is_convention) = finish(entities, keys, draft)?;
@@ -275,7 +298,7 @@ fn by_navigations(
     }
 }
 
-fn names(entities: &[EntityDraft], entity: usize, properties: &[usize]) -> String {
+pub(super) fn names(entities: &[EntityDraft], entity: usize, properties: &[usize]) -> String {
     let names = properties.iter().map(|p| format!("'{}'", entities[entity].definition.properties[*p].name));
     format!("{{{}}}", names.collect::<Vec<_>>().join(", "))
 }
@@ -287,7 +310,7 @@ fn find_properties(entities: &[EntityDraft], end: End, names: &[&'static str]) -
 
 /// `ForeignKeyPropertyDiscoveryConvention`: the properties of `dependent` that
 /// are named after its navigation or the principal type.
-fn find_by_name(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End, principal: End) -> Found {
+pub(super) fn find_by_name(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End, principal: End) -> Found {
     let normalize = |name: &str| name.replace('_', "").to_lowercase();
     let dependent_type = &entities[dependent.entity];
     let properties = &dependent_type.definition.properties;
@@ -328,7 +351,7 @@ fn find_by_name(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End, p
 }
 
 #[derive(Debug, PartialEq)]
-enum Found {
+pub(super) enum Found {
     Nothing,
     Properties(Vec<usize>),
     /// The primary key of the dependent type.
@@ -405,16 +428,19 @@ fn finish(entities: &[EntityDraft], keys: &[Vec<usize>], draft: RelationshipDraf
 
     for (end, other) in [(principal, dependent), (dependent, principal)] {
         if keys[end.entity].is_empty() {
-            // CoreStrings.NavigationToKeylessType
-            return Err(Exception::invalid_operation(format!(
-                "The relationship between '{}' and '{}' cannot be added because '{}' is a keyless entity type. \
-                 Navigations are only possible between entity types with keys. For more information on keyless entity \
-                 types, see https://go.microsoft.com/fwlink/?linkid=2141943.",
-                end.describe(entities),
-                other.describe(entities),
-                end.type_name(entities)
-            )));
+            return Err(keyless_type(entities, end, other));
         }
+    }
+    if entities[principal.entity].ownership.is_some() {
+        // CoreStrings.PrincipalOwnedType
+        return Err(Exception::invalid_operation(format!(
+            "The relationship from '{}' to '{}' is not supported because the owned entity type '{}' cannot be on the \
+             principal side of a non-ownership relationship. Remove the relationship or configure the foreign key to be \
+             on '{2}'.",
+            dependent.describe(entities),
+            principal.describe(entities),
+            principal.type_name(entities)
+        )));
     }
     check_types(entities, keys, dependent, principal, &properties)?;
 
@@ -431,8 +457,21 @@ fn finish(entities: &[EntityDraft], keys: &[Vec<usize>], draft: RelationshipDraf
         is_required,
         delete_behavior: settings.delete_behavior.or_else(|| navigations.iter().find_map(|n| n.delete_behavior)),
         constraint_name: settings.constraint_name,
+        is_ownership: false,
     };
     Ok((relationship, is_convention))
+}
+
+pub(super) fn keyless_type(entities: &[EntityDraft], end: End, other: End) -> Exception {
+    // CoreStrings.NavigationToKeylessType
+    Exception::invalid_operation(format!(
+        "The relationship between '{}' and '{}' cannot be added because '{}' is a keyless entity type. Navigations are \
+         only possible between entity types with keys. For more information on keyless entity types, see \
+         https://go.microsoft.com/fwlink/?linkid=2141943.",
+        end.describe(entities),
+        other.describe(entities),
+        end.type_name(entities)
+    ))
 }
 
 fn no_foreign_key(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End, principal: End) -> Exception {
@@ -459,7 +498,7 @@ fn no_foreign_key(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End,
     ))
 }
 
-fn snake_case(name: &str) -> String {
+pub(super) fn snake_case(name: &str) -> String {
     let mut result = String::new();
     for (index, c) in name.char_indices() {
         if c.is_uppercase() && index > 0 {
@@ -471,7 +510,7 @@ fn snake_case(name: &str) -> String {
 }
 
 /// `ForeignKey.AreCompatible`
-fn check_types(
+pub(super) fn check_types(
     entities: &[EntityDraft],
     keys: &[Vec<usize>],
     dependent: End,
@@ -516,6 +555,7 @@ pub struct ReferenceNavigationBuilder<'a, T, P> {
 
 impl<'a, T: Entity, P: Entity> ReferenceNavigationBuilder<'a, T, P> {
     pub(super) fn new(model: &'a mut ModelBuilder, entity: (usize, usize), navigation: Option<usize>) -> Self {
+        const { assert!(!P::IS_OWNED, "configure a navigation to an owned type with `owns_one`") };
         let other = model.entity_index::<P>();
         Self { end: End::new(&model.entities, entity, navigation), model, other, _types: PhantomData }
     }
@@ -526,6 +566,7 @@ impl<'a, T: Entity, P: Entity> ReferenceNavigationBuilder<'a, T, P> {
         self,
         navigation: impl FnOnce(P::Properties) -> NavigationExpression<P, Collection<T>>,
     ) -> RelationshipBuilder<'a, P, T> {
+        const { assert!(!T::IS_OWNED, "only the owner can have a navigation to an owned type") };
         let navigation = navigation(P::properties()).index();
         self.many(Some(navigation))
     }
@@ -547,6 +588,7 @@ impl<'a, T: Entity, P: Entity> ReferenceNavigationBuilder<'a, T, P> {
         self,
         navigation: impl FnOnce(P::Properties) -> NavigationExpression<P, Reference<T>>,
     ) -> OneToOneBuilder<'a, T, P> {
+        const { assert!(!T::IS_OWNED, "only the owner can have a navigation to an owned type") };
         let navigation = navigation(P::properties()).index();
         self.one(Some(navigation))
     }
@@ -576,6 +618,7 @@ pub struct CollectionNavigationBuilder<'a, T, D> {
 
 impl<'a, T: Entity, D: Entity> CollectionNavigationBuilder<'a, T, D> {
     pub(super) fn new(model: &'a mut ModelBuilder, entity: (usize, usize), navigation: Option<usize>) -> Self {
+        const { assert!(!D::IS_OWNED, "configure a navigation to an owned type with `owns_many`") };
         let other = model.entity_index::<D>();
         Self { end: End::new(&model.entities, entity, navigation), model, other, _types: PhantomData }
     }

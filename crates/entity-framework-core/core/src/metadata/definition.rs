@@ -33,7 +33,7 @@ pub struct EntityDefinition {
 #[derive(Debug, Clone)]
 pub(crate) struct TypeDefinition {
     pub(crate) type_id: TypeId,
-    pub(crate) full_name: &'static str,
+    pub(crate) full_name: Cow<'static, str>,
     /// Creates an entity from the values of its properties.
     pub(crate) create: fn(&[DbValue]) -> Result<AnyTracked>,
     pub(crate) definition: fn() -> EntityDefinition,
@@ -43,7 +43,7 @@ impl TypeDefinition {
     pub(crate) fn new<T: Entity>() -> Self {
         Self {
             type_id: TypeId::of::<T>(),
-            full_name: std::any::type_name::<T>(),
+            full_name: Cow::Borrowed(std::any::type_name::<T>()),
             create: |values| Ok(AnyTracked(Tracked::new(T::from_values(values)?).as_cell())),
             definition: T::definition,
         }

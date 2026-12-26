@@ -12,7 +12,7 @@ use rustnet_threading::CancellationToken;
 use super::join::width;
 use super::node::{BinaryOperator, ExpressionNode, NodeRef};
 use super::queryable::Queryable;
-use crate::change_tracking::state_manager::Key;
+use crate::change_tracking::state_manager::{Key, TypedRow};
 use crate::context::ContextInner;
 use crate::entity::{Entity, EntityCell, Tracked, address_of};
 use crate::errors::short_name;
@@ -179,6 +179,9 @@ impl IncludeRoot {
 pub(crate) struct RowSet {
     entity_type: Arc<EntityType>,
     rows: Vec<Vec<DbValue>>,
+    /// Whether the rows have no shadow properties, because the query is for an
+    /// owned type and not for its owner.
+    is_partial: bool,
     /// The positions of their types in the hierarchy, if the entity type has
     /// one.
     ordinals: Vec<usize>,
@@ -189,7 +192,7 @@ pub(crate) struct RowSet {
 impl RowSet {
     /// The rows of entities, as the database returned them.
     pub(super) fn new(entity_type: &Arc<EntityType>, rows: Vec<Vec<DbValue>>) -> Result<Self> {
-        let mut set = Self { rows, ..Self::empty(entity_type, 0) };
+        let mut set = Self { rows, is_partial: false, ..Self::empty(entity_type, 0) };
         for row in &mut set.rows {
             let ordinal = entity_type.normalize_row(row)?;
             if entity_type.hierarchy.is_some() {
@@ -201,7 +204,8 @@ impl RowSet {
 
     pub(super) fn empty(entity_type: &Arc<EntityType>, capacity: usize) -> Self {
         let rows = Vec::with_capacity(capacity);
-        Self { entity_type: entity_type.clone(), rows, ordinals: Vec::new(), parent: None }
+        let is_partial = entity_type.is_owned();
+        Self { entity_type: entity_type.clone(), rows, is_partial, ordinals: Vec::new(), parent: None }
     }
 
     /// Adds a row with the next values.
@@ -221,7 +225,23 @@ impl RowSet {
     }
 
     pub(super) fn width(&self) -> usize {
-        self.entity_type.properties().len()
+        if self.is_partial { self.entity_type.declared_count } else { self.entity_type.properties().len() }
+    }
+
+    /// Marks the rows of a query for owned entities.
+    pub(super) fn without_owner(mut self) -> Self {
+        self.is_partial = self.entity_type.is_owned();
+        self
+    }
+
+    /// Whether the entities are owned ones without their owners.
+    pub(super) fn is_partial(&self) -> bool {
+        self.is_partial
+    }
+
+    /// Whether entities belong to the rows that are read with them.
+    pub(crate) fn has_owned(&self) -> bool {
+        self.entity_type.has_owned
     }
 
     pub(super) fn is_keyless(&self) -> bool {
@@ -236,7 +256,7 @@ const COMPOSITE_KEYS_PER_QUERY: usize = 100;
 
 /// Reads the entities of navigations. `sets` has the rows that they belong to,
 /// and gets a set for each navigation; rows come after those that they belong
-/// to.
+/// to. Owned entities are always read.
 ///
 /// The caller has begun the operation.
 pub(crate) async fn load(
@@ -247,10 +267,32 @@ pub(crate) async fn load(
 ) -> Result<()> {
     let mut waiting = vec![(0, includes)];
     while let Some((parent, includes)) = waiting.pop() {
-        for include in includes {
-            let navigation = sets[parent].entity_type.navigations[include.navigation].clone();
+        let entity_type = sets[parent].entity_type.clone();
+        let is_included = |navigation: usize| includes.iter().any(|i| i.navigation == navigation);
+        let owned = entity_type.owned_navigations().filter(|n| !is_included(n.index)).map(|n| (n, &[][..]));
+        let included = includes.iter().map(|i| (&entity_type.navigations[i.navigation], &i.children[..]));
+        for (navigation, children) in included.chain(owned) {
             let target = context.model().entity_types()[navigation.target_entity_type()].clone();
-            let (local, remote) = sides(&navigation);
+            let (local, remote) = sides(navigation);
+            // The rows can be those of another entity type of the same struct,
+            // whose navigation can have another table or foreign key.
+            let is_other = |other: &Arc<EntityType>| {
+                other.type_id == entity_type.type_id
+                    && other.navigations.iter().find(|n| n.index == navigation.index).is_none_or(|n| {
+                        n.target_entity_type() != navigation.target_entity_type() || sides(n) != (local, remote)
+                    })
+            };
+            if sets[parent].is_partial
+                && (local.iter().any(|p| entity_type.is_shadow(*p))
+                    || context.model().entity_types().iter().any(is_other))
+            {
+                return Err(Exception::not_supported(format!(
+                    "The entities of the navigation '{}.{}' cannot be read, because the query is for the owned type \
+                     '{0}' and not for its owner. Query for the owner, or select only the values that you need.",
+                    entity_type.name(),
+                    navigation.name()
+                )));
+            }
             // Entities of other types in the hierarchy don't have it.
             let owners = sets[parent].rows().filter(|(_, ordinal)| navigation.owners().contains(ordinal));
             let all: Vec<Key> = owners.filter_map(|(row, _)| key_of(row, local)).collect();
@@ -259,12 +301,12 @@ pub(crate) async fn load(
             let size = if remote.len() == 1 { KEYS_PER_QUERY } else { COMPOSITE_KEYS_PER_QUERY };
             let mut related = Vec::new();
             for keys in keys.chunks(size) {
-                let mut query = Query::all(target.clone());
-                query.filter(has_key(&target, remote, keys));
+                let query = related_query(&target, navigation, keys);
                 related.extend(context.execute_query(&query, token).await?);
             }
-            sets.push(RowSet { parent: Some((parent, navigation)), ..RowSet::new(&target, related)? });
-            waiting.push((sets.len() - 1, &include.children));
+            sort_owned(&mut related, &target, navigation);
+            sets.push(RowSet { parent: Some((parent, navigation.clone())), ..RowSet::new(&target, related)? });
+            waiting.push((sets.len() - 1, children));
         }
     }
     Ok(())
@@ -303,6 +345,75 @@ pub(crate) fn has_key(entity_type: &EntityType, properties: &[usize], keys: &[&K
     conditions
         .reduce(|a, b| ExpressionNode::binary(BinaryOperator::OrElse, a, b))
         .unwrap_or_else(|| has_key(entity_type, &properties[..1], &[]))
+}
+
+/// Reads the entities of an ownership whose owner has this key, and tracks them.
+/// Their owner is tracked already.
+///
+/// The caller has begun the operation.
+pub(crate) async fn load_owned<T: Entity>(
+    context: &ContextInner,
+    token: &CancellationToken,
+    navigation: &Navigation,
+    key: &Key,
+) -> Result<()> {
+    let target = &context.model().entity_types()[navigation.target_entity_type()];
+    let query = related_query(target, navigation, &[key]);
+    let mut rows = context.execute_query(&query, token).await?;
+    sort_owned(&mut rows, target, navigation);
+    let mut sets = vec![RowSet::new(target, rows)?];
+    load(context, token, &mut sets, &[]).await?;
+    track::<T>(context, sets)?;
+    Ok(())
+}
+
+/// The query for the entities of a navigation of the entities with these keys.
+fn related_query(target: &Arc<EntityType>, navigation: &Navigation, keys: &[&Key]) -> Query {
+    let mut query = Query::all(target.clone());
+    query.filter(has_key(target, sides(navigation).1, keys));
+    query
+}
+
+/// Puts the elements of owned collections in the order of their keys, which is
+/// usually that of adding. Not every database can sort by every type.
+fn sort_owned(rows: &mut [Vec<DbValue>], target: &EntityType, navigation: &Navigation) {
+    if !navigation.is_owned() || !navigation.is_collection {
+        return;
+    }
+    // Those of one owner only differ in the rest of the key.
+    let is_own = |property: &usize| !navigation.foreign_key.properties.contains(property);
+    let key: Vec<usize> = target.key.iter().copied().filter(is_own).collect();
+    rows.sort_by(|a, b| {
+        let different = key.iter().map(|p| a[*p].compare_to(&b[*p])).find(|o| o.is_ne());
+        different.unwrap_or(std::cmp::Ordering::Equal)
+    });
+}
+
+/// The rows of the entities that belong to these rows of owners, and of those
+/// that belong to them.
+///
+/// The caller has begun the operation.
+pub(crate) async fn read_parts(
+    context: &ContextInner,
+    token: &CancellationToken,
+    owners: Vec<TypedRow>,
+) -> Result<Vec<TypedRow>> {
+    let mut by_type: Vec<(Arc<EntityType>, Vec<Vec<DbValue>>)> = Vec::new();
+    for (entity_type, row) in owners {
+        match by_type.iter_mut().find(|(other, _)| Arc::ptr_eq(other, &entity_type)) {
+            Some((_, rows)) => rows.push(row),
+            None => by_type.push((entity_type, vec![row])),
+        }
+    }
+    let mut parts = Vec::new();
+    for (entity_type, rows) in by_type {
+        let mut sets = vec![RowSet { is_partial: false, ..RowSet::new(&entity_type, rows)? }];
+        load(context, token, &mut sets, &[]).await?;
+        for RowSet { entity_type, rows, .. } in sets.into_iter().skip(1).filter(|s| !s.entity_type.is_view()) {
+            parts.extend(rows.into_iter().map(|row| (entity_type.clone(), row)));
+        }
+    }
+    Ok(parts)
 }
 
 /// The entities of rows, tracked by the context. They refer to each other.

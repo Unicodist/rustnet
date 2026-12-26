@@ -4,6 +4,7 @@
 //! `ModelValidator`.
 
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Range;
@@ -25,7 +26,7 @@ use crate::value::{DbType, DbValue, IntoPropertyValue};
 #[derive(Debug)]
 pub(crate) struct Hierarchy {
     /// `EntityType::full_name` of the first type.
-    pub(crate) root_name: &'static str,
+    pub(crate) root_name: Cow<'static, str>,
     /// The property that says of which type a row is.
     pub(crate) discriminator: usize,
     /// Whether an entity has the discriminator in a field.
@@ -107,7 +108,7 @@ impl Hierarchy {
 pub(super) struct TypeDraft {
     pub(super) type_id: TypeId,
     pub(super) name: &'static str,
-    pub(super) full_name: &'static str,
+    pub(super) full_name: Cow<'static, str>,
     pub(super) create: fn(&[DbValue]) -> Result<AnyTracked>,
     pub(super) is_abstract: bool,
     pub(super) base: Option<usize>,
@@ -323,7 +324,10 @@ impl EntityDraft {
         let mut names: Vec<_> = self.definition.properties.iter().map(|p| p.name.replace('.', "_")).collect();
         let mut taken: Vec<String> = Vec::new();
         let is_derived = |index: usize| self.declaring_type(index) > 0;
-        let can_change = |index: usize| is_derived(index) || self.definition.properties[index].is_in_complex_type;
+        let is_shadow = |index: usize| self.ownership.is_some() && !self.types[0].properties.contains(&index);
+        let can_change = |index: usize| {
+            is_derived(index) || is_shadow(index) || self.definition.properties[index].is_in_complex_type
+        };
         for (index, name) in names.iter_mut().enumerate() {
             if let Some(explicit) = explicit(index) {
                 *name = explicit.to_owned();
@@ -380,7 +384,7 @@ pub(super) fn expand(
         create: draft.create,
     });
     let hierarchy = Arc::new(Hierarchy {
-        root_name: types[0].full_name,
+        root_name: types[0].full_name.clone(),
         discriminator: discriminator.property,
         is_mapped,
         is_complete: discriminator.is_complete,
@@ -393,7 +397,7 @@ pub(super) fn expand(
     let entity_types = types.iter().enumerate().map(|(ordinal, draft)| {
         let mut entity_type = unified.clone();
         entity_type.name = draft.name;
-        entity_type.full_name = draft.full_name;
+        entity_type.full_name = draft.full_name.clone();
         entity_type.type_id = draft.type_id;
         entity_type.create = draft.create;
         entity_type.position = positions[ordinal];

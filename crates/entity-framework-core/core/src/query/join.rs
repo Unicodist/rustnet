@@ -7,7 +7,7 @@ use super::element::{Marker, OptionalExpressions, Projection, QueryElement, Quer
 use super::expression::Expression;
 use super::include::{IncludeRoot, sides};
 use super::node::ExpressionNode;
-use super::queryable::Queryable;
+use super::queryable::{Mistake, Queryable};
 use super::values::Nullability;
 use crate::context::ContextInner;
 use crate::entity::Entity;
@@ -109,13 +109,20 @@ pub struct JoinSource {
     includes: Vec<IncludeRoot>,
     /// None for the context of the query itself.
     context: Option<Arc<ContextInner>>,
-    is_mixed: bool,
+    mistake: Option<Mistake>,
 }
 
 impl<S: Entity, T: Entity> CollectionSelector<Outer<S>> for NavigationExpression<Outer<S>, Collection<T>> {
     type Element = T;
 
     fn into_join(self, JoinContext(context, outer): JoinContext<'_>) -> JoinSource {
+        const {
+            assert!(
+                !S::IS_OWNED,
+                "a query for an owned type doesn't have the key of its owner, which its own collections need"
+            );
+            assert!(T::TOTAL.properties > 0, "an owned type without properties can only be read with its owner");
+        };
         let entity_types = context.model().entity_types();
         let Some(entity_type) = context.model().find_entity_type::<S>() else {
             // The entity is from a query of another context, which is an error
@@ -125,7 +132,7 @@ impl<S: Entity, T: Entity> CollectionSelector<Outer<S>> for NavigationExpression
                 keys: Vec::new(),
                 includes: Vec::new(),
                 context: None,
-                is_mixed: true,
+                mistake: Some(Mistake::OtherContext),
             };
         };
         let navigation = &entity_type.navigations[self.index()];
@@ -136,7 +143,7 @@ impl<S: Entity, T: Entity> CollectionSelector<Outer<S>> for NavigationExpression
             keys: keys.map(|(l, r)| (ExpressionNode::Property(*l), ExpressionNode::Property(*r))).collect(),
             includes: Vec::new(),
             context: None,
-            is_mixed: false,
+            mistake: None,
         }
     }
 }
@@ -150,7 +157,7 @@ impl<S, T: QueryResult, M> CollectionSelector<S> for Queryable<T, M> {
             keys: Vec::new(),
             includes: self.includes,
             context: Some(self.context),
-            is_mixed: self.has_other_context,
+            mistake: self.mistake,
         }
     }
 }
@@ -191,7 +198,9 @@ impl<T: QueryResult, M> Queryable<T, M> {
     ) -> Queryable<P::Element, M> {
         let offset = width::<T>();
         let mut query = self.clone();
-        query.has_other_context |= inner.is_mixed || inner.context.is_some_and(|c| !Arc::ptr_eq(&c, &self.context));
+        let is_other = inner.context.is_some_and(|c| !Arc::ptr_eq(&c, &self.context));
+        let mistake = is_other.then_some(Mistake::OtherContext);
+        query.mistake = mistake.or(query.mistake).or(inner.mistake);
         query.query.operators.push(QueryOperator::Join { kind, inner: Box::new(inner.query), keys: inner.keys });
         query.includes.extend(inner.includes.into_iter().map(|i| i.moved_by(offset)));
         query.project(result)
@@ -254,7 +263,7 @@ impl<T: QueryResult, M> Queryable<T, M> {
             keys: outer.into_iter().zip(key_nodes(key(T::expressions(&mut 0)))).collect(),
             includes: self.includes.clone(),
             context: Some(self.context.clone()),
-            is_mixed: self.has_other_context,
+            mistake: self.mistake,
         }
     }
 
@@ -383,7 +392,7 @@ impl JoinSource {
     /// one after the `width` columns if there is none.
     fn add_marker(&mut self, width: usize) -> usize {
         // Looking at the columns is only safe for a query that can run.
-        let columns = if self.is_mixed || !self.query.is_simple() { Vec::new() } else { self.query.columns() };
+        let columns = if self.mistake.is_some() || !self.query.is_simple() { Vec::new() } else { self.query.columns() };
         let is_marker = |column: &QueryColumn| {
             // A view can have nulls that the model doesn't know of.
             let is_stored = column.property.as_ref().is_some_and(|(entity_type, _)| !entity_type.is_view());

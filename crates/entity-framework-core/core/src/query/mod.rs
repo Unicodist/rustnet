@@ -30,7 +30,7 @@ pub use execute::UpdateSettersBuilder;
 pub use expression::{Expression, Member, MemberExpression};
 pub use grouping::{GroupElements, GroupValues, Grouping, GroupingExpressions};
 pub use include::IncludableQueryable;
-pub(crate) use include::{IncludeRoot, has_key, load, sides};
+pub(crate) use include::{IncludeRoot, has_key, load, load_owned, read_parts, sides};
 pub use join::{CollectionSelector, JoinKey, Joined, Outer};
 pub use node::{Aggregation, BinaryOperator, ExpressionNode, Method, NodeRef, UnaryOperator};
 pub use operand::{Comparand, Operand};
