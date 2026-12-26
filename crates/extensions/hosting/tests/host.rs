@@ -587,8 +587,11 @@ async fn canceling_the_run_token_shuts_down_gracefully() -> Result<()> {
     let (mut builder, log) = builder();
     builder.services.add_hosted_service::<First>();
     let source = CancellationTokenSource::new();
-    let run = Task::run(builder.build()?.run_async_with_token(source.token()));
-    Task::delay(ms(10)).await?;
+    let host = builder.build()?;
+    let started = host.services().get_required_service::<dyn IHostApplicationLifetime>()?.application_started();
+    let run = Task::run(host.run_async_with_token(source.token()));
+    // Canceling before the host has started would fail the start instead.
+    started.when_canceled().await;
     source.cancel();
     run.wait_async(ms(5000)).await?;
     assert_eq!(log.events(), ["start First", "stop First"]);
