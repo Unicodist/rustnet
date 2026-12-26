@@ -53,6 +53,9 @@
 //! | `new NpgsqlConnection("Host=...")` | [`NpgsqlConnection::new("Host=...")?`](NpgsqlConnection::new) |
 //! | `catch (PostgresException e) { e.SqlState }` | [`e.sql_state()`](PostgresExceptionExtensions::sql_state), on the inner exception of a `DbUpdateException` |
 //! | `PostgresErrorCodes.UniqueViolation` | [`PostgresErrorCodes::UNIQUE_VIOLATION`] |
+//! | `context.Blogs.FromSql($"SELECT * FROM blogs WHERE url = {url}")` | [`context.blogs.from_sql(sql!("SELECT * FROM blogs WHERE url = {url}"))`](RelationalQueryableExtensions::from_sql) |
+//! | `context.Database.ExecuteSqlAsync($"...")` | [`context.database().execute_sql_async(sql!("..."))`](RelationalDatabaseFacadeExtensions::execute_sql_async) |
+//! | `context.Database.SqlQuery<int>($"...")` | [`context.database().sql_query::<i32>(sql!("..."))`](RelationalDatabaseFacadeExtensions::sql_query) |
 //! | `[Timestamp] public uint Version { get; set; }` | `#[timestamp] version: u32`, the system column `xmin` |
 //!
 //! ## Types
@@ -100,6 +103,22 @@
 //! - `is_in` sends the list as one array, so its length doesn't matter.
 //! - `trim` removes the white space of ASCII.
 //!
+//! ## SQL of your own
+//!
+//! - The statements of a script run one after the other. One that fails undoes
+//!   the others before it, unless they were in a transaction of yours: that
+//!   has to be rolled back then.
+//! - Settings, temporary tables and locks that the SQL leaves behind are reset
+//!   before the connection is used again. To keep them, open the connection
+//!   yourself with `open_connection_async`.
+//! - The server must know the type of each parameter. Where it can't tell,
+//!   write a cast: `{name}::text`.
+//! - `execute_sql_async` returns 0 for statements other than `INSERT`,
+//!   `UPDATE`, `DELETE` and `MERGE`, where .NET returns -1.
+//! - In a transaction, a stream of `as_async_enumerable` that you drop is read
+//!   to its end first, as in .NET, because canceling it would end the
+//!   transaction.
+//!
 //! ## Connections
 //!
 //! - Closed connections are kept in a pool, up to 100 for a connection string
@@ -123,11 +142,11 @@
 //!   failed, is an error.
 //! - `SSL Mode=Require` checks the certificate if there is a
 //!   `Root Certificate`, like libpq.
-//! - Connections are used by contexts. There are no commands for SQL of your
-//!   own yet, and no `NpgsqlDataSource`.
+//! - Connections are used by contexts. There is no `NpgsqlCommand` and no
+//!   `NpgsqlDataSource`.
 //! - Not implemented yet: several hosts, Kerberos, `.pgpass`, enums, arrays,
 //!   ranges and JSON types, `ILIKE`, and what the core lacks, such as
-//!   projections and migrations. See `ROADMAP.md`.
+//!   migrations. See `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

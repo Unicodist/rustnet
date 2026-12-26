@@ -49,6 +49,9 @@
 //! | `services.AddSqlite<T>("...")` | [`services.add_sqlite::<T>("...")`](SqliteServiceCollectionExtensions::add_sqlite) |
 //! | `new SqliteConnection("Data Source=:memory:")` | [`SqliteConnection::new("Data Source=:memory:")?`](SqliteConnection::new) |
 //! | `catch (SqliteException e) { e.SqliteErrorCode }` | [`e.sqlite_error_code()`](SqliteExceptionExtensions::sqlite_error_code), on the inner exception of a `DbUpdateException` |
+//! | `context.Blogs.FromSql($"SELECT * FROM blogs WHERE url = {url}")` | [`context.blogs.from_sql(sql!("SELECT * FROM blogs WHERE url = {url}"))`](RelationalQueryableExtensions::from_sql) |
+//! | `context.Database.ExecuteSqlAsync($"...")` | [`context.database().execute_sql_async(sql!("..."))`](RelationalDatabaseFacadeExtensions::execute_sql_async) |
+//! | `context.Database.SqlQuery<int>($"...")` | [`context.database().sql_query::<i32>(sql!("..."))`](RelationalDatabaseFacadeExtensions::sql_query) |
 //! | `context.Database.GenerateCreateScript()` | [`context.database().generate_create_script()?`](RelationalDatabaseFacadeExtensions::generate_create_script) |
 //!
 //! ## How values are stored
@@ -92,6 +95,19 @@
 //! - Calculations with `f32` are as exact as with `f64`, also after
 //!   `cast::<f32>()`. Compare the results with `lt` or `gt`, not with `eq`.
 //!
+//! ## SQL of your own
+//!
+//! - A script with several statements stops at the first one that fails. What
+//!   ran before stays, so start a transaction if it must not.
+//! - A row is read while the query runs, so with `as_async_enumerable`, a
+//!   statement such as `INSERT ... RETURNING` is undone if you drop the stream
+//!   before its end.
+//! - A connection whose settings the SQL may have changed, for example with
+//!   `PRAGMA`, `ATTACH` or a temporary table, isn't reused after it is closed.
+//!   To keep them, open the connection yourself with `open_connection_async`.
+//! - `execute_sql_async` returns 0 for statements other than `INSERT`,
+//!   `UPDATE` and `DELETE`, where .NET returns -1.
+//!
 //! ## Several connections
 //!
 //! - One connection writes at a time. Others wait for it, up to the
@@ -111,9 +127,9 @@
 //!   there is no such column, also in triggers.
 //! - Deleting a database in memory that another connection shares drops its
 //!   tables.
-//! - Not implemented yet: SQL of your own, `|DataDirectory|` in the
-//!   connection string, encryption, and what the core lacks, such as
-//!   projections and migrations. See `ROADMAP.md`.
+//! - Not implemented yet: `|DataDirectory|` in the connection string,
+//!   encryption, and what the core lacks, such as migrations. See
+//!   `ROADMAP.md`.
 //!
 //! ## The SQLite library
 //!

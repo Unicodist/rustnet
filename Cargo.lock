@@ -4013,6 +4013,7 @@ dependencies = [
  "rustnet-extensions-dependency-injection-abstractions",
  "rustnet-extensions-logging",
  "rustnet-extensions-logging-abstractions",
+ "rustnet-linq-async",
  "rustnet-system",
  "rustnet-threading",
  "tokio",

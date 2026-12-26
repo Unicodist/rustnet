@@ -99,8 +99,22 @@ async fn main() -> Result<()> {
         println!("{}: {} posts, the last is {:?}", summary.url, summary.posts, summary.last_title);
     }
 
+    // other.Posts.Where(...).ExecuteUpdateAsync(s => s.SetProperty(p => p.Title, p => p.Title + "!"))
+    let greetings = other.posts.where_(|p| p.title.starts_with("Hel"));
+    let count = greetings.execute_update_async(|s| s.set_property_with(|p| p.title, |p| p.title + "!")).await?;
+    println!("Changed {count} post with one UPDATE");
+
+    // SQL of your own. The value is a parameter, and not a part of the SQL.
+    let letter = "G%";
+    let titles =
+        other.database().sql_query::<String>(sql!("SELECT title AS value FROM posts WHERE title LIKE {letter}"));
+    let mut titles = titles.as_async_enumerable(); // await foreach
+    while let Some(title) = titles.next_async().await {
+        println!("Starts with a G: {}", title?);
+    }
+
     // Moves a post to a new blog, and deletes the old blog with its other post.
-    let moved = other.posts.first_where_async(|p| p.title.eq("Hello")).await?;
+    let moved = other.posts.first_where_async(|p| p.title.eq("Hello!")).await?;
     let new_blog = other.blogs.add(Blog { url: "https://c.example".into(), ..Default::default() })?.entity();
     moved.write().blog = (&new_blog).into();
     let id = blog.read().blog_id;

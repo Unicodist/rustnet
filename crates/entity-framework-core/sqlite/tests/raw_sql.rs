@@ -143,9 +143,8 @@ async fn queries_go_on_after_sql() -> Result<()> {
         let posts = db.posts.from_sql(sql!("SELECT * FROM posts WHERE post_id IN ({1}, {0})", 2, 1));
         let posts = posts.include(|p| p.blog).order_by(|p| p.post_id).to_list_async().await?;
         assert_eq!(posts.len(), 2);
-        let post = posts.get(1)?.read();
-        assert_eq!(post.blog.get().unwrap().read().url, "2.example");
-        drop(post);
+        let blog = posts.get(1)?.read().blog.get().unwrap();
+        assert_eq!(blog.read().url, "2.example");
 
         // The end of a statement, and comments.
         for sql in
@@ -355,17 +354,17 @@ async fn errors() -> Result<()> {
 
 #[tokio::test]
 async fn a_script_that_fails_in_the_middle() -> Result<()> {
-    for (_, db) in sql_databases().await? {
+    for (database, db) in sql_databases().await? {
         let script =
             "INSERT INTO blogs (address) VALUES ('new'); INSERT INTO blogs (blog_id, address) VALUES (1, 'twice')";
         db.database().execute_sql_raw_async(script, ()).await.unwrap_err();
-        let error_leaves = db.blogs.where_(|b| b.url.eq("new")).count_async().await?;
-        // Not in a transaction unless there is one: see `execute_sql_async`.
-        assert!(error_leaves <= 1);
+        // PostgreSQL runs the statements in a transaction of their own.
+        let left = usize::from(is_sqlite(&database));
+        assert_eq!(db.blogs.where_(|b| b.url.eq("new")).count_async().await?, left);
         let transaction = db.database().begin_transaction_async().await?;
         db.database().execute_sql_raw_async(script, ()).await.unwrap_err();
         transaction.rollback_async().await?;
-        assert_eq!(db.blogs.where_(|b| b.url.eq("new")).count_async().await?, error_leaves);
+        assert_eq!(db.blogs.where_(|b| b.url.eq("new")).count_async().await?, left);
     }
     Ok(())
 }

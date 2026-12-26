@@ -39,13 +39,13 @@ pub trait RelationalDatabaseFacadeExtensions {
     /// [`sql!`](rustnet_entity_framework_core::sql) are sent as parameters:
     ///
     /// ```
-    /// # use rustnet_entity_framework_core::{DbContext, DbContextOptions, DbSet, Entity, sql};
+    /// # use rustnet_entity_framework_core::{DbContext, DbSet, Entity, sql};
     /// # use rustnet_entity_framework_core_relational::RelationalDatabaseFacadeExtensions;
     /// # use rustnet_system::Result;
     /// # #[derive(Entity)]
     /// # struct Blog { blog_id: i32, url: String }
     /// # #[derive(DbContext)]
-    /// # struct BloggingContext { options: DbContextOptions<BloggingContext>, blogs: DbSet<Blog> }
+    /// # struct BloggingContext { context: DbContext, blogs: DbSet<Blog> }
     /// async fn rename(context: &BloggingContext, id: i32, url: &str) -> Result<usize> {
     ///     context.database().execute_sql_async(sql!("UPDATE blogs SET url = {url} WHERE blog_id = {id}")).await
     /// }
@@ -86,11 +86,11 @@ pub trait RelationalDatabaseFacadeExtensions {
     /// `single_async` and `count_async`.
     ///
     /// ```
-    /// # use rustnet_entity_framework_core::{DbContext, DbContextOptions, Projection, sql};
+    /// # use rustnet_entity_framework_core::{DbContext, Projection, sql};
     /// # use rustnet_entity_framework_core_relational::RelationalDatabaseFacadeExtensions;
     /// # use rustnet_system::Result;
     /// # #[derive(DbContext)]
-    /// # struct BloggingContext { options: DbContextOptions<BloggingContext> }
+    /// # struct BloggingContext { context: DbContext }
     /// #[derive(Projection)]
     /// struct Author { name: String, posts: i64 }
     ///
@@ -101,7 +101,7 @@ pub trait RelationalDatabaseFacadeExtensions {
     ///             "SELECT author AS name, COUNT(*) AS posts FROM posts WHERE year = {year} GROUP BY author"
     ///         ))
     ///         .where_(|a| a.posts.gt(10))
-    ///         .to_list_async()
+    ///         .to_array_async()
     ///         .await
     /// }
     /// ```
@@ -116,6 +116,7 @@ pub trait RelationalDatabaseFacadeExtensions {
 
 /// `RelationalQueryableExtensions`: queries for entities with SQL of the
 /// application.
+#[allow(clippy::wrong_self_convention)] // The names of .NET.
 pub trait RelationalQueryableExtensions<T: Entity> {
     /// `FromSql($"...")`: a query for entities that starts with SQL. The values
     /// in [`sql!`](rustnet_entity_framework_core::sql) are sent as parameters:
@@ -131,7 +132,7 @@ pub trait RelationalQueryableExtensions<T: Entity> {
     ///         .from_sql(sql!("SELECT * FROM search_blogs({term})"))
     ///         .where_(|b| b.rating.gt(3))
     ///         .order_by(|b| b.url)
-    ///         .to_list_async()
+    ///         .to_array_async()
     ///         .await
     /// }
     /// ```

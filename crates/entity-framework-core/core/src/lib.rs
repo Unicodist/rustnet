@@ -49,6 +49,10 @@
 //! | `db.Blogs.Join(db.Posts, b => b.BlogId, p => p.BlogId, (b, p) => ...)` | [`db.blogs.join(&db.posts, \|b\| b.blog_id, \|p\| p.blog_id, \|b, p\| ...)`](Queryable::join), [`left_join`](Queryable::left_join), [`right_join`](Queryable::right_join), [`select_many`](Queryable::select_many) |
 //! | `db.Posts.GroupBy(p => p.BlogId).Select(g => new { g.Key, Count = g.Count() })` | [`db.posts.group_by(\|p\| p.blog_id).select(\|g\| (g.key, g.count()))`](Queryable::group_by) |
 //! | `p.IsDraft ? "draft" : p.Title` | [`Expression::condition(p.is_draft, "draft", p.title)`](Expression::condition) |
+//! | `db.Posts.Where(p => p.IsDraft).ExecuteDeleteAsync()` | [`db.posts.where_(\|p\| p.is_draft).execute_delete_async()`](Queryable::execute_delete_async); see [Bulk updates](#bulk-updates) |
+//! | `db.Posts.ExecuteUpdateAsync(s => s.SetProperty(p => p.Likes, p => p.Likes + 1))` | [`db.posts.execute_update_async(\|s\| s.set_property_with(\|p\| p.likes, \|p\| p.likes + 1))`](Queryable::execute_update_async) |
+//! | `await foreach (var p in db.Posts.AsNoTracking().AsAsyncEnumerable())` | [`let mut posts = db.posts.as_no_tracking().as_async_enumerable();`](Queryable::as_async_enumerable) `while let Some(p) = posts.next_async().await` |
+//! | `db.Blogs.FromSql($"SELECT * FROM blogs WHERE url = {url}")`, `db.Database.ExecuteSqlAsync($"...")`, `db.Database.SqlQuery<int>($"...")` | [`sql!`](sql) with `from_sql`, `execute_sql_async` and `sql_query` of the providers for SQL databases |
 //! | `public ICollection<Post> Posts { get; }`, `public Blog? Blog { get; set; }` | [`posts: Collection<Post>`](Collection), [`blog: Reference<Blog>`](Reference); see [Relationships](#relationships) |
 //! | `modelBuilder.Entity<Blog>().HasMany(b => b.Posts).WithOne(p => p.Blog)` | `model.entity::<Blog>().has_many(\|b\| b.posts).with_one(\|p\| p.blog)` |
 //! | `db.Blogs.Include(b => b.Posts).ThenInclude(p => p.Author)` | [`db.blogs.include(\|b\| b.posts).then_include(\|p\| p.author)`](Queryable::include) |
@@ -130,6 +134,31 @@
 //! all entities that you need. A circle of entities that no context has ever
 //! tracked isn't freed; empty one of the navigations.
 //!
+//! ## Bulk updates
+//!
+//! [`execute_update_async`](Queryable::execute_update_async) and
+//! [`execute_delete_async`](Queryable::execute_delete_async) change all rows
+//! that a query returns with one statement, without reading them:
+//!
+//! ```
+//! # use rustnet_entity_framework_core::*;
+//! # use rustnet_system::Result;
+//! # #[derive(Entity)]
+//! # struct Post { post_id: i32, title: String, likes: i32, is_popular: bool }
+//! # async fn example(posts: &DbSet<Post>) -> Result<()> {
+//! // UPDATE posts SET is_popular = TRUE, title = title || '!' WHERE likes > 100
+//! let count = posts
+//!     .where_(|p| p.likes.gt(100))
+//!     .execute_update_async(|s| {
+//!         s.set_property(|p| p.is_popular, true).set_property_with(|p| p.title, |p| p.title + "!")
+//!     })
+//!     .await?;
+//! # Ok(()) }
+//! ```
+//!
+//! They run at once and not with `save_changes_async`. The context doesn't
+//! know what they changed: entities that it tracks keep their values.
+//!
 //! ## Mistakes are compile errors
 //!
 //! ```compile_fail
@@ -189,6 +218,12 @@
 //! # }
 //! ```
 //!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! # let name = "O'Neill";
+//! sql!("SELECT * FROM people WHERE name = '{name}'"); // error: remove the quotes, the value is a parameter
+//! ```
+//!
 //! ## Differences from .NET
 //!
 //! - Values in a query are sent as parameters, also literals. Only when `is_in`
@@ -216,10 +251,10 @@
 //!   a value is null and its type can't be.
 //! - Not implemented yet: groups with all their elements, navigations in the
 //!   expressions of a query (`p.blog.url`; use a join), `union` and other set
-//!   operations, bulk updates, raw SQL, many-to-many relationships without an
-//!   entity for the join table, filters in `include`, alternate keys, value
-//!   converters, shadow properties, inheritance, owned types, interceptors and
-//!   migrations. See `ROADMAP.md`.
+//!   operations, many-to-many relationships without an entity for the join
+//!   table, filters in `include`, alternate keys, value converters, shadow
+//!   properties, inheritance, owned types, interceptors and migrations. See
+//!   `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
