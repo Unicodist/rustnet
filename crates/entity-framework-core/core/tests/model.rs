@@ -890,3 +890,61 @@ fn a_second_reference_to_an_owned_type() {
     let message = build_with::<Cart>().unwrap_err();
     assert!(message.message().starts_with("The navigation 'Rebate.other' cannot refer to an owned type"), "{message}");
 }
+
+#[test]
+fn query_filters() {
+    #[derive(Entity)]
+    #[derived(Child)]
+    struct Parent {
+        id: i32,
+        items: Collection<Item>,
+    }
+    #[derive(Entity)]
+    struct Child {
+        #[base]
+        parent: Parent,
+        size: i32,
+    }
+    #[derive(Entity)]
+    #[owned]
+    struct Item {
+        name: String,
+    }
+
+    let model = build(|m| {
+        m.entity::<Parent>()
+            .has_named_query_filter("a", |p| p.id.gt(1))
+            .has_named_query_filter("b", |p| p.id.gt(2))
+            .has_named_query_filter("a", |p| p.id.gt(3));
+    })
+    .unwrap();
+    for entity_type in [model.find_entity_type::<Parent>(), model.find_entity_type::<Child>()] {
+        let filters = entity_type.unwrap().query_filters();
+        assert_eq!(filters.iter().map(|f| f.name().unwrap()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(!filters[0].is_anonymous());
+    }
+
+    let error = |configure: fn(&mut ModelBuilder)| build(configure).unwrap_err().message().to_owned();
+    let combined = "The entity type 'Parent': Both anonymous and named query filters cannot be applied simultaneously. \
+                    Specify either an anonymous filter or one or more named filters.";
+    let message = error(|m| {
+        m.entity::<Parent>().has_query_filter(|p| p.id.gt(1)).has_named_query_filter("a", |p| p.id.gt(1));
+    });
+    assert_eq!(message, combined);
+    let message = error(|m| {
+        m.entity::<Parent>().has_named_query_filter("a", |p| p.id.gt(1)).has_query_filter(|p| p.id.gt(1));
+    });
+    assert_eq!(message, combined);
+    let message = error(|m| {
+        m.entity::<Child>().has_query_filter(|c| c.size.gt(1));
+    });
+    assert_eq!(
+        message,
+        "A query filter cannot be specified for entity type 'Child'. A filter may only be applied to the root entity \
+         type 'Parent'."
+    );
+    let message = error(|m| {
+        m.entity::<Parent>().owns_many(|p| p.items).has_query_filter(|i| i.name.eq("a"));
+    });
+    assert!(message.starts_with("A query filter cannot be specified for owned entity type 'Item'."), "{message}");
+}

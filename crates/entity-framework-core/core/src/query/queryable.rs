@@ -12,6 +12,7 @@ use rustnet_threading::CancellationToken;
 use super::element::{NoTracking, Projection, QueryElement, QueryResult, QueryTrackingBehavior, TrackAll, is_type};
 use super::enumerable::AsyncEnumerable;
 use super::expression::Expression;
+use super::filters::{IgnoredFilters, QueryFilters};
 use super::grouping::Grouping;
 use super::include::IncludeRoot;
 use super::node::{ExpressionNode, UnaryOperator};
@@ -81,6 +82,7 @@ pub struct Queryable<T, M = TrackAll> {
     pub(crate) context: Arc<ContextInner>,
     pub(super) query: Query,
     pub(super) includes: Vec<IncludeRoot>,
+    pub(super) ignored_filters: IgnoredFilters,
     pub(super) token: CancellationToken,
     /// A mistake in a part of the query, which is an error when it runs.
     pub(super) mistake: Option<Mistake>,
@@ -154,6 +156,7 @@ impl<T, M> Queryable<T, M> {
             context,
             query: Query::from_source(source),
             includes: Vec::new(),
+            ignored_filters: IgnoredFilters::None,
             token: CancellationToken::default(),
             mistake: None,
             _types: PhantomData,
@@ -178,6 +181,7 @@ impl<T: QueryElement, M> Queryable<T, M> {
             context: self.context.clone(),
             query: self.query.clone(),
             includes: self.includes.clone(),
+            ignored_filters: self.ignored_filters.clone(),
             token: self.token.clone(),
             mistake: self.mistake,
             _types: PhantomData,
@@ -290,6 +294,43 @@ impl<T: QueryElement, M> Queryable<T, M> {
     /// `AsTracking()`: takes back [`as_no_tracking`](Self::as_no_tracking).
     pub fn as_tracking(&self) -> Queryable<T> {
         self.with_types()
+    }
+
+    /// `IgnoreQueryFilters()`: leaves out the
+    /// [filters](crate::metadata::EntityTypeBuilder::has_query_filter) that the
+    /// model has for entity types. It is about the whole query, so also about
+    /// entities that are joined or included, wherever it is called.
+    pub fn ignore_query_filters(&self) -> Self {
+        Self { ignored_filters: IgnoredFilters::All, ..self.clone() }
+    }
+
+    /// `IgnoreQueryFilters(["SoftDelete"])`: leaves out the
+    /// [filters with these names](crate::metadata::EntityTypeBuilder::has_named_query_filter),
+    /// and those of earlier calls. As in .NET, a name that no filter has makes no
+    /// difference.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{DbSet, Entity, ModelBuilder, Queryable};
+    ///
+    /// #[derive(Entity)]
+    /// struct Post { id: i32, is_deleted: bool, is_draft: bool }
+    ///
+    /// fn configure(model: &mut ModelBuilder) {
+    ///     model
+    ///         .entity::<Post>()
+    ///         .has_named_query_filter("soft_delete", |p| !p.is_deleted)
+    ///         .has_named_query_filter("drafts", |p| !p.is_draft);
+    /// }
+    ///
+    /// fn with_deleted(posts: &DbSet<Post>) -> Queryable<Post> {
+    ///     posts.ignore_named_query_filters(["soft_delete"]) // still without drafts
+    /// }
+    /// ```
+    pub fn ignore_named_query_filters<S: AsRef<str>>(&self, names: impl IntoIterator<Item = S>) -> Self {
+        let mut query = self.clone();
+        let names = names.into_iter().map(|name| Arc::from(name.as_ref())).collect();
+        query.ignored_filters.extend(IgnoredFilters::Named(names));
+        query
     }
 
     /// `WithCancellation(cancellationToken)`: the token that all methods of the
@@ -413,7 +454,18 @@ impl<T: QueryElement, M> Queryable<T, M> {
     /// on.
     pub fn to_query_string(&self) -> Result<String> {
         self.check_context()?;
-        self.context.database.query_string(&self.query.translated()?.query)
+        let query = self.filters().apply(&self.query)?;
+        self.context.database.query_string(&query.translated()?.query)
+    }
+
+    /// The filters of the model, for one run of the query.
+    pub(crate) fn filters(&self) -> QueryFilters<'_> {
+        QueryFilters::new(&self.context, &self.ignored_filters)
+    }
+
+    /// The query with these filters.
+    pub(super) fn filtered(&self) -> Result<Self> {
+        Ok(self.with(self.filters().apply(&self.query)?.into_owned()))
     }
 
     pub(super) fn check_context(&self) -> Result<()> {
@@ -433,7 +485,7 @@ impl<T: QueryElement, M> Queryable<T, M> {
 
     async fn value(&self, result: QueryResultKind) -> Result<DbValue> {
         self.check_context()?;
-        let query = Query { result, ..self.query.clone() };
+        let query = Query { result, ..self.filters().apply(&self.query)?.into_owned() };
         let rows = self.context.query(&query, &self.token).await?;
         rows.into_iter().next().and_then(|row| row.into_iter().next()).ok_or_else(no_elements)
     }
@@ -533,7 +585,7 @@ impl<T: QueryElement, M> Queryable<T, M> {
 impl<T: QueryResult, M: QueryTrackingBehavior> Queryable<T, M> {
     async fn read(&self, token: &CancellationToken) -> Result<List<M::Result<T>>> {
         self.check_context()?;
-        let elements = self.context.read::<T, M>(&self.query, &self.includes, token).await?;
+        let elements = self.context.read::<T, M>(&self.query, &self.includes, self.filters(), token).await?;
         Ok(elements.into_iter().collect())
     }
 
@@ -733,6 +785,7 @@ impl<T, M> Clone for Queryable<T, M> {
             context: self.context.clone(),
             query: self.query.clone(),
             includes: self.includes.clone(),
+            ignored_filters: self.ignored_filters.clone(),
             token: self.token.clone(),
             mistake: self.mistake,
             _types: PhantomData,

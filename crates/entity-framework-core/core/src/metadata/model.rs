@@ -11,7 +11,7 @@ use parking_lot::RwLock;
 use rustnet_system::{Exception, Result};
 
 use crate::entity::{Entity, EntityCell, conversion_error};
-use crate::metadata::{ForeignKey, Hierarchy, Index, Navigation};
+use crate::metadata::{ForeignKey, Hierarchy, Index, Navigation, QueryFilter};
 use crate::navigation::AnyTracked;
 use crate::property_set::PropertySet;
 use crate::query::ExpressionNode;
@@ -51,6 +51,7 @@ pub struct Model {
     entity_types: Vec<Arc<EntityType>>,
     by_type: HashMap<TypeId, usize>,
     foreign_keys: Vec<Arc<ForeignKey>>,
+    has_query_filters: bool,
     annotations: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
 }
 
@@ -66,6 +67,7 @@ impl Model {
         let by_type = entity_types.iter().enumerate().filter(|(_, e)| !e.is_owned());
         let by_type = by_type.map(|(i, e)| (e.type_id, i)).collect();
         Self {
+            has_query_filters: entity_types.iter().any(|e| !e.query_filters.is_empty()),
             entity_types: entity_types.into_iter().map(Arc::new).collect(),
             by_type,
             foreign_keys,
@@ -101,6 +103,11 @@ impl Model {
     /// The relationships of all entity types.
     pub fn foreign_keys(&self) -> &[Arc<ForeignKey>] {
         &self.foreign_keys
+    }
+
+    /// Whether an entity type has a [query filter](EntityType::query_filters).
+    pub(crate) fn has_query_filters(&self) -> bool {
+        self.has_query_filters
     }
 
     /// `FindEntityType(typeof(T))`. An [owned type](trait@Entity#owned-types) is
@@ -171,6 +178,8 @@ pub struct EntityType {
     pub(crate) principal_count: usize,
     pub(crate) navigations: Vec<Navigation>,
     pub(crate) indexes: Vec<Index>,
+    /// The same for all types of a hierarchy.
+    pub(crate) query_filters: Vec<QueryFilter>,
     /// Whether a property is stored as another type.
     pub(crate) has_converters: bool,
     /// Whether a type of the hierarchy is part of a relationship.
@@ -413,6 +422,13 @@ impl EntityType {
     /// that none of them nor the key is good for.
     pub fn indexes(&self) -> &[Index] {
         &self.indexes
+    }
+
+    /// `GetDeclaredQueryFilters()`: the conditions that
+    /// [`has_query_filter`](super::EntityTypeBuilder::has_query_filter) added to
+    /// all queries. Types that derive from others have those of the root.
+    pub fn query_filters(&self) -> &[QueryFilter] {
+        &self.query_filters
     }
 
     /// Whether the type is part of a relationship.

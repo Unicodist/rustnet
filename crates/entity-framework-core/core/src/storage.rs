@@ -611,6 +611,15 @@ impl Query {
         }
     }
 
+    /// Adds a condition for the rows of the source, before all operators.
+    pub(crate) fn filter_source(&mut self, predicate: ExpressionNode) {
+        if let Some(QueryOperator::Where(others)) = self.operators.first_mut() {
+            *others = ExpressionNode::binary(BinaryOperator::AndAlso, predicate, others.clone());
+        } else {
+            self.operators.insert(0, QueryOperator::Where(predicate));
+        }
+    }
+
     pub(crate) fn by_key(entity_type: Arc<EntityType>, key: Vec<DbValue>) -> Self {
         // The context looks at the type of the row that it finds.
         Self {
@@ -632,18 +641,25 @@ impl Query {
     ///
     /// [`Query::translated`] also converts the values.
     pub(crate) fn balanced(&self) -> Result<Cow<'_, Self>> {
-        if !self.has_nesting_of_at_most(MAX_NESTED_QUERIES) {
-            return Err(Exception::invalid_operation(
-                "The query contains too many nested queries: the inner query of a join has a join with another inner \
-                 query, and so on. Read a part of the data before the query.",
-            ));
-        }
+        self.check_nesting()?;
         if self.is_shallow() {
             return Ok(Cow::Borrowed(self));
         }
         let mut query = self.clone();
         query.balance()?;
         Ok(Cow::Owned(query))
+    }
+
+    /// Fails if a function that recurses into the inner queries could overflow the
+    /// stack.
+    pub(crate) fn check_nesting(&self) -> Result<()> {
+        if !self.has_nesting_of_at_most(MAX_NESTED_QUERIES) {
+            return Err(Exception::invalid_operation(
+                "The query contains too many nested queries: the inner query of a join has a join with another inner \
+                 query, and so on. Read a part of the data before the query.",
+            ));
+        }
+        Ok(())
     }
 
     /// Whether some of the columns in it are stored as another type.

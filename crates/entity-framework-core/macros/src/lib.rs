@@ -106,8 +106,8 @@ pub fn derive_property_value(input: TokenStream) -> TokenStream {
 
 /// Makes a struct a database context, like a class that derives from
 /// `DbContext` in .NET. The struct has one field of type `DbContext` and a
-/// `DbSet<T>` field for every table; the `IDbContext` trait describes the
-/// rest.
+/// `DbSet<T>` field for every table, and can have `ContextProperty<T>` fields;
+/// the `IDbContext` trait describes the rest.
 ///
 /// `#[db_context(crate = path)]` sets the path to
 /// `rustnet-entity-framework-core` when it isn't a direct dependency.

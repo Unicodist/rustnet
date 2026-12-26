@@ -64,12 +64,13 @@ async fn start<T: QueryResult, M: QueryTrackingBehavior>(query: Queryable<T, M>)
     query.check_context()?;
     let layout = T::layout(query.context.model())?;
     if !query.includes.is_empty() || layout.has_owned() {
-        let elements = query.context.read::<T, M>(&query.query, &query.includes, &query.token).await?;
+        let elements = query.context.read::<T, M>(&query.query, &query.includes, query.filters(), &query.token).await?;
         return Ok(Some(Part { elements, next: None }));
     }
     query.token.throw_if_cancellation_requested()?;
+    let filtered = query.filters().apply(&query.query)?;
     let operation = query.context.clone().begin_owned_operation()?;
-    let translated = query.query.translated()?;
+    let translated = filtered.translated()?;
     let reader = query.context.database.read(&translated.query, &query.token).await?;
     Cursor { reader, operation, layout, converter: translated.rows }.read::<T, M>().await
 }

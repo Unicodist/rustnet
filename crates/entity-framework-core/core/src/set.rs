@@ -14,7 +14,7 @@ use crate::context::{ContextInner, DbContext};
 use crate::entity::{Entity, IntoTracked, Tracked};
 use crate::errors::check_has_key;
 use crate::metadata::EntityType;
-use crate::query::{Queryable, TrackAll};
+use crate::query::{Queryable, TrackAll, key_equals};
 use crate::raw_sql::FormattableSql;
 use crate::storage::{Query, QuerySource};
 use crate::value::{DbType, DbValue, KeyValues, convert_key};
@@ -134,8 +134,16 @@ impl<T: Entity> DbSet<T> {
         if tracked.is_some() {
             return Ok(tracked);
         }
-        let query = Query::by_key(self.entity_type.clone(), key);
-        let entities = self.context.inner.read::<T, TrackAll>(&query, &[], token).await?;
+        let mut filters = self.query.filters();
+        let query = match filters.condition(&self.entity_type)? {
+            Some(_) => {
+                let mut query = Query::all(self.entity_type.clone());
+                query.filter(key_equals(&self.entity_type, &self.entity_type.key, &key));
+                query
+            }
+            None => Query::by_key(self.entity_type.clone(), key),
+        };
+        let entities = self.context.inner.read::<T, TrackAll>(&query, &[], filters, token).await?;
         Ok(entities.into_iter().next())
     }
 
