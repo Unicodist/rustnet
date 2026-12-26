@@ -494,7 +494,9 @@ fn to_text(value: &DbValue) -> Result<String> {
         DbValue::Time(v) => v.to_string_format("HH':'mm':'ss'.'ffffff")?,
         DbValue::TimeSpan(v) => {
             let (days, rest) = (v.ticks() / TimeSpan::TICKS_PER_DAY, v.ticks() % TimeSpan::TICKS_PER_DAY);
-            format!("{days} days {} microseconds", rest / TICKS_PER_MICROSECOND)
+            let (microseconds, sign) = (rest.abs() / TICKS_PER_MICROSECOND, if rest < 0 { "-" } else { "" });
+            // Before PostgreSQL 15, no number can be larger than an `i32`.
+            format!("{days} days {sign}{}.{:06} seconds", microseconds / 1_000_000, microseconds % 1_000_000)
         }
         value => match value.as_integer() {
             Some(value) => value.to_string(),
@@ -623,6 +625,20 @@ mod tests {
             let _ = read(parts, DbType::Double);
         }
         assert!(matches!(super::read(oid::NUMERIC, &[1], DbType::Decimal), DbValue::Binary(_)));
+    }
+
+    #[test]
+    fn intervals_as_text() {
+        for (ticks, expected) in [
+            (0, "CAST('0 days 0.000000 seconds' AS interval)"),
+            (-10, "CAST('0 days -0.000001 seconds' AS interval)"),
+            (-(864_000_000_000 + 73_840_000_000), "CAST('-1 days -7384.000000 seconds' AS interval)"),
+            (2 * 864_000_000_000 + 15_000_000, "CAST('2 days 1.500000 seconds' AS interval)"),
+        ] {
+            let mut sql = String::new();
+            append_literal(&mut sql, &DbValue::TimeSpan(TimeSpan::from_ticks(ticks))).unwrap();
+            assert_eq!(sql, expected);
+        }
     }
 
     /// Whatever arrives, reading it doesn't panic.
