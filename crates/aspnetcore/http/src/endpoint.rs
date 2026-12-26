@@ -126,6 +126,18 @@ impl AuthorizeAttribute {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AllowAnonymousAttribute;
 
+/// `IDisableCookieRedirectMetadata`: metadata of an endpoint for programs.
+/// Cookie authentication answers with 401 or 403 there instead of sending
+/// the client to a login page. Endpoints that read or return JSON have it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisableCookieRedirectMetadata;
+
+/// `AllowCookieRedirectAttribute`: metadata that makes an endpoint redirect
+/// to the login page after all, whatever adds
+/// [`DisableCookieRedirectMetadata`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AllowCookieRedirectAttribute;
+
 /// `EnableCorsAttribute`: metadata that lets other origins use an endpoint,
 /// as a CORS policy says. Normally set with `require_cors`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

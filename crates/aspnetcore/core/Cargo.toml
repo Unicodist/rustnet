@@ -22,12 +22,14 @@ rustnet-aspnetcore-cors.workspace = true
 rustnet-aspnetcore-static-files.workspace = true
 rustnet-aspnetcore-health-checks.workspace = true
 rustnet-aspnetcore-authentication.workspace = true
+rustnet-aspnetcore-authentication-cookies.workspace = true
+rustnet-aspnetcore-cookie-policy.workspace = true
+rustnet-aspnetcore-data-protection.workspace = true
 rustnet-aspnetcore-authorization.workspace = true
 rustnet-extensions-logging-abstractions.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
-rustnet-aspnetcore-data-protection.workspace = true
 tempfile = "3"
 rustnet-aspnetcore-authentication-jwt-bearer.workspace = true
 rustnet-x509-certificates.workspace = true

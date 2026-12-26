@@ -231,3 +231,73 @@ async fn controllers() {
     }
     app.stop_async().await.unwrap();
 }
+
+/// A request with these headers: the status, the `Location` and the cookies
+/// as `name=value`.
+async fn browse(app: &WebApplication, path: &str, headers: &[(&str, &str)]) -> (u16, String, Vec<String>) {
+    let mut handler = SocketsHttpHandler::new();
+    handler.set_use_proxy(false);
+    handler.set_use_cookies(false);
+    handler.set_allow_auto_redirect(false);
+    let client = HttpClient::with_handler(handler);
+    let mut request =
+        HttpRequestMessage::with_uri(HttpMethod::GET, format!("{}{path}", app.urls().to_vec()[0])).unwrap();
+    for (name, value) in headers {
+        request.headers.add(name, value).unwrap();
+    }
+    let response = client.send_async(request).await.unwrap();
+    let values = |name: &str| response.headers.try_get_values(name).unwrap_or_default();
+    let cookies = values("Set-Cookie").iter().map(|line| line.split(';').next().unwrap().to_owned()).collect();
+    (response.status_code.value(), values("Location").join(","), cookies)
+}
+
+#[tokio::test]
+async fn cookies_for_browsers_and_tokens_for_programs() {
+    let mut builder = builder();
+    builder.services.add_singleton_instance::<dyn IDataProtectionProvider>(std::sync::Arc::new(
+        EphemeralDataProtectionProvider::new().unwrap(),
+    ));
+    builder.authentication().add_cookie_with(|options| options.login_path = "/login".into()).add_policy_scheme(
+        "CookieOrToken",
+        |options| {
+            options.set_forward_default_selector(|context| {
+                let token = context.request().headers().contains_key("Authorization");
+                Some(if token { "Bearer" } else { "Cookies" }.to_owned())
+            });
+        },
+    );
+    builder.services.configure::<AuthenticationOptions>(|options| {
+        options.default_scheme = Some("CookieOrToken".into());
+    });
+    builder.services.add_cookie_policy(|options| {
+        options.check_consent_needed(|_| true);
+    });
+    let app = builder.build().unwrap();
+    app.use_cookie_policy();
+    map(&app);
+    app.map_get("/login", |context: HttpContext| async move {
+        // Not essential, unlike the cookie of the sign-in.
+        context.response().cookies().append("theme", "dark")?;
+        let claims = [Claim::new(ClaimTypes::NAME, "Ada"), Claim::new(ClaimTypes::ROLE, "admin")];
+        context.sign_in_async(ClaimsIdentity::new(claims, "Password")).await
+    });
+    app.map_branch("/shop", |shop| {
+        shop.run_terminal(|context| async move { context.challenge_async().await });
+    });
+    app.start_async().await.unwrap();
+
+    let (status, location, _) = browse(&app, "/admin", &[]).await;
+    assert_eq!((status, location.ends_with("/login?ReturnUrl=%2Fadmin")), (302, true), "{location}");
+    // The path before the branch.
+    let (_, location, _) = browse(&app, "/shop/cart", &[]).await;
+    assert!(location.ends_with("/login?ReturnUrl=%2Fshop%2Fcart"), "{location}");
+    let (status, location, cookies) = browse(&app, "/login?ReturnUrl=/admin", &[]).await;
+    assert_eq!((status, location.as_str(), cookies.len()), (302, "/admin", 1));
+    assert_eq!(browse(&app, "/admin", &[("Cookie", &cookies[0])]).await.0, 200);
+
+    let bearer = |role: &str| format!("Bearer {}", token(role));
+    assert_eq!(browse(&app, "/admin", &[("Authorization", &bearer("admin"))]).await.0, 200);
+    assert_eq!(browse(&app, "/admin", &[("Authorization", &bearer("user"))]).await.0, 403);
+    assert_eq!(browse(&app, "/admin", &[("Authorization", "Bearer x")]).await.0, 401);
+    app.stop_async().await.unwrap();
+}

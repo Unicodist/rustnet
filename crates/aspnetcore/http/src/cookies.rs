@@ -8,6 +8,7 @@ use rustnet_system::{DateTimeOffset, Exception, Result, TimeSpan};
 use rustnet_uri::Uri;
 use std::collections::HashMap;
 use std::fmt::{self, Write};
+use std::sync::Arc;
 
 /// `IRequestCookieCollection`: the cookies a client sent. Names ignore case,
 /// and the last of several cookies with one name wins.
@@ -119,8 +120,8 @@ fn is_cookie_octet(b: u8) -> bool {
 }
 
 /// `SameSiteMode`: whether browsers send a cookie with requests that another
-/// site causes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+/// site causes. A greater one is stricter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SameSiteMode {
     /// Doesn't say, which leaves it to the browser: most use `Lax`.
     #[default]
@@ -170,6 +171,10 @@ pub struct CookieOptions {
     /// `Extensions`: further attributes, such as `Partitioned`, added as
     /// they are.
     pub extensions: Vec<String>,
+    /// `IsEssential`: the application needs the cookie to work, so it is
+    /// also set if the user didn't consent to cookies. See
+    /// `use_cookie_policy`.
+    pub is_essential: bool,
 }
 
 impl Default for CookieOptions {
@@ -183,6 +188,7 @@ impl Default for CookieOptions {
             http_only: false,
             same_site: SameSiteMode::Unspecified,
             extensions: Vec::new(),
+            is_essential: false,
         }
     }
 }
@@ -192,6 +198,12 @@ impl CookieOptions {
     /// the browser closes.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `CreateCookieHeader(name, value)`: the value of the `Set-Cookie`
+    /// header for a cookie. Percent-encodes `value`.
+    pub fn create_cookie_header(&self, name: &str, value: &str) -> Result<String> {
+        Ok(crate::headers::decode(&self.header(name, &Uri::escape_data_string(value))?))
     }
 
     /// The value of a `Set-Cookie` header. `value` is already encoded.
@@ -288,6 +300,17 @@ impl ResponseCookies {
     /// `Append(key, value, options)`. Fails with `ArgumentException` for a
     /// name that a cookie can't have.
     pub fn append_with(&self, key: &str, value: &str, options: &CookieOptions) -> Result<()> {
+        let Some(policy) = self.context.features().get::<ResponseCookiesPolicyFeature>() else {
+            return self.set(key, value, options);
+        };
+        let (mut key, mut value, mut options) = (key.to_owned(), value.to_owned(), options.clone());
+        if policy.0.append(&self.context, &mut key, &mut value, &mut options)? {
+            self.set(&key, &value, &options)?;
+        }
+        Ok(())
+    }
+
+    fn set(&self, key: &str, value: &str, options: &CookieOptions) -> Result<()> {
         let header = options.header(key, &Uri::escape_data_string(value))?;
         if options.same_site == SameSiteMode::None && !options.secure {
             self.warn_not_secure(key);
@@ -303,6 +326,17 @@ impl ResponseCookies {
     /// `Delete(key, options)`: tells the client to forget a cookie. It only
     /// does if the domain and path are those the cookie was set with.
     pub fn delete_with(&self, key: &str, options: &CookieOptions) -> Result<()> {
+        let Some(policy) = self.context.features().get::<ResponseCookiesPolicyFeature>() else {
+            return self.expire(key, options);
+        };
+        let (mut key, mut options) = (key.to_owned(), options.clone());
+        if policy.0.delete(&self.context, &mut key, &mut options)? {
+            self.expire(&key, &options)?;
+        }
+        Ok(())
+    }
+
+    fn expire(&self, key: &str, options: &CookieOptions) -> Result<()> {
         let expired = CookieOptions {
             expires: Some(DateTimeOffset::from_unix_time_seconds(0)?),
             max_age: None,
@@ -338,6 +372,113 @@ impl ResponseCookies {
 impl fmt::Debug for ResponseCookies {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ResponseCookies")
+    }
+}
+
+/// What the cookie policy middleware changes about the cookies that a
+/// response sets. `false` leaves the cookie out.
+#[doc(hidden)]
+pub trait IResponseCookiesPolicy: Send + Sync {
+    fn append(
+        &self,
+        context: &HttpContext,
+        key: &mut String,
+        value: &mut String,
+        options: &mut CookieOptions,
+    ) -> Result<bool>;
+
+    fn delete(&self, context: &HttpContext, key: &mut String, options: &mut CookieOptions) -> Result<bool>;
+}
+
+/// The request feature (`IResponseCookiesFeature`) with the policy. It must
+/// not hold the `HttpContext`, which holds it.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct ResponseCookiesPolicyFeature(pub Arc<dyn IResponseCookiesPolicy>);
+
+/// `CookieSecurePolicy`: whether a cookie is only sent over HTTPS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum CookieSecurePolicy {
+    /// If the request that sets it came over HTTPS.
+    #[default]
+    SameAsRequest,
+    /// Yes. Browsers ignore such a cookie from a site without HTTPS, except
+    /// for `localhost`.
+    Always,
+    /// No. As anybody on the network can read it then, only for cookies that
+    /// aren't confidential.
+    None,
+}
+
+/// `CookieBuilder`: makes the [`CookieOptions`] of a cookie that a component
+/// sets, for each request.
+///
+/// ```
+/// use rustnet_aspnetcore_http::{CookieBuilder, CookieSecurePolicy, SameSiteMode};
+///
+/// let cookie = CookieBuilder {
+///     name: Some("session".into()),
+///     http_only: true,
+///     same_site: SameSiteMode::Strict,
+///     secure_policy: CookieSecurePolicy::Always,
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CookieBuilder {
+    /// `Name`
+    pub name: Option<String>,
+    /// `Path`: `/` if not set, or what the component that uses the builder
+    /// says.
+    pub path: Option<String>,
+    /// `Domain`
+    pub domain: Option<String>,
+    /// `HttpOnly`: hide the cookie from scripts.
+    pub http_only: bool,
+    /// `SameSite`
+    pub same_site: SameSiteMode,
+    /// `SecurePolicy`
+    pub secure_policy: CookieSecurePolicy,
+    /// `Expiration`: after how long the cookie expires. Sets
+    /// [`CookieOptions::expires`].
+    pub expiration: Option<TimeSpan>,
+    /// `MaxAge`
+    pub max_age: Option<TimeSpan>,
+    /// `IsEssential`: see [`CookieOptions::is_essential`].
+    pub is_essential: bool,
+    /// `Extensions`: further attributes, such as `Partitioned`.
+    pub extensions: Vec<String>,
+}
+
+impl CookieBuilder {
+    /// `new CookieBuilder()`
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `Build(context)`
+    pub fn build(&self, context: &HttpContext) -> Result<CookieOptions> {
+        self.build_from(context, DateTimeOffset::utc_now())
+    }
+
+    /// `Build(context, expiresFrom)`: with the time that
+    /// [`expiration`](Self::expiration) counts from.
+    pub fn build_from(&self, context: &HttpContext, expires_from: DateTimeOffset) -> Result<CookieOptions> {
+        Ok(CookieOptions {
+            domain: self.domain.clone(),
+            path: Some(self.path.clone().unwrap_or_else(|| "/".to_owned())),
+            expires: self.expiration.map(|expiration| expires_from.add(expiration)).transpose()?,
+            max_age: self.max_age,
+            secure: match self.secure_policy {
+                CookieSecurePolicy::Always => true,
+                CookieSecurePolicy::SameAsRequest => context.request().is_https(),
+                CookieSecurePolicy::None => false,
+            },
+            http_only: self.http_only,
+            same_site: self.same_site,
+            extensions: self.extensions.clone(),
+            is_essential: self.is_essential,
+        })
     }
 }
 

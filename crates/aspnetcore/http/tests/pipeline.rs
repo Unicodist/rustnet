@@ -788,3 +788,34 @@ async fn process_context_leaves_exceptions_to_the_server() {
     assert!(body.frame().await.unwrap().is_err());
     assert_eq!(late.take_unhandled_exception().unwrap().message(), "Boom.");
 }
+
+#[test]
+fn local_urls() {
+    for url in ["/", "/a", "/a?b=//c", "/a//b", "~/", "~/a"] {
+        assert!(Results::is_local_url(url), "{url}");
+    }
+    let foreign = ["", "a", "//", "//a", "/\\a", "~", "~//a", "~/\\a", "http://a", "\\a", "/\n/a", "/a\u{7f}", "~/\ta"];
+    for url in foreign {
+        assert!(!Results::is_local_url(url), "{url:?}");
+    }
+}
+
+#[tokio::test]
+async fn local_redirects() {
+    let app = start(|app| {
+        app.map_branch("/base", |app| {
+            app.run_terminal(|context| async move {
+                let url = context.request().query().get("to").unwrap_or_default().to_owned();
+                Results::local_redirect_with(url, false, true).execute_async(context).await
+            });
+        });
+    });
+    let location = async |to: &str| {
+        let (parts, _) = app.send("GET", &format!("/base?to={to}")).await;
+        (parts.status.as_u16(), parts.headers.get("location").map(|url| url.to_str().unwrap().to_owned()))
+    };
+    assert_eq!(location("/a?b=1").await, (307, Some("/a?b=1".into())));
+    assert_eq!(location("~/a").await, (307, Some("/base/a".into())));
+    assert_eq!(location("//evil.com").await, (500, None));
+    assert_eq!(location("https://evil.com").await, (500, None));
+}

@@ -2,7 +2,6 @@
 //! cookies as a browser does.
 
 use rustnet_aspnetcore::*;
-use rustnet_aspnetcore_data_protection::*;
 use rustnet_net_http::{HttpClient, SocketsHttpHandler};
 use rustnet_system::Result;
 use std::net::Ipv4Addr;

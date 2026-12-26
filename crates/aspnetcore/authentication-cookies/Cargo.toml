@@ -1,0 +1,29 @@
+[package]
+name = "rustnet-aspnetcore-authentication-cookies"
+description = "Microsoft.AspNetCore.Authentication.Cookies for rustnet: keeps users signed in with an encrypted cookie."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustnet-system.workspace = true
+rustnet-uri.workspace = true
+rustnet-security-claims.workspace = true
+rustnet-aspnetcore-http.workspace = true
+rustnet-aspnetcore-authentication.workspace = true
+rustnet-aspnetcore-data-protection.workspace = true
+rustnet-extensions-dependency-injection-abstractions.workspace = true
+rustnet-extensions-options.workspace = true
+parking_lot.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+rustnet-aspnetcore-authorization.workspace = true
+rustnet-aspnetcore-routing.workspace = true
+rustnet-extensions-dependency-injection.workspace = true
+rustnet-extensions-logging-abstractions.workspace = true
+http = "1.1"
+http-body-util = "0.1.2"
+tokio = { workspace = true, features = ["rt", "macros"] }

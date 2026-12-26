@@ -35,6 +35,7 @@ fn everything() -> CookieOptions {
         max_age: Some(TimeSpan::from_seconds(90.7).unwrap()),
         secure: true,
         http_only: true,
+        is_essential: true,
         same_site: SameSiteMode::Lax,
         extensions: vec!["Partitioned".into(), "x=y".into()],
     }
@@ -150,4 +151,39 @@ async fn a_started_response_takes_no_cookies() {
         &ExceptionKind::InvalidOperationException
     );
     assert!(context.response().cookies().delete("a").is_err());
+}
+
+#[test]
+fn cookie_builder() {
+    let context = context(&[]);
+    let now = DateTimeOffset::parse("2030-01-02T03:04:05Z").unwrap();
+    let defaults = CookieBuilder::new().build_from(&context, now).unwrap();
+    assert_eq!(defaults, CookieOptions::default());
+    let builder = CookieBuilder {
+        name: Some("a".into()),
+        path: Some("/x".into()),
+        domain: Some("example.com".into()),
+        http_only: true,
+        same_site: SameSiteMode::Strict,
+        secure_policy: CookieSecurePolicy::Always,
+        expiration: Some(TimeSpan::from_days(1.0).unwrap()),
+        max_age: Some(TimeSpan::from_seconds(5.0).unwrap()),
+        is_essential: true,
+        extensions: vec!["Partitioned".into()],
+    };
+    let options = builder.build_from(&context, now).unwrap();
+    assert!(options.is_essential);
+    let header = options.create_cookie_header("a", "x y;").unwrap();
+    let expected = "a=x%20y%3B; expires=Thu, 03 Jan 2030 03:04:05 GMT; max-age=5; domain=example.com; path=/x; \
+                    secure; samesite=strict; httponly; Partitioned";
+    assert_eq!(header, expected);
+}
+
+#[test]
+fn cookie_secure_policy() {
+    let context = context(&[]);
+    let secure = |policy| CookieBuilder { secure_policy: policy, ..Default::default() }.build(&context).unwrap().secure;
+    assert!(!secure(CookieSecurePolicy::SameAsRequest) && secure(CookieSecurePolicy::Always));
+    context.request().set_scheme("https");
+    assert!(secure(CookieSecurePolicy::SameAsRequest) && !secure(CookieSecurePolicy::None));
 }

@@ -1,11 +1,15 @@
 //! Registration, middleware, and extensions of `HttpContext` and `Results`.
 
 use crate::options::{AddScheme, ReadDefaultScheme};
+use crate::policy_scheme::{PolicySchemeHandler, PolicySchemeOptions};
 use crate::{
-    AuthenticateResult, AuthenticationHandler, AuthenticationOptions, AuthenticationProperties, AuthenticationScheme,
-    AuthenticationSchemeProvider, AuthenticationService,
+    AuthenticateResult, AuthenticationFeature, AuthenticationHandler, AuthenticationOptions, AuthenticationProperties,
+    AuthenticationScheme, AuthenticationSchemeProvider, AuthenticationService,
 };
-use rustnet_aspnetcore_http::{HttpContext, HttpResult, IApplicationBuilder, RequestDelegate, Results};
+use rustnet_aspnetcore_data_protection::DataProtectionServiceCollectionExtensions;
+use rustnet_aspnetcore_http::{
+    ClaimsPrincipal, HttpContext, HttpResult, IApplicationBuilder, RequestDelegate, Results,
+};
 use rustnet_extensions_configuration_abstractions::IConfiguration;
 use rustnet_extensions_dependency_injection_abstractions::{Injectable, ServiceCollection, ServiceProviderExt};
 use rustnet_extensions_options::{IConfigureOptions, OptionsServiceCollectionExtensions};
@@ -16,8 +20,8 @@ use std::sync::Arc;
 
 /// `AuthenticationServiceCollectionExtensions`
 pub trait AuthenticationServiceCollectionExtensions {
-    /// `AddAuthentication()`: registers the authentication services. Add
-    /// schemes to the builder it returns.
+    /// `AddAuthentication()`: registers the authentication services, and
+    /// Data Protection. Add schemes to the builder it returns.
     fn add_authentication(&mut self) -> AuthenticationBuilder<'_>;
 
     /// `AddAuthentication(defaultScheme)`
@@ -33,6 +37,7 @@ pub trait AuthenticationServiceCollectionExtensions {
 impl AuthenticationServiceCollectionExtensions for ServiceCollection {
     fn add_authentication(&mut self) -> AuthenticationBuilder<'_> {
         if !self.contains::<AuthenticationSchemeProvider>() {
+            self.add_data_protection();
             self.add_options::<AuthenticationOptions>();
             self.add_transient_factory::<dyn IConfigureOptions<AuthenticationOptions>, _>(|sp| {
                 Ok(Arc::new(ReadDefaultScheme(sp.get_service::<dyn IConfiguration>()?)))
@@ -88,6 +93,31 @@ impl AuthenticationBuilder<'_> {
             .add_singleton_instance::<dyn IConfigureOptions<AuthenticationOptions>>(Arc::new(AddScheme(scheme)));
         self
     }
+
+    /// `AddPolicyScheme(authenticationScheme, displayName, configureOptions)`:
+    /// a scheme that only forwards to others.
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_authentication::AuthenticationServiceCollectionExtensions;
+    /// use rustnet_extensions_dependency_injection_abstractions::ServiceCollection;
+    ///
+    /// // Browsers sign in with a cookie, programs send a token.
+    /// fn configure(services: &mut ServiceCollection) {
+    ///     services.add_authentication_with_scheme("CookieOrToken").add_policy_scheme("CookieOrToken", |options| {
+    ///         options.set_forward_default_selector(|context| {
+    ///             let token = context.request().headers().contains_key("Authorization");
+    ///             Some(if token { "Bearer" } else { "Cookies" }.to_owned())
+    ///         });
+    ///     }); // and .add_cookie() and .add_jwt_bearer()
+    /// }
+    /// ```
+    pub fn add_policy_scheme(
+        self,
+        name: impl Into<String>,
+        configure: impl Fn(&mut PolicySchemeOptions) + Send + Sync + 'static,
+    ) -> Self {
+        self.add_scheme::<PolicySchemeHandler>(name, configure)
+    }
 }
 
 impl fmt::Debug for AuthenticationBuilder<'_> {
@@ -108,7 +138,9 @@ pub trait AuthAppBuilderExtensions: IApplicationBuilder {
     /// with bad ones, goes on with an anonymous user.
     ///
     /// `WebApplication` adds this by itself, after routing, once
-    /// `add_authentication` was called. Call it to choose the place.
+    /// `add_authentication` was called. Call it to choose the place: after
+    /// `use_path_base`, or redirects and cookies leave out the base path, as
+    /// in .NET.
     fn use_authentication(&self) -> &Self {
         let builder = self.application_builder();
         builder.set_property(Arc::new(AuthenticationAdded));
@@ -120,6 +152,10 @@ pub trait AuthAppBuilderExtensions: IApplicationBuilder {
             Ok(RequestDelegate::new(move |context| {
                 let (next, service, default) = (next.clone(), service.clone(), default.clone());
                 async move {
+                    let (path, path_base) = (context.request().path(), context.request().path_base());
+                    context
+                        .features()
+                        .set(AuthenticationFeature { original_path: path, original_path_base: path_base });
                     if let Some(scheme) = &default {
                         let result = service.authenticate_async(&context, Some(scheme)).await?;
                         if let Some(user) = result.principal() {
@@ -178,6 +214,39 @@ pub trait AuthenticationHttpContextExtensions {
         properties: &AuthenticationProperties,
     ) -> impl Future<Output = Result<()>> + Send;
 
+    /// `SignInAsync(principal)`: remembers the user for the client's next
+    /// requests, with the default scheme, such as cookies. This request's
+    /// `context.user()` stays as it is.
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_authentication::AuthenticationHttpContextExtensions;
+    /// use rustnet_aspnetcore_http::{Claim, ClaimTypes, ClaimsIdentity, HttpContext};
+    ///
+    /// // Once the password was checked:
+    /// async fn sign_in(context: &HttpContext, name: &str) -> rustnet_system::Result<()> {
+    ///     context.sign_in_async(ClaimsIdentity::new([Claim::new(ClaimTypes::NAME, name)], "Password")).await
+    /// }
+    /// ```
+    fn sign_in_async(&self, principal: impl Into<ClaimsPrincipal> + Send) -> impl Future<Output = Result<()>> + Send;
+
+    /// `SignInAsync(scheme, principal, properties)`
+    fn sign_in_async_with(
+        &self,
+        scheme: Option<&str>,
+        principal: impl Into<ClaimsPrincipal> + Send,
+        properties: AuthenticationProperties,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// `SignOutAsync()`: forgets the user, with the default scheme.
+    fn sign_out_async(&self) -> impl Future<Output = Result<()>> + Send;
+
+    /// `SignOutAsync(scheme, properties)`
+    fn sign_out_async_with(
+        &self,
+        scheme: Option<&str>,
+        properties: &AuthenticationProperties,
+    ) -> impl Future<Output = Result<()>> + Send;
+
     /// `GetTokenAsync(tokenName)`: a token the default scheme saved, such as
     /// `access_token`.
     fn get_token_async(&self, name: &str) -> impl Future<Output = Result<Option<String>>> + Send;
@@ -208,14 +277,35 @@ impl AuthenticationHttpContextExtensions for HttpContext {
         service(self)?.forbid_async(self, scheme, properties).await
     }
 
+    async fn sign_in_async(&self, principal: impl Into<ClaimsPrincipal> + Send) -> Result<()> {
+        self.sign_in_async_with(None, principal, AuthenticationProperties::new()).await
+    }
+
+    async fn sign_in_async_with(
+        &self,
+        scheme: Option<&str>,
+        principal: impl Into<ClaimsPrincipal> + Send,
+        properties: AuthenticationProperties,
+    ) -> Result<()> {
+        service(self)?.sign_in_async(self, scheme, principal.into(), properties).await
+    }
+
+    async fn sign_out_async(&self) -> Result<()> {
+        self.sign_out_async_with(None, &AuthenticationProperties::new()).await
+    }
+
+    async fn sign_out_async_with(&self, scheme: Option<&str>, properties: &AuthenticationProperties) -> Result<()> {
+        service(self)?.sign_out_async(self, scheme, properties).await
+    }
+
     async fn get_token_async(&self, name: &str) -> Result<Option<String>> {
         let result = self.authenticate_async().await?;
         Ok(result.properties().and_then(|properties| properties.get_token_value(name)).map(str::to_owned))
     }
 }
 
-/// `Results.Challenge` and `Results.Forbid`, as further functions of
-/// [`Results`]:
+/// `Results.Challenge`, `Forbid`, `SignIn` and `SignOut`, as further
+/// functions of [`Results`]:
 ///
 /// ```
 /// use rustnet_aspnetcore_authentication::AuthenticationResultsExtensions;
@@ -242,11 +332,9 @@ pub trait AuthenticationResultsExtensions {
     ) -> HttpResult {
         let schemes: Vec<String> = schemes.into_iter().map(Into::into).collect();
         HttpResult::new(move |context| async move {
-            if schemes.is_empty() {
-                return context.challenge_async_with(None, &properties).await;
-            }
-            for scheme in &schemes {
-                context.challenge_async_with(Some(scheme), &properties).await?;
+            let schemes = if schemes.is_empty() { vec![None] } else { schemes.into_iter().map(Some).collect() };
+            for scheme in schemes {
+                context.challenge_async_with(scheme.as_deref(), &properties).await?;
             }
             Ok(())
         })
@@ -265,11 +353,59 @@ pub trait AuthenticationResultsExtensions {
     ) -> HttpResult {
         let schemes: Vec<String> = schemes.into_iter().map(Into::into).collect();
         HttpResult::new(move |context| async move {
-            if schemes.is_empty() {
-                return context.forbid_async_with(None, &properties).await;
+            let schemes = if schemes.is_empty() { vec![None] } else { schemes.into_iter().map(Some).collect() };
+            for scheme in schemes {
+                context.forbid_async_with(scheme.as_deref(), &properties).await?;
             }
-            for scheme in &schemes {
-                context.forbid_async_with(Some(scheme), &properties).await?;
+            Ok(())
+        })
+    }
+
+    /// `Results.SignIn(principal)`: signs the user in with the default
+    /// scheme.
+    fn sign_in(principal: impl Into<ClaimsPrincipal>) -> HttpResult {
+        Self::sign_in_with(principal, AuthenticationProperties::new(), None)
+    }
+
+    /// `Results.SignIn(principal, properties, authenticationScheme)`:
+    ///
+    /// ```
+    /// use rustnet_aspnetcore_authentication::{AuthenticationProperties, AuthenticationResultsExtensions};
+    /// use rustnet_aspnetcore_http::{ClaimsIdentity, HttpResult, Results};
+    ///
+    /// fn signed_in(identity: ClaimsIdentity) -> HttpResult {
+    ///     let mut properties = AuthenticationProperties::new();
+    ///     properties.is_persistent = true; // "remember me"
+    ///     properties.redirect_uri = Some("/account".into());
+    ///     Results::sign_in_with(identity, properties, None)
+    /// }
+    /// ```
+    fn sign_in_with(
+        principal: impl Into<ClaimsPrincipal>,
+        properties: AuthenticationProperties,
+        scheme: Option<&str>,
+    ) -> HttpResult {
+        let (principal, scheme) = (principal.into(), scheme.map(str::to_owned));
+        HttpResult::new(move |context| async move {
+            context.sign_in_async_with(scheme.as_deref(), principal, properties).await
+        })
+    }
+
+    /// `Results.SignOut()`: signs the user out with the default scheme.
+    fn sign_out() -> HttpResult {
+        Self::sign_out_with::<&str>(AuthenticationProperties::new(), [])
+    }
+
+    /// `Results.SignOut(properties, authenticationSchemes)`
+    fn sign_out_with<S: Into<String>>(
+        properties: AuthenticationProperties,
+        schemes: impl IntoIterator<Item = S>,
+    ) -> HttpResult {
+        let schemes: Vec<String> = schemes.into_iter().map(Into::into).collect();
+        HttpResult::new(move |context| async move {
+            let schemes = if schemes.is_empty() { vec![None] } else { schemes.into_iter().map(Some).collect() };
+            for scheme in schemes {
+                context.sign_out_async_with(scheme.as_deref(), &properties).await?;
             }
             Ok(())
         })

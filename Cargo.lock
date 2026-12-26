@@ -3447,8 +3447,10 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustnet-aspnetcore-authentication",
+ "rustnet-aspnetcore-authentication-cookies",
  "rustnet-aspnetcore-authentication-jwt-bearer",
  "rustnet-aspnetcore-authorization",
+ "rustnet-aspnetcore-cookie-policy",
  "rustnet-aspnetcore-cors",
  "rustnet-aspnetcore-data-protection",
  "rustnet-aspnetcore-diagnostics",
@@ -3478,8 +3480,10 @@ dependencies = [
 name = "rustnet-aspnetcore-authentication"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "http",
  "parking_lot",
+ "rustnet-aspnetcore-data-protection",
  "rustnet-aspnetcore-http",
  "rustnet-extensions-configuration-abstractions",
  "rustnet-extensions-dependency-injection",
@@ -3489,6 +3493,28 @@ dependencies = [
  "rustnet-security-claims",
  "rustnet-system",
  "rustnet-threading",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-authentication-cookies"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "http-body-util",
+ "parking_lot",
+ "rustnet-aspnetcore-authentication",
+ "rustnet-aspnetcore-authorization",
+ "rustnet-aspnetcore-data-protection",
+ "rustnet-aspnetcore-http",
+ "rustnet-aspnetcore-routing",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
+ "rustnet-security-claims",
+ "rustnet-system",
+ "rustnet-uri",
  "tokio",
 ]
 
@@ -3532,6 +3558,21 @@ dependencies = [
  "rustnet-extensions-logging-abstractions",
  "rustnet-extensions-options",
  "rustnet-security-claims",
+ "rustnet-system",
+ "tokio",
+]
+
+[[package]]
+name = "rustnet-aspnetcore-cookie-policy"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "parking_lot",
+ "rustnet-aspnetcore-http",
+ "rustnet-extensions-dependency-injection",
+ "rustnet-extensions-dependency-injection-abstractions",
+ "rustnet-extensions-logging-abstractions",
+ "rustnet-extensions-options",
  "rustnet-system",
  "tokio",
 ]

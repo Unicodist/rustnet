@@ -241,7 +241,8 @@ There are more samples in `crates/rustnet/examples/`. Run them from the repo wit
 `cargo run --example worker_service --features hosting`, `cargo run --example web_api --features aspnetcore`,
 `cargo run --example web_api_controllers --features aspnetcore` for the same API with controllers,
 `cargo run --example web_api_auth --features aspnetcore-jwt-bearer`,
-or `cargo run --example web_api_cookies --features aspnetcore-data-protection`.
+`cargo run --example web_api_sign_in --features aspnetcore` for a website whose users sign in,
+or `cargo run --example web_api_cookies --features aspnetcore`.
 
 ### Testing a web API
 

@@ -1,6 +1,7 @@
 //! `JwtBearerOptions` and `JwtBearerDefaults`
 
 use crate::{JwtBearerEvents, TokenValidationParameters};
+use rustnet_aspnetcore_authentication::{__inherit_scheme_options, AuthenticationSchemeOptions};
 
 /// `JwtBearerDefaults`
 #[derive(Debug)]
@@ -11,7 +12,8 @@ impl JwtBearerDefaults {
     pub const AUTHENTICATION_SCHEME: &'static str = "Bearer";
 }
 
-/// `JwtBearerOptions`: how a scheme checks tokens.
+/// `JwtBearerOptions`: how a scheme checks tokens. Also has the options of
+/// [`AuthenticationSchemeOptions`], such as `forward_challenge`.
 #[derive(Debug, Clone)]
 pub struct JwtBearerOptions {
     /// `TokenValidationParameters`: what tokens must satisfy. Needs at least
@@ -37,7 +39,11 @@ pub struct JwtBearerOptions {
     /// `Events`: functions of yours to call while a request is
     /// authenticated.
     pub events: JwtBearerEvents,
+    /// The options of the base class.
+    pub base: AuthenticationSchemeOptions,
 }
+
+__inherit_scheme_options!(JwtBearerOptions);
 
 impl Default for JwtBearerOptions {
     fn default() -> Self {
@@ -49,6 +55,7 @@ impl Default for JwtBearerOptions {
             save_token: true,
             map_inbound_claims: true,
             events: JwtBearerEvents::default(),
+            base: AuthenticationSchemeOptions::default(),
         }
     }
 }

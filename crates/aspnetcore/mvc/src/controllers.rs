@@ -77,6 +77,8 @@ impl ControllerRoutes<'_> {
             );
             endpoint.with_display_name(action.display_name());
             endpoint.with_metadata(action.clone());
+            // Controllers are for programs, which can't use a login page.
+            endpoint.disable_cookie_redirect();
             configure(&endpoint);
             if let Some(name) = route.name {
                 endpoint.with_name(name);

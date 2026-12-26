@@ -305,8 +305,9 @@ pub mod microsoft {
                 ApplicationBuilder, AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions,
                 AuthorizationEndpointConventionBuilderExtensions, ConfigureWebHostBuilder,
                 ControllerActionEndpointConventionBuilder, ControllerEndpointRouteBuilderExtensions,
-                CorsEndpointConventionBuilderExtensions, CorsMiddlewareExtensions, DefaultFilesOptions,
-                DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions, EndpointFilterExtensions,
+                CookiePolicyAppBuilderExtensions, CookiePolicyOptions, CorsEndpointConventionBuilderExtensions,
+                CorsMiddlewareExtensions, DefaultFilesOptions, DeveloperExceptionPageExtensions,
+                EndpointConventionBuilderExtensions, EndpointFilterExtensions,
                 EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
                 FileServerOptions, HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions,
                 IApplicationBuilder, IEndpointConventionBuilder, IEndpointRouteBuilder, RouteGroupBuilder,
@@ -319,16 +320,17 @@ pub mod microsoft {
         /// `Microsoft.AspNetCore.Http`
         pub mod http {
             pub use rustnet_aspnetcore::{
-                BadHttpRequestExceptionExt, ConnectionInfo, CookieOptions, Endpoint, EndpointArguments,
-                EndpointFilterDelegate, EndpointFilterFactoryContext, EndpointFilterInvocationContext,
-                EndpointFilterTask, EndpointMetadataCollection, EndpointParameter, FeatureCollection, HeaderDictionary,
-                HostString, HttpContext, HttpRequest, HttpResponse, HttpResult, HttpTask, HttpValidationProblemDetails,
-                HttpsCompressionMode, IBindableFromHttpContext, IEndpointFilter, IMiddleware, IProblemDetailsService,
-                IProblemDetailsWriter, IResult, ItemsDictionary, Json, Method, ParameterBinder, PathString,
-                ProblemDetails, ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
-                ProblemDetailsServiceCollectionExtensions, ProblemDetailsTask, QueryCollection, QueryString,
-                ReasonPhrases, RequestBody, RequestCookieCollection, RequestDelegate, ResponseBodyFilter,
-                ResponseCookies, Results, SameSiteMode, SendFileResponseExtensions, StatusCodes,
+                BadHttpRequestExceptionExt, ConnectionInfo, CookieBuilder, CookieOptions, CookieSecurePolicy, Endpoint,
+                EndpointArguments, EndpointFilterDelegate, EndpointFilterFactoryContext,
+                EndpointFilterInvocationContext, EndpointFilterTask, EndpointMetadataCollection, EndpointParameter,
+                FeatureCollection, HeaderDictionary, HostString, HttpContext, HttpRequest, HttpResponse, HttpResult,
+                HttpTask, HttpValidationProblemDetails, HttpsCompressionMode, IBindableFromHttpContext,
+                IEndpointFilter, IMiddleware, IProblemDetailsService, IProblemDetailsWriter, IResult, ItemsDictionary,
+                Json, Method, ParameterBinder, PathString, ProblemDetails, ProblemDetailsContext,
+                ProblemDetailsExtensions, ProblemDetailsOptions, ProblemDetailsServiceCollectionExtensions,
+                ProblemDetailsTask, QueryCollection, QueryString, ReasonPhrases, RequestBody, RequestCookieCollection,
+                RequestDelegate, ResponseBodyFilter, ResponseCookies, Results, SameSiteMode,
+                SendFileResponseExtensions, StatusCodes, TrackingConsentExtensions, TrackingConsentFeature,
                 bad_http_request_exception,
             };
         }
@@ -364,16 +366,28 @@ pub mod microsoft {
         }
 
         /// `Microsoft.AspNetCore.Authentication`: finds out who sent a
-        /// request. JWT bearer tokens need the feature
-        /// `aspnetcore-jwt-bearer`.
+        /// request, and signs users in and out. JWT bearer tokens need the
+        /// feature `aspnetcore-jwt-bearer`.
         pub mod authentication {
             pub use rustnet_aspnetcore::{
-                AuthenticateResult, AuthenticationBuilder, AuthenticationFuture, AuthenticationHandler,
-                AuthenticationHandlerContext, AuthenticationHttpContextExtensions, AuthenticationOptions,
-                AuthenticationProperties, AuthenticationResultsExtensions, AuthenticationScheme,
-                AuthenticationSchemeProvider, AuthenticationService, AuthenticationServiceCollectionExtensions,
-                AuthenticationTicket, IClaimsTransformation,
+                AuthenticateResult, AuthenticationBuilder, AuthenticationFeature, AuthenticationFuture,
+                AuthenticationHandler, AuthenticationHandlerContext, AuthenticationHttpContextExtensions,
+                AuthenticationOptions, AuthenticationProperties, AuthenticationResultsExtensions, AuthenticationScheme,
+                AuthenticationSchemeOptions, AuthenticationSchemeProvider, AuthenticationService,
+                AuthenticationServiceCollectionExtensions, AuthenticationTicket, IClaimsTransformation,
+                ISecureDataFormat, PolicySchemeHandler, PolicySchemeOptions, TicketDataFormat, TicketSerializer,
             };
+
+            /// `Microsoft.AspNetCore.Authentication.Cookies`: keeps users
+            /// signed in with an encrypted cookie.
+            pub mod cookies {
+                pub use rustnet_aspnetcore::{
+                    ChunkingCookieManager, CookieAuthenticationDefaults, CookieAuthenticationEvents,
+                    CookieAuthenticationHandler, CookieAuthenticationOptions, CookieExtensions, CookieSignedInContext,
+                    CookieSigningInContext, CookieSigningOutContext, CookieSlidingExpirationContext,
+                    CookieValidatePrincipalContext, ICookieManager, ITicketStore, RedirectContext,
+                };
+            }
 
             /// `Microsoft.AspNetCore.Authentication.JwtBearer`
             #[cfg(feature = "aspnetcore-jwt-bearer")]
@@ -388,9 +402,17 @@ pub mod microsoft {
 
         /// `Microsoft.AspNetCore.DataProtection`: encrypts data that leaves
         /// the application and comes back, such as cookies.
-        #[cfg(feature = "aspnetcore-data-protection")]
         pub mod data_protection {
             pub use rustnet_aspnetcore_data_protection::*;
+        }
+
+        /// `Microsoft.AspNetCore.CookiePolicy`: rules for every cookie that
+        /// the application sets, and consent to cookies.
+        pub mod cookie_policy {
+            pub use rustnet_aspnetcore::{
+                AppendCookieContext, CookiePolicyAppBuilderExtensions, CookiePolicyOptions,
+                CookiePolicyServiceCollectionExtensions, DeleteCookieContext, HttpOnlyPolicy,
+            };
         }
 
         /// `Microsoft.AspNetCore.Authorization`: decides what a user may do.
@@ -674,11 +696,14 @@ pub mod prelude {
         BrowserWindow, BrowserWindowOptions, DesktopApplication, DesktopOptions, IWindowManager, IpcInvokeEvent,
         WindowManagerExtensions, embedded_content,
     };
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::authentication::cookies::{CookieAuthenticationDefaults, CookieExtensions};
     #[cfg(feature = "aspnetcore-jwt-bearer")]
     pub use crate::microsoft::asp_net_core::authentication::jwt_bearer::JwtBearerExtensions;
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::authentication::{
-        AuthenticationHttpContextExtensions, AuthenticationResultsExtensions, AuthenticationServiceCollectionExtensions,
+        AuthenticationHttpContextExtensions, AuthenticationProperties, AuthenticationResultsExtensions,
+        AuthenticationServiceCollectionExtensions,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::authorization::{
@@ -687,16 +712,19 @@ pub mod prelude {
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::builder::{
         AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions, AuthorizationEndpointConventionBuilderExtensions,
-        ControllerEndpointRouteBuilderExtensions, CorsEndpointConventionBuilderExtensions, CorsMiddlewareExtensions,
-        DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions, EndpointFilterExtensions,
-        EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
-        HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions, IApplicationBuilder,
-        IEndpointRouteBuilder, StaticFilesApplicationBuilderExtensions, StaticFilesEndpointRouteBuilderExtensions,
-        StatusCodePagesExtensions, WebApplication, WebApplicationBuilder,
+        ControllerEndpointRouteBuilderExtensions, CookiePolicyAppBuilderExtensions,
+        CorsEndpointConventionBuilderExtensions, CorsMiddlewareExtensions, DeveloperExceptionPageExtensions,
+        EndpointConventionBuilderExtensions, EndpointFilterExtensions, EndpointRoutingApplicationBuilderExtensions,
+        ExceptionHandlerExtensions, ExceptionHandlerOptions, HealthCheckApplicationBuilderExtensions,
+        HealthCheckEndpointRouteBuilderExtensions, IApplicationBuilder, IEndpointRouteBuilder,
+        StaticFilesApplicationBuilderExtensions, StaticFilesEndpointRouteBuilderExtensions, StatusCodePagesExtensions,
+        WebApplication, WebApplicationBuilder,
     };
     #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::cookie_policy::CookiePolicyServiceCollectionExtensions;
+    #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::cors::{CorsServiceCollectionExtensions, DisableCorsAttribute};
-    #[cfg(feature = "aspnetcore-data-protection")]
+    #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::data_protection::{
         DataProtectionServiceCollectionExtensions, DataProtectorExtensions, IDataProtectionProvider, IDataProtector,
     };
@@ -710,7 +738,7 @@ pub mod prelude {
     pub use crate::microsoft::asp_net_core::http::{
         CookieOptions, HttpContext, IMiddleware, IResult, Json, ProblemDetails,
         ProblemDetailsServiceCollectionExtensions, RequestDelegate, Results, SameSiteMode, SendFileResponseExtensions,
-        StatusCodes,
+        StatusCodes, TrackingConsentExtensions,
     };
     #[cfg(feature = "aspnetcore-mvc-testing")]
     pub use crate::microsoft::asp_net_core::mvc::testing::{WebApplicationFactory, WebApplicationFactoryClientOptions};

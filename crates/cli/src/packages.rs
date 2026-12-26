@@ -80,6 +80,8 @@ pub const DOTNET_PACKAGES: &[(&str, &str)] = &[
     ("Microsoft.AspNetCore.ResponseCompression", "aspnetcore-response-compression"),
     ("Microsoft.AspNetCore.Diagnostics.HealthChecks", "aspnetcore"),
     ("Microsoft.AspNetCore.Authentication", "aspnetcore"),
+    ("Microsoft.AspNetCore.Authentication.Cookies", "aspnetcore"),
+    ("Microsoft.AspNetCore.CookiePolicy", "aspnetcore"),
     ("Microsoft.AspNetCore.Authorization", "aspnetcore"),
     ("Microsoft.AspNetCore.Authentication.JwtBearer", "aspnetcore-jwt-bearer"),
     ("Microsoft.AspNetCore.DataProtection", "aspnetcore-data-protection"),
