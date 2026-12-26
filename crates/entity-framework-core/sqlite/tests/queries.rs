@@ -9,7 +9,9 @@ use rustnet_entity_framework_core::query::Nullability;
 use rustnet_entity_framework_core::*;
 use rustnet_entity_framework_core_in_memory::*;
 use rustnet_entity_framework_core_sqlite::*;
-use rustnet_system::{DateOnly, DateTime, DateTimeOffset, ExceptionKind, Guid, Random, Result, TimeOnly, TimeSpan};
+use rustnet_system::{
+    DateOnly, DateTime, DateTimeOffset, Decimal, ExceptionKind, Guid, Random, Result, TimeOnly, TimeSpan,
+};
 use rustnet_threading::CancellationTokenSource;
 
 #[derive(Debug, Entity, Default, Clone, PartialEq)]
@@ -360,7 +362,7 @@ async fn random_conditions_agree_with_the_in_memory_provider() -> Result<()> {
 
 #[tokio::test]
 async fn operators_are_applied_in_order() -> Result<()> {
-    type Operator = fn(&Queryable<Item, Item>) -> Queryable<Item, Item>;
+    type Operator = fn(&Queryable<Item, NoTracking>) -> Queryable<Item, NoTracking>;
     let f = Fixture::new().await?;
     let queries: [Operator; 16] = [
         |q| q.as_queryable(),
@@ -639,6 +641,13 @@ async fn a_view_is_read_through_a_keyless_type() -> Result<()> {
     assert_eq!(db.popular.as_no_tracking().where_(|p| p.rating.eq(6)).first_async().await?.rating, 6);
     // Rows without a key can't be told apart, so they aren't tracked.
     assert_eq!(db.entry(&popular[0])?.state(), EntityState::Detached);
+    // The columns of a view can always be null, so they don't tell whether there is a row.
+    let pairs = db.items.as_no_tracking().left_join(&db.popular, |i| i.name, |p| p.name, |i, p| (i, p));
+    assert!(pairs.to_query_string()?.contains("LEFT JOIN (\n    SELECT \"p\".\"name\", \"p\".\"rating\", "));
+    for (item, popular) in pairs.to_array_async().await? {
+        let is_popular = f.items.iter().any(|i| i.name == item.name && i.rating >= Some(5));
+        assert_eq!(popular.is_some(), is_popular);
+    }
     assert_eq!(db.change_tracker().entries()?.into_iter().count(), 0);
     assert!(db.popular.add(Popular::default()).unwrap_err().message().contains("does not have a primary key"));
     assert!(db.popular.remove(popular[0].clone()).is_err());
@@ -918,5 +927,84 @@ async fn a_view_without_key_values() -> Result<()> {
     assert!(error.message().contains("'id'"), "{error}");
     let rows = db.rows.as_no_tracking().order_by(|r| r.name).to_array_async().await?;
     assert_eq!(rows.iter().map(|r| &*r.name).collect::<Vec<_>>(), ["a", "b"]);
+    Ok(())
+}
+
+/// Columns whose types store values in another way than usual.
+#[derive(Entity, Default)]
+struct Product {
+    product_id: i32,
+    #[column(type_name = "decimal(18, 2)")]
+    price: Decimal,
+    #[column(type_name = "numeric")]
+    code: String,
+    #[column(type_name = "varchar(10)")]
+    stock: i32,
+    #[column(type_name = "text")]
+    weight: Option<f64>,
+    #[column(type_name = "TEXT")]
+    exact: Decimal,
+    exact_too: Decimal,
+    #[column(type_name = "datetime")]
+    sold: DateTime,
+}
+
+type Columns = <Product as query::QueryElement>::Expressions<Product>;
+
+#[derive(DbContext)]
+struct Shop {
+    context: DbContext,
+    products: DbSet<Product>,
+}
+
+#[tokio::test]
+async fn computed_values_are_compared_like_their_columns() -> Result<()> {
+    let database = TempDatabase::new();
+    let db = Shop::new(database.options())?;
+    db.database().ensure_created_async().await?;
+    let price: Decimal = "1.5".parse()?;
+    let day = DateTime::new_hms(2024, 1, 2, 12, 0, 0)?;
+    let product = |code: &str| Product { price, code: code.into(), stock: 7, weight: Some(2.0), ..Default::default() };
+    db.products.add_range([product("42"), product("x")])?;
+    db.save_changes_async().await?;
+    let products = &db.products;
+
+    let same = products.where_(|p| Expression::<_, Decimal>::condition(p.product_id.gt(0), p.price, p.price).eq(price));
+    assert_eq!(same.count_async().await?, 2);
+    let same = products.where_(|p| p.weight.get_value_or_default(1.0).is_in([2.0, 3.0]));
+    assert_eq!(same.count_async().await?, 2);
+    let all = products.group_by(|p| p.product_id).select(|g| (g.key, g.max(|p| p.code), g.min(|p| p.stock)));
+    assert_eq!(all.where_(|r| r.1.eq("42")).count_async().await?, 1);
+    assert_eq!(all.where_(|r| r.1.ne("x") & r.2.eq(7) & r.2.lt(10)).count_async().await?, 1);
+    // All digits count in a text.
+    let exact: Decimal = "0.12345678901234567891".parse()?;
+    products.add(Product { price, code: "y".into(), exact, exact_too: exact, sold: day, ..Default::default() })?;
+    db.save_changes_async().await?;
+    let computed = |p: Columns| Expression::<_, Decimal>::condition(p.product_id.gt(0), p.exact, p.exact);
+    let next: Decimal = "0.12345678901234567892".parse()?;
+    assert_eq!(products.count_where_async(|p| computed(p).eq(exact)).await?, 1);
+    assert_eq!(products.count_where_async(|p| computed(p).eq(next)).await?, 0);
+    // Two columns that store the same type in different ways.
+    let mixed = |p: Columns| Expression::<_, Decimal>::condition(p.product_id.lt(3), p.price, p.exact_too);
+    assert_eq!(products.count_where_async(|p| mixed(p).eq(price)).await?, 2);
+    assert_eq!(products.count_where_async(|p| mixed(p).eq(exact)).await?, 1);
+    // Constants stay as they are.
+    let constants = products.order_by_descending(|p| p.product_id).select(|p| {
+        let days = Expression::<_, DateTime>::condition(p.product_id.eq(2), day, day);
+        let codes = Expression::<_, String>::condition(p.product_id.eq(2), "z", "007");
+        (
+            Expression::<_, DateTime>::condition(p.product_id.eq(9), p.sold, days),
+            Expression::<_, String>::condition(p.product_id.eq(9), p.code, codes),
+        )
+    });
+    assert_eq!(constants.first_async().await?, (day, "007".to_owned()));
+    products.remove(products.first_where_async(|p| p.code.eq("y")).await?)?;
+    db.save_changes_async().await?;
+
+    // Also after a subquery.
+    let limited = all.order_by(|r| r.0).take(5);
+    assert_eq!(limited.where_(|r| r.1.is_in(["42", "x"]) & r.2.gt(6)).count_async().await?, 2);
+    let pairs = limited.join(products, |r| (r.1, r.2), |p| (p.code, p.stock), |r, p| (r.0, p.product_id));
+    assert_eq!(pairs.order_by(|r| r.0).to_array_async().await?, [(1, 1), (2, 2)]);
     Ok(())
 }

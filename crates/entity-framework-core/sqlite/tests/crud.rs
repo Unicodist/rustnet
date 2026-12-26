@@ -263,6 +263,22 @@ async fn concurrency_tokens_are_checked() -> Result<()> {
     Ok(())
 }
 
+/// Another program can store a value of any type.
+#[tokio::test]
+async fn a_failed_reload_changes_nothing() -> Result<()> {
+    let database = TempDatabase::new();
+    let (db, _) = create(&database).await?;
+    let setting = Setting { name: "a".into(), value: Some("old".into()), version: Some(1) };
+    let setting = db.settings.add(setting)?.entity();
+    db.save_changes_async().await?;
+    database.raw().execute_batch("UPDATE settings SET value = 'new', version = 'x'").unwrap();
+    let entry = db.entry(&setting)?;
+    assert!(entry.get_database_values_async().await.is_err());
+    assert!(entry.reload_async().await.is_err());
+    assert_eq!(setting.read().value.as_deref(), Some("old"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_entity_can_replace_a_deleted_one() -> Result<()> {
     let database = TempDatabase::new();

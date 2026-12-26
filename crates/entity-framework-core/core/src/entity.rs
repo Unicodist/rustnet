@@ -12,7 +12,7 @@ use rustnet_system::{Exception, Result};
 use crate::metadata::EntityDefinition;
 use crate::navigation::{AnyTracked, LinkChange, NavigationValue, Snapshot};
 use crate::property_set::PropertySet;
-use crate::query::MemberExpression;
+use crate::query::{MemberExpression, QueryResult};
 use crate::value::{DbValue, PropertyValue};
 
 /// A type that maps to a table: a plain struct with `#[derive(Entity)]`.
@@ -68,7 +68,11 @@ use crate::value::{DbValue, PropertyValue};
     message = "`{Self}` is not an entity type",
     note = "add `#[derive(Entity)]` to `{Self}`"
 )]
-pub trait Entity: Sized + Send + Sync + 'static {
+pub trait Entity:
+    QueryResult<Expressions<Self> = <Self as Entity>::Properties, TrackedResult = Tracked<Self>, UntrackedResult = Self>
+    + Send
+    + Sync
+{
     /// The struct that lambdas such as `|b| b.url` get: a
     /// [`MemberExpression`] for every property.
     /// It also has a [`NavigationExpression`](crate::NavigationExpression) for
@@ -388,11 +392,18 @@ pub fn read_property<T: PropertyValue>(values: &[DbValue], index: usize, entity:
 /// Converts the value of one property; used by the derive.
 #[doc(hidden)]
 pub fn convert_property<T: PropertyValue>(value: &DbValue, entity: &str, property: &str) -> Result<T> {
-    T::from_db_value(value).map_err(|e| {
-        Exception::invalid_operation(format!(
-            "An error occurred while reading a database value for property '{entity}.{property}'. See the inner \
-             exception for more information."
-        ))
-        .with_inner(e)
-    })
+    T::from_db_value(value).map_err(|e| conversion_error(e, entity, property))
+}
+
+/// Like [`convert_property`], for a value that isn't needed afterwards.
+pub(crate) fn convert_property_owned<T: PropertyValue>(value: DbValue, entity: &str, property: &str) -> Result<T> {
+    T::from_owned_db_value(value).map_err(|e| conversion_error(e, entity, property))
+}
+
+fn conversion_error(error: Exception, entity: &str, property: &str) -> Exception {
+    Exception::invalid_operation(format!(
+        "An error occurred while reading a database value for property '{entity}.{property}'. See the inner exception \
+         for more information."
+    ))
+    .with_inner(error)
 }

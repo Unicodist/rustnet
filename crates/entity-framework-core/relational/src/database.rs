@@ -111,15 +111,17 @@ impl RelationalDatabase {
     }
 
     fn query_command(&self, query: &Query) -> Result<DbCommand> {
-        let table = self.model.table(&query.entity_type);
         match &query.key {
-            Some(key) => Ok(DbCommand {
-                text: table.select_by_key.clone(),
-                masked_text: None,
-                parameters: key.clone(),
-                columns: table.column_types.clone(),
-            }),
-            None => QueryTranslator::new(self.provider(), table).translate(query),
+            Some(key) => {
+                let table = self.model.table(&query.entity_type);
+                Ok(DbCommand {
+                    text: table.select_by_key.clone(),
+                    masked_text: None,
+                    parameters: key.clone(),
+                    columns: table.column_types.clone(),
+                })
+            }
+            None => QueryTranslator::new(self.provider(), &self.model).translate(query),
         }
     }
 

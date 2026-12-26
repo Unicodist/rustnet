@@ -112,7 +112,7 @@ impl<T: Entity, N: NavigationField> NavigationEntry<'_, T, N> {
             None => {
                 let remote = sides(self.metadata()).1;
                 let query = self.all()?;
-                let none = has_key(query.entity_type(), &remote[..1], &[]);
+                let none = has_key(&query.entity_type(), &remote[..1], &[]);
                 Ok(query.filter(none))
             }
         }
@@ -148,7 +148,7 @@ impl<T: Entity, N: NavigationField> NavigationEntry<'_, T, N> {
         if values.iter().any(|v| v.is_null()) {
             return Ok(None);
         }
-        let condition = has_key(query.entity_type(), remote, &[&Key::new(values)]);
+        let condition = has_key(&query.entity_type(), remote, &[&Key::new(values)]);
         Ok(Some(query.filter(condition)))
     }
 }

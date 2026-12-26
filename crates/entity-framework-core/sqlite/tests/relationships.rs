@@ -5,14 +5,11 @@
 
 mod common;
 
-use std::sync::Arc;
-
-use common::{Lines, TempDatabase};
+use common::{Kind, TempDatabase, postgresql};
 use rustnet_entity_framework_core::*;
 use rustnet_entity_framework_core_in_memory::*;
 use rustnet_entity_framework_core_postgresql::*;
-use rustnet_entity_framework_core_sqlite::*;
-use rustnet_system::{Exception, ExceptionKind, Guid, Result};
+use rustnet_system::{Exception, ExceptionKind, Result};
 
 #[derive(Debug, Entity, Default)]
 struct Blog {
@@ -132,76 +129,14 @@ impl Db {
     }
 }
 
-struct Database {
-    options: DbContextOptions<Db>,
-    lines: Lines,
-    kind: Kind,
-}
-
-enum Kind {
-    Sqlite(#[allow(dead_code)] TempDatabase),
-    InMemory,
-    PostgreSql,
-}
-
-impl Drop for Database {
-    fn drop(&mut self) {
-        if let Kind::PostgreSql = self.kind {
-            // The runtime of the test can't wait here.
-            let db = self.context();
-            let delete = std::thread::spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                runtime.block_on(async { db.database().ensure_deleted_async().await.map(drop) })
-            });
-            let result = delete.join().unwrap();
-            if !std::thread::panicking() {
-                result.unwrap();
-            }
-        }
-    }
-}
-
-impl Database {
-    fn context(&self) -> Db {
-        Db::new(self.options.clone()).unwrap()
-    }
-
-    fn is_in_memory(&self) -> bool {
-        matches!(self.kind, Kind::InMemory)
-    }
-
-    /// Creates the tables, and logs the SQL.
-    async fn create(options: &mut DbContextOptionsBuilder, kind: Kind) -> Result<Self> {
-        let lines = Lines::default();
-        let database = Self { options: options.use_logger_factory(Arc::new(lines.clone())).options(), lines, kind };
-        database.context().database().ensure_created_async().await?;
-        database.lines.sql();
-        Ok(database)
-    }
-}
+type Database = common::Database<Db>;
 
 async fn sqlite() -> Result<Database> {
-    let file = TempDatabase::new();
-    Database::create(DbContextOptionsBuilder::new().use_sqlite(file.connection_string()), Kind::Sqlite(file)).await
-}
-
-/// `None` without a server.
-fn postgresql() -> Option<String> {
-    let mut settings: NpgsqlConnectionStringBuilder = std::env::var("RUSTNET_TEST_POSTGRES").ok()?.parse().unwrap();
-    settings.database = Some(format!("rustnet_{}", Guid::new_guid().to_string().replace('-', "")));
-    Some(settings.to_string())
+    common::sqlite().await
 }
 
 async fn databases() -> Result<Vec<Database>> {
-    let mut in_memory = DbContextOptionsBuilder::new();
-    in_memory.use_in_memory_database_with("test", |o| o.database_root(&InMemoryDatabaseRoot::new()));
-    let in_memory = Database { options: in_memory.options(), lines: Lines::default(), kind: Kind::InMemory };
-    let mut databases = vec![sqlite().await?, in_memory];
-    if let Some(connection_string) = postgresql() {
-        let mut options = DbContextOptionsBuilder::new();
-        databases.push(Database::create(options.use_npgsql(connection_string), Kind::PostgreSql).await?);
-    }
-    Ok(databases)
+    common::databases().await
 }
 
 fn blog(url: &str) -> Blog {

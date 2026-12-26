@@ -17,9 +17,9 @@ use crate::entity::{Entity, Tracked};
 use crate::errors::short_name;
 use crate::metadata::{EntityType, Model, ModelBuilder};
 use crate::options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
-use crate::query::{self, Include, RowSet};
+use crate::query::{self, Data, IncludeRoot, QueryResult, QueryTrackingBehavior, Rows};
 use crate::set::DbSet;
-use crate::storage::{IDatabase, IDbContextTransaction, Query, QueryResultKind, UpdateEntry};
+use crate::storage::{IDatabase, IDbContextTransaction, Query, UpdateEntry};
 use crate::value::{DbValue, ENTRIES_DATA_KEY, KeyValues};
 
 /// A class that derives from `DbContext`: a struct with
@@ -134,17 +134,28 @@ impl ContextInner {
         self.execute_query(query, token).await
     }
 
-    /// The rows of a query for entities, and those of its includes.
-    pub(crate) async fn query_entities(
+    /// The elements that a query returns, with the entities of its includes.
+    pub(crate) async fn read<T: QueryResult, M: QueryTrackingBehavior>(
         &self,
         query: &Query,
-        includes: &[Include],
+        includes: &[IncludeRoot],
         token: &CancellationToken,
-    ) -> Result<Vec<RowSet>> {
+    ) -> Result<Vec<M::Result<T>>> {
         token.throw_if_cancellation_requested()?;
         let _section = self.enter_critical_section()?;
+        let layout = T::layout(&self.model)?;
         let rows = self.execute_query(query, token).await?;
-        query::load(self, token, &query.entity_type, rows, includes).await
+        let mut data = Data::new(&layout, rows)?;
+        if !includes.is_empty() {
+            let mut entities = Vec::new();
+            data.entities(0, &mut entities);
+            for (offset, sets) in entities {
+                if let Some(root) = includes.iter().find(|i| i.offset == offset) {
+                    query::load(self, token, sets, &root.includes).await?;
+                }
+            }
+        }
+        M::read::<T>(Rows { context: self, data })
     }
 
     pub(crate) fn model(&self) -> &Arc<Model> {
@@ -153,13 +164,7 @@ impl ContextInner {
 
     /// Without beginning an operation.
     pub(crate) async fn execute_query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
-        let mut rows = self.database.query(&*query.balanced()?, token).await?;
-        if let QueryResultKind::Entities = query.result {
-            for (index, value) in rows.iter_mut().flat_map(|row| row.iter_mut().enumerate()) {
-                query.entity_type.normalize(index, value)?;
-            }
-        }
-        Ok(rows)
+        self.database.query(&*query.balanced()?, token).await
     }
 
     /// The state after looking for changes, unless that is turned off.

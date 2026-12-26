@@ -1,21 +1,30 @@
 //! `System.Linq.Expressions` and `IQueryable`: queries as data, which a
 //! provider translates or evaluates.
 
+mod element;
 mod expression;
+mod grouping;
 mod include;
+mod join;
 mod node;
 mod operand;
 mod queryable;
 mod values;
 
-pub use expression::{Expression, Member, MemberExpression};
-pub use include::IncludableQueryable;
-pub(crate) use include::{Include, RowSet, has_key, load, sides};
-pub use node::{BinaryOperator, ExpressionNode, Method, NodeRef, UnaryOperator};
-pub use operand::{Comparand, Operand};
+pub(crate) use element::Data;
 #[doc(hidden)]
-pub use queryable::Rows;
-pub use queryable::{QueryResult, Queryable};
+pub use element::{Layout, Rows, entity_layout};
+pub use element::{
+    NoTracking, Optional, OptionalExpressions, Projection, QueryElement, QueryResult, QueryTrackingBehavior, TrackAll,
+};
+pub use expression::{Expression, Member, MemberExpression};
+pub use grouping::{GroupElements, GroupValues, Grouping, GroupingExpressions};
+pub use include::IncludableQueryable;
+pub(crate) use include::{IncludeRoot, has_key, load, sides};
+pub use join::{CollectionSelector, JoinKey, Joined, Outer};
+pub use node::{Aggregation, BinaryOperator, ExpressionNode, Method, NodeRef, UnaryOperator};
+pub use operand::{Comparand, Operand};
+pub use queryable::Queryable;
 pub use values::{
     AddableValue, DateValue, IntegerValue, NonNullable, Nullability, NumericValue, OrderedValue, SummableValue,
     TextValue, TimeValue,

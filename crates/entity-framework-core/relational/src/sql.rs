@@ -37,6 +37,12 @@ pub(crate) enum Part {
     Text(Cow<'static, str>),
     /// Clones are the same parameter.
     Parameter(Arc<DbValue>),
+    /// A column of a subquery, which only has the columns that are used.
+    Column {
+        subquery: usize,
+        index: usize,
+        text: Arc<str>,
+    },
     /// Values with commas between them.
     List(Arc<[DbValue]>),
 }
@@ -67,6 +73,55 @@ impl SqlExpression {
             [Part::Parameter(value)] => Some(value),
             _ => None,
         }
+    }
+
+    /// The column at `index` of a subquery, quoted.
+    pub(crate) fn column(subquery: usize, index: usize, text: String) -> Self {
+        Self { parts: vec![Part::Column { subquery, index, text: text.into() }], precedence: Precedence::Primary }
+    }
+
+    /// Whether both are the same SQL, with the same parameters.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        let is_same_part = |(a, b): (&Part, &Part)| match (a, b) {
+            (Part::Text(a), Part::Text(b)) => a == b,
+            (Part::Parameter(a), Part::Parameter(b)) => Arc::ptr_eq(a, b),
+            (Part::Column { text: a, .. }, Part::Column { text: b, .. }) => a == b,
+            (Part::List(a), Part::List(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        self.parts.len() == other.parts.len() && self.parts.iter().zip(&other.parts).all(is_same_part)
+    }
+
+    /// `a, b, ...`
+    pub(crate) fn list(items: &[Self]) -> Self {
+        let mut parts = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            if index > 0 {
+                parts.push(Part::Text(", ".into()));
+            }
+            parts.extend_from_slice(&item.parts);
+        }
+        Self { parts, precedence: Precedence::Or }
+    }
+
+    /// `DISTINCT self`, as the argument of an aggregate.
+    pub(crate) fn distinct(mut self) -> Self {
+        self.parts.insert(0, Part::Text("DISTINCT ".into()));
+        self
+    }
+
+    /// `CASE WHEN condition THEN value ELSE other END`
+    pub(crate) fn when(condition: Self, value: Self, other: Option<Self>) -> Self {
+        let mut parts = vec![Part::Text("CASE WHEN ".into())];
+        parts.extend(condition.parts);
+        parts.push(Part::Text(" THEN ".into()));
+        parts.extend(value.parts);
+        if let Some(other) = other {
+            parts.push(Part::Text(" ELSE ".into()));
+            parts.extend(other.parts);
+        }
+        parts.push(Part::Text(" END".into()));
+        Self { parts, precedence: Precedence::Primary }
     }
 
     /// `name(argument, ...)`
@@ -141,7 +196,13 @@ impl SqlExpression {
         Self { parts, precedence: Precedence::Multiplicative }
     }
 
-    pub(crate) fn not(self) -> Self {
+    pub(crate) fn not(mut self) -> Self {
+        if let [Part::Text(_) | Part::Column { .. }, Part::Text(suffix)] = &mut self.parts[..] {
+            if suffix == " IS NOT NULL" {
+                *suffix = " IS NULL".into();
+                return self;
+            }
+        }
         let mut parts = vec![Part::Text("NOT ".into())];
         parts.extend(self.operand(Precedence::Primary, true));
         Self { parts, precedence: Precedence::Not }
@@ -201,7 +262,7 @@ pub(crate) fn render(parts: &[Part], provider: &dyn IRelationalProvider) -> Resu
     let helper = provider.sql_generation_helper();
     let count = |length: &dyn Fn(usize) -> usize| -> usize {
         let count = |part: &Part| match part {
-            Part::Text(_) => 0,
+            Part::Text(_) | Part::Column { .. } => 0,
             Part::Parameter(_) => 1,
             Part::List(values) => length(values.len()),
         };
@@ -214,10 +275,14 @@ pub(crate) fn render(parts: &[Part], provider: &dyn IRelationalProvider) -> Resu
     // Where the literals are.
     let mut literals = Vec::new();
     let mut values = Vec::new();
+    // Something that is there twice has the same parameters, so that databases
+    // see that it is the same.
     let mut indexes: HashMap<*const DbValue, usize> = HashMap::new();
+    let mut lists: HashMap<*const [DbValue], usize> = HashMap::new();
     for part in parts {
         match part {
             Part::Text(text) => sql.push_str(text),
+            Part::Column { text, .. } => sql.push_str(text),
             Part::Parameter(value) => {
                 let index = *indexes.entry(Arc::as_ptr(value)).or_insert_with(|| {
                     values.push(DbValue::clone(value));
@@ -229,6 +294,7 @@ pub(crate) fn render(parts: &[Part], provider: &dyn IRelationalProvider) -> Resu
                 let start = sql.len();
                 let length = if is_padded { padded_length(list.len()) } else { list.len() };
                 let last = list.last().into_iter().cycle();
+                let first = *lists.entry(Arc::as_ptr(list)).or_insert(values.len());
                 for (position, value) in list.iter().chain(last).take(length).enumerate() {
                     if position > 0 {
                         sql.push_str(", ");
@@ -236,8 +302,10 @@ pub(crate) fn render(parts: &[Part], provider: &dyn IRelationalProvider) -> Resu
                     if has_literals {
                         helper.append_literal(&mut sql, value)?;
                     } else {
-                        helper.append_parameter(&mut sql, values.len());
-                        values.push(value.clone());
+                        helper.append_parameter(&mut sql, first + position);
+                        if first + position == values.len() {
+                            values.push(value.clone());
+                        }
                     }
                 }
                 if has_literals {

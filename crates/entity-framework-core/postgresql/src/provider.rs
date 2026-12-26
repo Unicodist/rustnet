@@ -189,6 +189,44 @@ impl IRelationalProvider for NpgsqlProvider {
         query::translate_in(operand, values, is_in)
     }
 
+    fn cast_aggregate(
+        &self,
+        sql: SqlExpression,
+        aggregate: Aggregate,
+        source: Option<DbType>,
+        result: DbType,
+    ) -> SqlExpression {
+        // `COUNT` returns `bigint`, `SUM` a type that is larger than that of the
+        // values, and `AVG` of `real` is `double precision`.
+        let is_other_type = match aggregate {
+            Aggregate::Count => result != DbType::Int64,
+            Aggregate::Sum => result.is_integer(),
+            Aggregate::Average => source == Some(DbType::Single),
+            _ => false,
+        };
+        if is_other_type { sql.cast(self.type_name(result)) } else { sql }
+    }
+
+    fn translate_store_type(&self, value: &SqlExpression, db_type: DbType, column_type: &str) -> Option<SqlExpression> {
+        // PostgreSQL would use the time zone of the session.
+        let is_local = db_type == DbType::DateTime && query::is_without_time_zone(column_type);
+        is_local.then(|| value.clone().suffix("AT TIME ZONE 'UTC'"))
+    }
+
+    fn constant_type_name(&self, db_type: DbType, column_type: &str) -> Option<String> {
+        // `serial` is only a type for columns, and `char` is `char(1)`.
+        let name = column_type.trim().to_ascii_lowercase();
+        let is_fixed = name.starts_with("char") && !name.starts_with("character varying");
+        if db_type.is_integer() || is_fixed || name.starts_with("bpchar") {
+            return None;
+        }
+        // Without the length, as in `timestamp(3) without time zone`.
+        Some(match (name.find('('), name.find(')')) {
+            (Some(start), Some(end)) if start < end => format!("{}{}", &name[..start], &name[end + 1..]),
+            _ => column_type.to_owned(),
+        })
+    }
+
     fn null_ordering(&self, is_descending: bool) -> Option<&'static str> {
         self.reverse_null_ordering.then_some(if is_descending { "NULLS LAST" } else { "NULLS FIRST" })
     }

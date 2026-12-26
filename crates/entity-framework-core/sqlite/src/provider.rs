@@ -72,6 +72,13 @@ fn is_generated_integer(property: &Property) -> bool {
     property.value_generated().for_add() && property.db_type().is_integer()
 }
 
+/// Whether a column of this type stores texts that are numbers as numbers: the
+/// rules of <https://www.sqlite.org/datatype3.html#determination_of_column_affinity>.
+fn is_numeric(column_type: &str) -> bool {
+    let name = column_type.to_ascii_uppercase();
+    name.contains("INT") || !["CHAR", "CLOB", "TEXT", "BLOB"].iter().any(|n| name.contains(n))
+}
+
 impl IRelationalProvider for SqliteProvider {
     fn name(&self) -> &str {
         env!("CARGO_PKG_NAME")
@@ -113,6 +120,28 @@ impl IRelationalProvider for SqliteProvider {
         right: &SqlExpression,
     ) -> Option<SqlExpression> {
         translate_binary(operator, db_type, left, right)
+    }
+
+    /// SQLite converts a parameter to the type of the column that it is compared
+    /// with, but not if the other side is computed. `CAST` brings that back.
+    fn translate_comparand(&self, value: &SqlExpression, db_type: DbType, column_type: &str) -> Option<SqlExpression> {
+        match db_type {
+            // Stored as text, all digits count.
+            DbType::Decimal if !is_numeric(column_type) => None,
+            DbType::Decimal => Some(value.clone().cast("NUMERIC")),
+            _ => self.translate_store_type(value, db_type, column_type),
+        }
+    }
+
+    fn translate_store_type(&self, value: &SqlExpression, db_type: DbType, _: &str) -> Option<SqlExpression> {
+        let type_name = match db_type {
+            DbType::Boolean => "INTEGER",
+            _ if db_type.is_integer() => "INTEGER",
+            DbType::Single | DbType::Double => "REAL",
+            DbType::Decimal | DbType::String => "TEXT",
+            _ => return None,
+        };
+        Some(value.clone().cast(type_name))
     }
 
     fn is_undefined_null(&self) -> bool {

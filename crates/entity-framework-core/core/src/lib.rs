@@ -44,6 +44,11 @@
 //! | `db.Blogs.Where(b => b.Rating > 3).OrderBy(b => b.Url).ToListAsync()` | `db.blogs.where_(\|b\| b.rating.gt(3)).order_by(\|b\| b.url).to_list_async()`; see [`Queryable`] and [`Expression`] |
 //! | `db.Blogs.AsNoTracking()` | [`db.blogs.as_no_tracking()`](Queryable::as_no_tracking), which returns plain `Blog`s |
 //! | `db.Blogs.CountAsync(b => ...)`, `AnyAsync(b => ...)`, `FirstAsync(b => ...)` | [`count_where_async`](Queryable::count_where_async), [`any_async`](Queryable::any_async), [`first_where_async`](Queryable::first_where_async) |
+//! | `db.Posts.Select(p => new { p.Title, Likes = p.Likes * 2 })` | [`db.posts.select(\|p\| (p.title, p.likes * 2))`](Queryable::select): a tuple, or a struct with `#[derive(Projection)]` |
+//! | `db.Posts.Select(p => p.Author).Distinct()` | [`db.posts.select(\|p\| p.author).distinct()`](Queryable::distinct) |
+//! | `db.Blogs.Join(db.Posts, b => b.BlogId, p => p.BlogId, (b, p) => ...)` | [`db.blogs.join(&db.posts, \|b\| b.blog_id, \|p\| p.blog_id, \|b, p\| ...)`](Queryable::join), [`left_join`](Queryable::left_join), [`right_join`](Queryable::right_join), [`select_many`](Queryable::select_many) |
+//! | `db.Posts.GroupBy(p => p.BlogId).Select(g => new { g.Key, Count = g.Count() })` | [`db.posts.group_by(\|p\| p.blog_id).select(\|g\| (g.key, g.count()))`](Queryable::group_by) |
+//! | `p.IsDraft ? "draft" : p.Title` | [`Expression::condition(p.is_draft, "draft", p.title)`](Expression::condition) |
 //! | `public ICollection<Post> Posts { get; }`, `public Blog? Blog { get; set; }` | [`posts: Collection<Post>`](Collection), [`blog: Reference<Blog>`](Reference); see [Relationships](#relationships) |
 //! | `modelBuilder.Entity<Blog>().HasMany(b => b.Posts).WithOne(p => p.Blog)` | `model.entity::<Blog>().has_many(\|b\| b.posts).with_one(\|p\| p.blog)` |
 //! | `db.Blogs.Include(b => b.Posts).ThenInclude(p => p.Author)` | [`db.blogs.include(\|b\| b.posts).then_include(\|p\| p.author)`](Queryable::include) |
@@ -166,6 +171,24 @@
 //! # }
 //! ```
 //!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! # #[derive(Entity)]
+//! # struct Post { id: i32, blog_id: i32, title: String }
+//! # async fn example(posts: &DbSet<Post>) {
+//! posts.group_by(|p| p.blog_id).to_list_async().await; // error: `select` what you need of the groups
+//! # }
+//! ```
+//!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! # #[derive(Entity)]
+//! # struct Post { id: i32, blog_id: i32, title: String }
+//! # fn example(posts: &DbSet<Post>) {
+//! posts.join(posts, |a| a.id, |b| b.title, |a, b| (a, b)); // error: an `i32` and a `String` are never equal
+//! # }
+//! ```
+//!
 //! ## Differences from .NET
 //!
 //! - Values in a query are sent as parameters, also literals. Only when `is_in`
@@ -188,9 +211,13 @@
 //!   `AsSplitQuery()` does.
 //! - A dependent needs a property for its foreign key; .NET adds a shadow
 //!   property if there is none.
-//! - Not implemented yet: `select`, joins and grouping, many-to-many
-//!   relationships without an entity for the join table, navigations in the
-//!   conditions of a query, filters in `include`, alternate keys, value
+//! - The partner in a [`left_join`](Queryable::left_join) is an
+//!   [`Optional`], so a value of it is always an `Option`. .NET fails when such
+//!   a value is null and its type can't be.
+//! - Not implemented yet: groups with all their elements, navigations in the
+//!   expressions of a query (`p.blog.url`; use a join), `union` and other set
+//!   operations, bulk updates, raw SQL, many-to-many relationships without an
+//!   entity for the join table, filters in `include`, alternate keys, value
 //!   converters, shadow properties, inheritance, owned types, interceptors and
 //!   migrations. See `ROADMAP.md`.
 
@@ -222,7 +249,7 @@ pub use metadata::ModelBuilder;
 pub use navigation::{Collection, CollectionIter, NavigationExpression, NavigationField, Reference};
 pub use options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
 pub use property_set::PropertySet;
-pub use query::{Expression, MemberExpression, Queryable};
+pub use query::{Expression, Grouping, MemberExpression, NoTracking, Optional, Queryable, TrackAll};
 pub use service_collection::{EntityFrameworkServiceCollectionExtensions, IDbContextFactory};
 pub use set::DbSet;
 pub use value::{DbType, DbValue, KeyValues, PropertyValue};
@@ -233,11 +260,14 @@ pub(crate) use storage::UpdateEntry;
 pub use rustnet_entity_framework_core_macros::DbContext;
 /// `#[derive(Entity)]`: see the trait [`Entity`](trait@Entity).
 pub use rustnet_entity_framework_core_macros::Entity;
+/// `#[derive(Projection)]`: see [`Queryable::select`].
+pub use rustnet_entity_framework_core_macros::Projection;
 
 #[doc(hidden)]
 pub mod __private {
     pub use crate::context::{__add_set, DbContextDefaults};
     pub use crate::entity::{convert_property, read_property};
     pub use crate::navigation::NavigationValue;
+    pub use crate::query::{Layout, Operand, Rows, entity_layout};
     pub use rustnet_system::Result;
 }

@@ -1,5 +1,6 @@
 //! Entity Framework Core with a SQLite database: the SQL in the log, a
-//! relationship, a transaction, and an error of the database.
+//! relationship, a transaction, projections with a join and groups, and an
+//! error of the database.
 //!
 //! ```csharp
 //! var services = new ServiceCollection();
@@ -37,6 +38,14 @@ struct BloggingContext {
     posts: DbSet<Post>,
 }
 
+/// `record BlogSummary(string Url, int Posts, string? LastTitle)`
+#[derive(Projection)]
+struct BlogSummary {
+    url: String,
+    posts: i32,
+    last_title: Option<String>,
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let path = std::env::temp_dir().join("rustnet-blogs.db");
@@ -71,6 +80,23 @@ async fn main() -> Result<()> {
         for post in &blog.read().posts {
             println!("- {}", post.read().title);
         }
+    }
+
+    // from p in other.Posts group p by p.BlogId into g
+    // select new { g.Key, Count = g.Count(), Last = g.Max(p => p.Title) }
+    let groups = other.posts.group_by(|p| p.blog_id).select(|g| (g.key, g.count(), g.max(|p| p.title)));
+    let summaries = other.blogs.left_join(
+        &groups,
+        |b| b.blog_id,
+        |(blog_id, ..)| blog_id,
+        |b, g| BlogSummaryProjection {
+            url: b.url,
+            posts: g.map(|(_, count, _)| count).get_value_or_default(0),
+            last_title: g.map(|(.., title)| title),
+        },
+    );
+    for summary in &summaries.order_by_descending(|s| s.posts).to_list_async().await? {
+        println!("{}: {} posts, the last is {:?}", summary.url, summary.posts, summary.last_title);
     }
 
     // Moves a post to a new blog, and deletes the old blog with its other post.

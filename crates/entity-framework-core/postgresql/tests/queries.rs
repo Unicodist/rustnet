@@ -386,7 +386,7 @@ async fn random_conditions_agree_with_the_in_memory_provider() -> Result<()> {
 
 #[tokio::test]
 async fn operators_are_applied_in_order() -> Result<()> {
-    type Operator = fn(&Queryable<Item, Item>) -> Queryable<Item, Item>;
+    type Operator = fn(&Queryable<Item, NoTracking>) -> Queryable<Item, NoTracking>;
     let Some(f) = Fixture::new().await? else { return Ok(()) };
     let queries: [Operator; 16] = [
         |q| q.as_queryable(),
@@ -847,5 +847,113 @@ async fn limits() -> Result<()> {
         assert_eq!(ids(limits.where_(|l| (-l.level).gt(5))).await?, [1]);
         assert_eq!(ids(limits.where_(|l| (l.level - 1).lt(-32768))).await?, [1]);
     }
+    Ok(())
+}
+
+const WITHOUT_TIME_ZONE: &str = "timestamp without time zone";
+
+#[derive(Entity, Default)]
+struct Event {
+    id: i32,
+    #[column(type_name = "timestamp without time zone")]
+    starts: DateTime,
+    #[column(type_name = "timestamp without time zone")]
+    ends: Option<DateTime>,
+    #[column("a_name_that_has_as_many_bytes_as_a_name_can_have_in_postgresql_")]
+    name: String,
+    created: DateTime,
+    #[column(type_name = "varchar(3)")]
+    short: String,
+    #[column(type_name = "char(3)")]
+    fixed: String,
+    #[column(type_name = "jsonb")]
+    document: String,
+    #[timestamp]
+    version: u32,
+}
+
+#[derive(DbContext)]
+struct Events {
+    context: DbContext,
+    events: DbSet<Event>,
+}
+
+/// Values that a query computes keep the type of the columns that they are
+/// from.
+#[tokio::test]
+async fn column_types_in_projections() -> Result<()> {
+    let Some(database) = TempDatabase::create().await else { return Ok(()) };
+    let connection_string = format!("{};Timezone=America/New_York", database.connection_string());
+    let db = Events::new(DbContextOptionsBuilder::new().use_npgsql(connection_string).options())?;
+    db.database().ensure_created_async().await?;
+    assert!(db.database().generate_create_script()?.contains(WITHOUT_TIME_ZONE));
+    let starts = DateTime::new_hms(2024, 1, 2, 5, 0, 0)?;
+    let noon = DateTime::new_hms(2024, 1, 2, 12, 0, 0)?;
+    let created = DateTime::specify_kind(noon, DateTimeKind::Utc);
+    db.events.add(Event { starts, created, name: "a".into(), document: "[1]".into(), ..Default::default() })?;
+    db.events.add(Event {
+        starts,
+        created,
+        ends: Some(noon),
+        name: "b".into(),
+        document: "[2]".into(),
+        ..Default::default()
+    })?;
+    db.save_changes_async().await?;
+    let events = db.events.order_by(|e| e.id);
+
+    let ends = events.select(|e| Expression::<_, DateTime>::condition(e.id.eq(1), noon, e.starts));
+    assert_eq!(ends.to_array_async().await?, [noon, starts]);
+    assert_eq!(ends.select(|e| e.hour()).to_array_async().await?, [12, 5]);
+    let ends = events.select(|e| (e.ends.get_value_or_default(e.starts), e.ends.get_value_or_default(noon)));
+    assert_eq!(ends.select(|(a, b)| (a.hour(), b.hour())).to_array_async().await?, [(5, 12), (12, 12)]);
+    let hours = events.left_join(
+        &db.events.where_(|e| e.id.gt(1)),
+        |e| e.id,
+        |e| e.id,
+        |_, e| (e.map(|e| e.ends.get_value_or_default(e.starts)), e.map(|e| e.starts)),
+    );
+    let hours = hours.select(|(ends, starts)| (ends.hour(), starts.hour()));
+    assert_eq!(hours.to_array_async().await?, [(None, None), (Some(12), Some(5))]);
+    let latest = db.events.group_by(|_| Expression::constant(1)).select(|g| (g.max(|e| e.starts), g.max(|e| e.ends)));
+    let latest = latest.select(|(starts, ends)| (starts.hour(), ends.hour()));
+    assert_eq!(latest.single_async().await?, (5, Some(12)));
+
+    let optional = events.select(|e| Expression::<_, Option<DateTime>>::condition(e.id.eq(1), None, e.starts));
+    assert_eq!(optional.to_array_async().await?, [None, Some(starts)]);
+    let nested = events.select(|e| {
+        let constants = Expression::<_, DateTime>::condition(e.id.eq(2), noon, starts);
+        Expression::<_, DateTime>::condition(e.id.eq(1), e.starts, constants)
+    });
+    assert_eq!(nested.select(|n| (n, n.hour())).to_array_async().await?, [(starts, 5), (noon, 12)]);
+    let mixed = events.select(|e| Expression::<_, DateTime>::condition(e.id.eq(1), e.starts, e.created));
+    let utc = |time| DateTime::specify_kind(time, DateTimeKind::Utc);
+    let expected = [(utc(starts), 5), (utc(noon), 12)];
+    assert_eq!(mixed.select(|m| (m, m.hour())).to_array_async().await?, expected);
+    let texts = events.select(|e| {
+        let constants = Expression::<_, String>::condition(e.id.eq(2), "longer", "other");
+        let short = Expression::<_, String>::condition(e.id.eq(1), e.short, constants.clone());
+        (short, Expression::<_, String>::condition(e.id.eq(1), e.fixed, constants))
+    });
+    assert_eq!(texts.to_array_async().await?[1], ("longer".to_owned(), "longer".to_owned()));
+
+    let documents = events.select(|e| Expression::<_, Option<String>>::condition(e.id.eq(1), e.document, None));
+    assert_eq!(documents.to_array_async().await?, [Some("[1]".to_owned()), None]);
+    let days = [starts, noon];
+    let groups = db.events.group_by(|e| e.starts.is_in(days)).select(|g| (g.key, g.count()));
+    assert_eq!(groups.to_array_async().await?, [(true, 2)]);
+
+    let versions = events.select(|e| e.version).to_array_async().await?;
+    let some = events.select(|e| Expression::<_, Option<u32>>::condition(e.id.gt(1), e.version, None));
+    assert_eq!(some.to_array_async().await?, [None, Some(versions[1])]);
+    let some = events.select(|e| Expression::<_, u32>::condition(e.id.gt(1), e.version, 0));
+    assert_eq!(some.to_array_async().await?, [0, versions[1]]);
+    let known = events.select(|e| (e.version, e.version.to_nullable().get_value_or_default(7)));
+    assert_eq!(known.to_array_async().await?, [(versions[0], versions[0]), (versions[1], versions[1])]);
+
+    // A number doesn't fit after the name.
+    let names = db.events.join(&db.events, |a| a.id, |b| b.id, |a, b| (a.name, b.name)).distinct();
+    let names = names.order_by_descending(|(_, name)| name).to_array_async().await?;
+    assert_eq!(names, [("b", "b"), ("a", "a")].map(|(a, b)| (a.to_owned(), b.to_owned())));
     Ok(())
 }

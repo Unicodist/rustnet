@@ -12,7 +12,7 @@ use super::values::{
 use crate::value::PropertyValue;
 
 /// `Expression<Func<E, T>>`: a `T` that the database computes for every
-/// entity `E`.
+/// element `E` of a query, usually an entity.
 ///
 /// The lambdas of a [query](super::Queryable) return one. They start with a
 /// property, such as `b.rating`, and go on with the methods and operators
@@ -26,6 +26,7 @@ use crate::value::PropertyValue;
 /// | `p && q`, `p \|\| q`, `!p` | `p.and(q)` or `p & q`, `p.or(q)` or `p \| q`, `!p` |
 /// | `b.Price * 2 + b.Tax` | `b.price * 2.0 + b.tax` |
 /// | `b.Rating ?? 0` | `b.rating.get_value_or_default(0)` |
+/// | `b.Rating > 3 ? "good" : "bad"` | `Expression::condition(b.rating.gt(3), "good", "bad")` |
 /// | `(double)b.Rating` | `b.rating.cast::<f64>()` |
 /// | `ids.Contains(b.BlogId)` | `b.blog_id.is_in(ids)` |
 /// | `b.Url.Contains("dotnet")` | `b.url.contains("dotnet")` |
@@ -73,7 +74,7 @@ impl From<Member> for ExpressionNode {
 }
 
 /// `System.Linq.Expressions.MemberExpression`: an [`Expression`] that names
-/// the property `T` of the entity `E`. `#[derive(Entity)]` makes one for every
+/// the property `T` of the element `E`. `#[derive(Entity)]` makes one for every
 /// property, so `|b| b.url` can say which property is meant.
 pub type MemberExpression<E, T> = Expression<E, T, Member>;
 
@@ -105,8 +106,23 @@ impl<E, T: PropertyValue> Expression<E, T> {
 }
 
 impl<E, T> Expression<E, T> {
-    fn from_node(node: ExpressionNode) -> Self {
+    pub(super) fn from_node(node: ExpressionNode) -> Self {
         Self { node, _types: PhantomData }
+    }
+
+    /// `test ? if_true : if_false`
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # #[derive(Entity)]
+    /// # struct Blog { blog_id: i32, rating: Option<i32> }
+    /// # fn example(blogs: &DbSet<Blog>) {
+    /// let grades: Queryable<String> =
+    ///     blogs.select(|b| Expression::condition(b.rating.gt(3), "good", "not so good"));
+    /// # }
+    /// ```
+    pub fn condition(test: impl Operand<E, bool>, if_true: impl Operand<E, T>, if_false: impl Operand<E, T>) -> Self {
+        Self::from_node(ExpressionNode::conditional(test.into_node(), if_true.into_node(), if_false.into_node()))
     }
 
     fn binary(operator: BinaryOperator, left: impl Into<ExpressionNode>, right: ExpressionNode) -> Self {

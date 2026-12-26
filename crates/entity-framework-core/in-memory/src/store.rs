@@ -101,8 +101,13 @@ impl Store {
                 let row = table.and_then(|t| Some(t.rows[t.by_key.get(key)?].clone()));
                 Ok(row.into_iter().collect())
             }
-            None => query::run(query, table.into_iter().flat_map(|t| t.rows.values())),
+            None => query::run(query, self),
         }
+    }
+
+    /// The rows of a table, in the order they were added.
+    pub(crate) fn rows(&self, entity_type: &EntityType) -> impl Iterator<Item = &Row> {
+        self.tables.get(entity_type.full_name()).into_iter().flat_map(|t| t.rows.values())
     }
 
     /// `InMemoryIntegerValueGenerator.Next`

@@ -230,7 +230,7 @@ fn unique_name(name: &str, max_length: Option<usize>, names: &mut HashSet<String
 }
 
 /// `Uniquifier.Truncate`
-fn truncate(name: &str, max_length: Option<usize>, number: Option<u32>) -> String {
+pub(crate) fn truncate(name: &str, max_length: Option<usize>, number: Option<u32>) -> String {
     let number = number.map_or_else(String::new, |n| n.to_string());
     match max_length {
         Some(max) if name.len() + number.len() > max => {

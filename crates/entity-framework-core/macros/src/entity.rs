@@ -1,7 +1,7 @@
 //! `#[derive(Entity)]`
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -63,10 +63,25 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             return Err(syn::Error::new_spanned(key, "a `#[keyless]` entity can't have a key"));
         }
     }
-    let name = &input.ident;
+    let (name, struct_vis) = (&input.ident, &input.vis);
     let name_text = name.unraw().to_string();
     let members = format_ident!("{}Properties", name.unraw());
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    // The members also name the element of the query that they are used in.
+    let mut member_generics = input.generics.clone();
+    member_generics.params.push(syn::parse_quote!(__Scope));
+    let (member_impl_generics, member_ty_generics, _) = member_generics.split_for_impl();
+    let scoped = |scope: TokenStream| {
+        let arguments = input.generics.params.iter().map(|p| match p {
+            syn::GenericParam::Type(p) => p.ident.to_token_stream(),
+            syn::GenericParam::Const(p) => p.ident.to_token_stream(),
+            syn::GenericParam::Lifetime(p) => p.lifetime.to_token_stream(),
+        });
+        quote!(#members<#(#arguments,)* #scope>)
+    };
+    let own_members = scoped(quote!(Self));
+    let other_members = scoped(quote!(__S));
+    let property_count = properties.len();
     let index: Vec<usize> = (0..properties.len()).collect();
     let ident: Vec<_> = properties.iter().map(|p| p.ident).collect();
     let vis: Vec<_> = properties.iter().map(|p| p.vis).collect();
@@ -114,31 +129,77 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         const _: () = {
             #[doc = #members_doc]
             #[allow(dead_code, missing_docs)]
-            pub struct #members #impl_generics #where_clause {
-                #(#vis #ident: #krate::MemberExpression<#name #ty_generics, #ty>,)*
-                #(#navigation_vis #navigation_ident:
-                    #krate::NavigationExpression<#name #ty_generics, #navigation_ty>,)*
-                __entity: ::core::marker::PhantomData<fn() -> #name #ty_generics>,
+            #struct_vis struct #members #member_impl_generics #where_clause {
+                #(#vis #ident: #krate::MemberExpression<__Scope, #ty>,)*
+                #(#navigation_vis #navigation_ident: #krate::NavigationExpression<__Scope, #navigation_ty>,)*
+                __offset: usize,
+                __types: ::core::marker::PhantomData<fn(&__Scope) -> #name #ty_generics>,
             }
 
-            impl #impl_generics ::core::clone::Clone for #members #ty_generics #where_clause {
+            impl #member_impl_generics ::core::clone::Clone for #members #member_ty_generics #where_clause {
                 fn clone(&self) -> Self {
                     *self
                 }
             }
 
-            impl #impl_generics ::core::marker::Copy for #members #ty_generics #where_clause {}
+            impl #member_impl_generics ::core::marker::Copy for #members #member_ty_generics #where_clause {}
 
-            impl #impl_generics #krate::Entity for #name #ty_generics #where_clause {
-                type Properties = #members #ty_generics;
+            impl #member_impl_generics #krate::query::Projection<__Scope> for #members #member_ty_generics
+            #where_clause
+            {
+                type Element = #name #ty_generics;
 
-                fn properties() -> Self::Properties {
+                fn append_nodes(self, nodes: &mut ::std::vec::Vec<#krate::query::ExpressionNode>) {
+                    nodes.extend((0..#property_count).map(|i| {
+                        #krate::query::ExpressionNode::Property(self.__offset + i)
+                    }));
+                }
+            }
+
+            impl #impl_generics #krate::query::QueryElement for #name #ty_generics #where_clause {
+                type Expressions<__S> = #other_members;
+
+                fn expressions<__S>(offset: &mut usize) -> Self::Expressions<__S> {
+                    let first = *offset;
+                    *offset += #property_count;
                     #members {
-                        #(#ident: #krate::MemberExpression::new(#index, #property_name),)*
+                        #(#ident: #krate::MemberExpression::new(first + #index, #property_name),)*
                         #(#navigation_ident:
                             #krate::NavigationExpression::new(#navigation_index, #navigation_name),)*
-                        __entity: ::core::marker::PhantomData,
+                        __offset: first,
+                        __types: ::core::marker::PhantomData,
                     }
+                }
+            }
+
+            impl #impl_generics #krate::query::QueryResult for #name #ty_generics #where_clause {
+                type TrackedResult = #krate::Tracked<Self>;
+                type UntrackedResult = Self;
+
+                fn layout(
+                    model: &#krate::metadata::Model,
+                ) -> #krate::__private::Result<#krate::__private::Layout> {
+                    #krate::__private::entity_layout::<Self>(model)
+                }
+
+                fn read_tracked(
+                    rows: #krate::__private::Rows<'_>,
+                ) -> #krate::__private::Result<::std::vec::Vec<#krate::Tracked<Self>>> {
+                    rows.tracked_entities()
+                }
+
+                fn read_untracked(
+                    rows: #krate::__private::Rows<'_>,
+                ) -> #krate::__private::Result<::std::vec::Vec<Self>> {
+                    rows.entities()
+                }
+            }
+
+            impl #impl_generics #krate::Entity for #name #ty_generics #where_clause {
+                type Properties = #own_members;
+
+                fn properties() -> Self::Properties {
+                    <Self as #krate::query::QueryElement>::expressions(&mut 0)
                 }
 
                 fn definition() -> #krate::metadata::EntityDefinition {
