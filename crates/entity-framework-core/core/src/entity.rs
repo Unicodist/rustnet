@@ -2,6 +2,7 @@
 
 use std::any::{Any, TypeId};
 use std::fmt;
+use std::ops::Range;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use hashbrown::HashSet;
 use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use rustnet_system::{Exception, Result};
 
+use crate::complex_type::{ComplexField, ComplexType};
 use crate::metadata::EntityDefinition;
 use crate::navigation::{AnyTracked, LinkChange, NavigationValue, NoNavigation, Snapshot};
 use crate::property_set::PropertySet;
@@ -42,6 +44,7 @@ use crate::value::{DbValue, PropertyValue};
 /// | `[Keyless]` | `#[keyless]` on the struct: its rows can only be read |
 /// | `[Index("Url", IsUnique = true)]` | `#[index(url, is_unique = true)]` on the struct; also `name = "..."`, `is_descending(true, false)` and `all_descending = true` |
 /// | `[NotMapped]` | `#[not_mapped]`; the field gets its `Default` when an entity is read |
+/// | `[ComplexType]`, `.ComplexProperty(o => o.Address)` | `#[complex_property]` on a field whose type has [`#[derive(ComplexType)]`](trait@crate::ComplexType) |
 /// | `[DatabaseGenerated(DatabaseGeneratedOption.Identity)]` | `#[database_generated(identity)]`, `(computed)` or `(none)` |
 /// | `[ConcurrencyCheck]` | `#[concurrency_check]` |
 /// | `[Timestamp]` | `#[timestamp]` |
@@ -248,6 +251,18 @@ pub trait Entity:
     /// Creates an entity from the values of its properties, in order.
     fn from_values(values: &[DbValue]) -> Result<Self>;
 
+    /// The properties of the complex property that `index` belongs to.
+    #[doc(hidden)]
+    fn complex_property(_index: usize) -> Option<Range<usize>> {
+        None
+    }
+
+    /// Sets the complex property that starts at `first`.
+    #[doc(hidden)]
+    fn set_complex_property(&mut self, first: usize, _values: &[DbValue]) -> Result<()> {
+        no_complex_property::<Self>(first)
+    }
+
     /// The navigation at `index`.
     #[doc(hidden)]
     fn navigation(&self, index: usize) -> &dyn NavigationValue {
@@ -352,10 +367,24 @@ pub fn no_navigation_mut<'a, T: Entity>(index: usize) -> &'a mut dyn NavigationV
     Box::leak(Box::new(NoNavigation))
 }
 
+#[doc(hidden)]
+pub fn no_complex_property<T: Entity>(first: usize) -> Result<()> {
+    check_index::<T>("complex property", first, 0);
+    Ok(())
+}
+
 fn check_index<T>(kind: &str, index: usize, count: usize) {
     if index >= count {
         panic!("'{}' has no {kind} with index {index}", crate::errors::short_name(std::any::type_name::<T>()));
     }
+}
+
+/// Sets one value of a complex property; used by the derive.
+#[doc(hidden)]
+pub fn set_complex_value<F: ComplexField>(field: &mut F, index: usize, value: &DbValue) -> Result<()> {
+    let mut values: Vec<_> = (0..F::Type::COUNT).map(|i| field.get_value(i)).collect();
+    values[index].clone_from(value);
+    field.set_values(&values)
 }
 
 /// The index of a property, and of nothing else; used by the derive.
@@ -789,10 +818,21 @@ impl<T: Entity> EntityCell for RwLock<T> {
 
     fn set_values(&self, values: &mut dyn Iterator<Item = (usize, &DbValue)>) -> Result<()> {
         let mut entity = self.try_write_for(BORROW_TIMEOUT).ok_or_else(borrowed::<T>)?;
+        // All values of a complex property at once: a part of them isn't enough
+        // for one that is null.
+        let mut complex: Vec<(Range<usize>, Vec<DbValue>)> = Vec::new();
         for (index, value) in values {
-            entity.set_value(index, value)?;
+            let Some(range) = T::complex_property(index) else {
+                entity.set_value(index, value)?;
+                continue;
+            };
+            let position = complex.iter().position(|(r, _)| *r == range).unwrap_or_else(|| {
+                complex.push((range.clone(), range.clone().map(|i| entity.get_value(i)).collect()));
+                complex.len() - 1
+            });
+            complex[position].1[index - range.start].clone_from(value);
         }
-        Ok(())
+        complex.into_iter().try_for_each(|(range, values)| entity.set_complex_property(range.start, &values))
     }
 
     fn detect_changes(&self, original: &[DbValue], changed: &mut PropertySet) -> Result<()> {

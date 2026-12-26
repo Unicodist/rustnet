@@ -2,28 +2,40 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::sync::Arc;
 
 use rustnet_system::{Exception, Result};
 
+use super::complex::{ComplexOperand, ComplexPropertyExpression};
 use super::conversion::translate_setters;
 use super::element::{QueryElement, QueryResult};
 use super::expression::MemberExpression;
-use super::node::ExpressionNode;
+use super::node::{ExpressionNode, UnaryOperator};
 use super::operand::Operand;
 use super::queryable::Queryable;
+use crate::complex_type::ComplexField;
 use crate::entity::Entity;
 use crate::metadata::EntityType;
 use crate::storage::{ExecuteTarget, JoinKind, PropertySetter, Query, QueryOperator, balance};
+use crate::value::DbValue;
 
 /// `UpdateSettersBuilder<T>`: what the lambda of
 /// [`execute_update_async`](Queryable::execute_update_async) gets, to say which
 /// properties change.
 #[must_use = "return the builder from the lambda"]
 pub struct UpdateSettersBuilder<T> {
-    /// The column of the row that is set, its name and the value.
-    setters: Vec<(usize, &'static str, ExpressionNode)>,
+    setters: Vec<Setter>,
     _element: PhantomData<fn() -> T>,
+}
+
+struct Setter {
+    /// The column of the row that is set.
+    column: usize,
+    name: &'static str,
+    value: ExpressionNode,
+    /// The columns of the complex property that is set, if this is one of them.
+    whole: Range<usize>,
 }
 
 impl<T: QueryElement> UpdateSettersBuilder<T> {
@@ -48,20 +60,78 @@ impl<T: QueryElement> UpdateSettersBuilder<T> {
         self.set(property, value(T::expressions(&mut 0)).into_node())
     }
 
+    /// `SetProperty(o => o.Address, address)`: sets all columns of a
+    /// [complex property](trait@crate::ComplexType), except for those that the
+    /// database computes.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # use rustnet_system::Result;
+    /// # #[derive(ComplexType)]
+    /// # struct Address { street: String, city: String }
+    /// # #[derive(Entity)]
+    /// # struct Order { id: i32, #[complex_property] ship_to: Address, #[complex_property] bill_to: Option<Address> }
+    /// async fn move_all(orders: &DbSet<Order>, address: &Address) -> Result<usize> {
+    ///     let update = orders.execute_update_async(|s| {
+    ///         s.set_complex_property(|o| o.ship_to, address).set_complex_property(|o| o.bill_to, None)
+    ///     });
+    ///     update.await
+    /// }
+    /// ```
+    pub fn set_complex_property<F: ComplexPropertyExpression<T>>(
+        self,
+        property: impl FnOnce(T::Expressions<T>) -> F,
+        value: impl ComplexOperand<T, F::Value>,
+    ) -> Self {
+        self.set_all(property, value.into_nodes())
+    }
+
+    /// `SetProperty(o => o.BillingAddress, o => o.ShippingAddress)`: sets a
+    /// complex property to another one of the row.
+    pub fn set_complex_property_with<F: ComplexPropertyExpression<T>, O: ComplexOperand<T, F::Value>>(
+        self,
+        property: impl FnOnce(T::Expressions<T>) -> F,
+        value: impl FnOnce(T::Expressions<T>) -> O,
+    ) -> Self {
+        self.set_all(property, value(T::expressions(&mut 0)).into_nodes())
+    }
+
+    fn set_all<F: ComplexPropertyExpression<T>>(
+        mut self,
+        property: impl FnOnce(T::Expressions<T>) -> F,
+        values: Option<Vec<ExpressionNode>>,
+    ) -> Self {
+        let first = property(T::expressions(&mut 0)).first_column();
+        let values = values.unwrap_or_else(|| {
+            let mut nodes = Vec::new();
+            F::Value::append_constants(None, &mut nodes);
+            nodes
+        });
+        let whole = first..first + values.len();
+        let setters = values.into_iter().enumerate().map(|(i, value)| Setter {
+            column: first + i,
+            name: "a complex property",
+            value,
+            whole: whole.clone(),
+        });
+        self.setters.extend(setters);
+        self
+    }
+
     fn set<V>(
         mut self,
         property: impl FnOnce(T::Expressions<T>) -> MemberExpression<T, V>,
         value: ExpressionNode,
     ) -> Self {
         let property = property(T::expressions(&mut 0));
-        self.setters.push((property.index(), property.name(), value));
+        self.setters.push(Setter { column: property.index(), name: property.name(), value, whole: 0..0 });
         self
     }
 }
 
 impl<T> fmt::Debug for UpdateSettersBuilder<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.setters.iter().map(|(_, name, _)| name)).finish()
+        f.debug_list().entries(self.setters.iter().map(|setter| setter.name)).finish()
     }
 }
 
@@ -112,6 +182,9 @@ impl<T: QueryResult, M> Queryable<T, M> {
     /// }
     /// ```
     ///
+    /// A property of an optional [complex property](trait@crate::ComplexType) is
+    /// only set in the rows where that isn't null.
+    ///
     /// If a row has several partners in a join, the database chooses one.
     pub async fn execute_update_async(
         &self,
@@ -119,16 +192,18 @@ impl<T: QueryResult, M> Queryable<T, M> {
     ) -> Result<usize> {
         let setters = set_property_calls(UpdateSettersBuilder { setters: Vec::new(), _element: PhantomData }).setters;
         self.check_context()?;
-        let Some((column, name, _)) = setters.first() else {
-            // CoreStrings.NoSetPropertyInvocation
-            return Err(Exception::invalid_operation(
+        // CoreStrings.NoSetPropertyInvocation
+        let nothing = || {
+            Exception::invalid_operation(
                 "An 'execute_update_async' call must specify at least one 'set_property' invocation, to indicate the \
                  properties to be updated.",
-            ));
+            )
         };
+        let Setter { column, name, .. } = setters.first().ok_or_else(nothing)?;
         let first = origin(&self.query, *column).ok_or_else(|| invalid_property(name))?;
         let mut properties = Vec::with_capacity(setters.len());
-        for (column, name, value) in &setters {
+        let mut guards = Vec::with_capacity(setters.len());
+        for Setter { column, name, value, whole } in &setters {
             let origin = origin(&self.query, *column).ok_or_else(|| invalid_property(name))?;
             if origin.path != first.path {
                 // RelationalStrings.MultipleTablesInExecuteUpdate
@@ -139,16 +214,79 @@ impl<T: QueryResult, M> Queryable<T, M> {
                     origin.name()
                 )));
             }
+            // The database computes these, such as a row version.
+            let property = &origin.entity_type.properties[origin.property];
+            if !whole.is_empty() && property.value_generated.for_update() {
+                continue;
+            }
+            // The value of the complex property would say something else about null.
+            if setters.iter().filter(|s| s.column == *column).any(|s| s.whole != *whole) {
+                return Err(Exception::invalid_operation(format!(
+                    "The property '{}' is set twice, by itself and with its complex property. Change the value that \
+                     'set_complex_property' gets instead.",
+                    origin.name()
+                )));
+            }
+            guards.push(self.null_markers(&origin, *column, whole)?);
+            let is_null = |node: &ExpressionNode| matches!(node, ExpressionNode::Constant(value, _) if value.is_null());
+            // A null value of the complex property sets its marker to null, too.
+            let is_whole_null = || {
+                let markers = property.null_markers.iter().filter_map(|m| (m + column).checked_sub(origin.property));
+                let mut markers = markers.filter(|marker| whole.contains(marker));
+                markers.any(|marker| setters.iter().any(|s| s.column == marker && is_null(&s.value)))
+            };
+            if property.is_required && !property.null_markers.is_empty() && is_null(value) && !is_whole_null() {
+                return Err(Exception::invalid_operation(format!(
+                    "The property '{}' is required, so 'execute_update_async' cannot set it to null.",
+                    origin.name()
+                )));
+            }
             let mut value = value.clone();
             balance(&mut value)?;
             properties.push(PropertySetter { property: origin.property, value });
         }
+        if properties.is_empty() {
+            return Err(nothing());
+        }
         let (mut query, target) = self.target(*column, &first)?;
         let values = properties.iter_mut().map(|s| (&target.entity_type, s.property, &mut s.value));
         translate_setters(&mut query, values)?;
+        for (setter, markers) in properties.iter_mut().zip(guards) {
+            for marker in markers {
+                let is_null = ExpressionNode::unary(UnaryOperator::IsNull, ExpressionNode::Property(marker));
+                let null =
+                    ExpressionNode::Constant(DbValue::Null, target.entity_type.properties[setter.property].db_type());
+                setter.value = ExpressionNode::conditional(is_null, null, setter.value.clone());
+            }
+        }
         self.context
             .execute(&self.token, |database, token| database.execute_update(&query, &target, &properties, token))
             .await
+    }
+
+    /// The columns that are null in rows where a complex property around the one
+    /// that `column` belongs to is null. It stays so, because one value isn't
+    /// enough for it. `whole` are the columns that are set together.
+    fn null_markers(&self, origin: &Origin<'_>, column: usize, whole: &Range<usize>) -> Result<Vec<usize>> {
+        let width = width_before(&self.query, self.query.operators.len());
+        let find = |marker: &usize| {
+            // It is where it is in the entity, unless there was a `select`.
+            let near = (marker + column).checked_sub(origin.property).filter(|column| *column < width);
+            near.into_iter().chain(0..width).find(|candidate| {
+                self::origin(&self.query, *candidate).is_some_and(|o| o.path == origin.path && o.property == *marker)
+            })
+        };
+        let property = &origin.entity_type.properties[origin.property];
+        let columns = property.null_markers.iter().map(|marker| {
+            find(marker).ok_or_else(|| {
+                Exception::invalid_operation(format!(
+                    "The property '{}' cannot be set, because the query doesn't say whether the complex property that \
+                     it belongs to is null. Call 'execute_update_async' before 'select'.",
+                    origin.name()
+                ))
+            })
+        });
+        Ok(columns.collect::<Result<Vec<_>>>()?.into_iter().filter(|marker| !whole.contains(marker)).collect())
     }
 
     fn target(&self, column: usize, origin: &Origin<'_>) -> Result<(Query, ExecuteTarget)> {

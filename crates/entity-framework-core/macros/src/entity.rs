@@ -9,24 +9,93 @@ use syn::{Attribute, DeriveInput, Field, Ident, LitBool, LitInt, LitStr, Path, T
 
 use crate::{crate_path, last_segment, named_fields};
 
-struct Property<'a> {
-    ident: &'a Ident,
-    vis: &'a Visibility,
-    ty: &'a Type,
-    name: String,
+pub(crate) struct Property<'a> {
+    pub(crate) ident: &'a Ident,
+    pub(crate) vis: &'a Visibility,
+    pub(crate) ty: &'a Type,
+    pub(crate) name: String,
     /// Calls on `PropertyDefinition`.
     config: TokenStream,
+}
+
+impl Property<'_> {
+    /// Spanned to the type, so that a type that isn't a `PropertyValue` is
+    /// reported at the field.
+    pub(crate) fn definition(&self, krate: &Path) -> TokenStream {
+        let Self { ty, name, config, .. } = self;
+        quote_spanned!(ty.span()=> #krate::metadata::PropertyDefinition::new::<#ty>(#name) #config)
+    }
+}
+
+/// The fields with `#[complex_property]`. Their properties come after the others
+/// that the struct has.
+pub(crate) struct ComplexProperties<'a> {
+    pub(crate) ident: Vec<&'a Ident>,
+    pub(crate) vis: Vec<&'a Visibility>,
+    pub(crate) ty: Vec<&'a Type>,
+    name: Vec<String>,
+}
+
+impl<'a> ComplexProperties<'a> {
+    pub(crate) fn new() -> Self {
+        Self { ident: Vec::new(), vis: Vec::new(), ty: Vec::new(), name: Vec::new() }
+    }
+
+    /// Adds the field if it has the attribute.
+    pub(crate) fn add(&mut self, field: &'a Field, ident: &'a Ident) -> syn::Result<bool> {
+        let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("complex_property")) else { return Ok(false) };
+        attr.meta.require_path_only()?;
+        let names = PROPERTY_ATTRIBUTES.iter().chain(&NAVIGATION_ATTRIBUTES).chain(&["not_mapped", "base"]);
+        if let Some(other) = field.attrs.iter().find(|a| names.clone().any(|name| a.path().is_ident(name))) {
+            return Err(syn::Error::new_spanned(
+                other,
+                "a `#[complex_property]` has no mapping of its own: use this attribute on the fields of its type, or \
+                 `complex_property` in `on_model_creating`",
+            ));
+        }
+        self.ident.push(ident);
+        self.vis.push(&field.vis);
+        self.ty.push(&field.ty);
+        self.name.push(ident.unraw().to_string());
+        Ok(true)
+    }
+
+    /// How many properties they have.
+    pub(crate) fn count(&self, krate: &Path) -> TokenStream {
+        let types = &self.ty;
+        quote!(0 #(+ <<#types as #krate::ComplexField>::Type as #krate::ComplexType>::COUNT)*)
+    }
+
+    /// The first property of each, if those of all start at `start`.
+    pub(crate) fn first(&self, start: &TokenStream, krate: &Path) -> Vec<TokenStream> {
+        (0..self.ty.len())
+            .map(|position| {
+                let before = &self.ty[..position];
+                quote!((#start #(+ <<#before as #krate::ComplexField>::Type as #krate::ComplexType>::COUNT)*))
+            })
+            .collect()
+    }
+
+    /// Calls on `EntityDefinition` or `ComplexTypeDefinition`.
+    pub(crate) fn definitions(&self) -> TokenStream {
+        let calls = self
+            .ty
+            .iter()
+            .zip(&self.name)
+            .map(|(ty, name)| quote_spanned!(ty.span()=> .complex_property::<#ty>(#name)));
+        quote!(#(#calls)*)
+    }
 }
 
 /// A field that refers to other entities. The fields are those of a property.
 struct Navigation<'a>(Property<'a>);
 
-const PROPERTY_ATTRIBUTES: [&str; 8] =
+pub(crate) const PROPERTY_ATTRIBUTES: [&str; 8] =
     ["key", "column", "required", "max_length", "precision", "database_generated", "concurrency_check", "timestamp"];
-const NAVIGATION_ATTRIBUTES: [&str; 4] = ["foreign_key", "inverse_property", "delete_behavior", "required"];
+pub(crate) const NAVIGATION_ATTRIBUTES: [&str; 4] = ["foreign_key", "inverse_property", "delete_behavior", "required"];
 
 /// Whether the type is `Reference<T>` or `Collection<T>`.
-fn is_navigation(ty: &Type) -> bool {
+pub(crate) fn is_navigation(ty: &Type) -> bool {
     last_segment(ty).is_some_and(|s| (s.ident == "Reference" || s.ident == "Collection") && !s.arguments.is_empty())
 }
 
@@ -39,11 +108,14 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let mut properties = Vec::new();
     let mut navigations = Vec::new();
+    let mut complex = ComplexProperties::new();
     let mut not_mapped = Vec::new();
     let mut base = None;
     for field in &fields.named {
         let ident = field.ident.as_ref().expect("fields are named");
-        if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("base")) {
+        if complex.add(field, ident)? {
+            // It is done.
+        } else if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("base")) {
             attr.meta.require_path_only()?;
             let names = PROPERTY_ATTRIBUTES.iter().chain(&NAVIGATION_ATTRIBUTES).chain(&["not_mapped"]);
             if let Some(other) = field.attrs.iter().find(|a| names.clone().any(|name| a.path().is_ident(name))) {
@@ -79,7 +151,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         ));
     }
     let table = table(&input.attrs)?;
-    let indexes = indexes(&input.attrs, &properties, base.is_some(), &krate)?;
+    let indexes = indexes(&input.attrs, &properties, &complex, base.is_some(), &krate)?;
     if input.attrs.iter().any(|a| a.path().is_ident("keyless")) {
         let mut attributes = fields.named.iter().flat_map(|f| &f.attrs);
         if let Some(key) = attributes.find(|a| a.path().is_ident("key")) {
@@ -104,14 +176,17 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     };
     let own_members = scoped(quote!(Self));
     let other_members = scoped(quote!(__S));
-    let property_count = properties.len();
+    let property_count = {
+        let (scalar, complex) = (properties.len(), complex.count(&krate));
+        quote!(#scalar + #complex)
+    };
     let entity = quote!(<Self as #krate::Entity>);
     let base_ident = base.map(|(ident, ..)| ident);
     let base_type = base.map(|(.., ty)| ty);
     let base_member =
         base.map(|(ident, vis, ty)| quote!(#vis #ident: <#ty as #krate::query::QueryElement>::Expressions<__Scope>,));
     let Hierarchy { items: hierarchy, impls: hierarchy_impls } =
-        hierarchy(&input, base_ident, base_type, &derived, property_count, navigations.len(), &krate);
+        hierarchy(&input, base_ident, base_type, &derived, &property_count, navigations.len(), &krate);
     let definition_calls = {
         let is_abstract = is_abstract.map(|_| quote!(.is_abstract()));
         // Spanned to the type, which may not have the right `#[base]`.
@@ -180,11 +255,49 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let vis: Vec<_> = properties.iter().map(|p| p.vis).collect();
     let ty: Vec<_> = properties.iter().map(|p| p.ty).collect();
     let property_name: Vec<_> = properties.iter().map(|p| &p.name).collect();
-    // Spanned to the type, so that a type that isn't a `PropertyValue` is
-    // reported at the field.
-    let definitions = properties.iter().map(|p| {
-        let Property { ty, name, config, .. } = p;
-        quote_spanned!(ty.span()=> #krate::metadata::PropertyDefinition::new::<#ty>(#name) #config)
+    let definitions = properties.iter().map(|p| p.definition(&krate));
+    let complex_definitions = complex.definitions();
+    let complex_first = {
+        let count = properties.len();
+        complex.first(&quote!(#entity::START.properties + #count), &krate)
+    };
+    let ComplexProperties { ident: complex_ident, vis: complex_vis, ty: complex_ty, .. } = &complex;
+    let complex_access = (!complex_ty.is_empty() || base.is_some()).then(|| {
+        let (other_range, set_other) = match base_ident {
+            Some(base) => (
+                quote!(<#base_type as #krate::Entity>::complex_property(index)),
+                quote!(#krate::Entity::set_complex_property(&mut self.#base, first, values)),
+            ),
+            None => {
+                (quote!(::core::option::Option::None), quote!(#krate::__private::no_complex_property::<Self>(first)))
+            }
+        };
+        quote! {
+            fn complex_property(index: usize) -> ::core::option::Option<::core::ops::Range<usize>> {
+                #(
+                    if let ::core::option::Option::Some(position) =
+                        #krate::__private::position_in::<#complex_ty>(index, #complex_first)
+                    {
+                        let count = <<#complex_ty as #krate::ComplexField>::Type as #krate::ComplexType>::COUNT;
+                        return ::core::option::Option::Some(index - position..index - position + count);
+                    }
+                )*
+                #other_range
+            }
+
+            fn set_complex_property(
+                &mut self,
+                first: usize,
+                values: &[#krate::DbValue],
+            ) -> #krate::__private::Result<()> {
+                #(
+                    if first == #complex_first {
+                        return #krate::ComplexField::set_values(&mut self.#complex_ident, values);
+                    }
+                )*
+                #set_other
+            }
+        }
     });
     let navigation_definitions = navigations.iter().map(|Navigation(n)| {
         let Property { ty, name, config, .. } = n;
@@ -222,6 +335,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             #struct_vis struct #members #member_impl_generics #where_clause {
                 #base_member
                 #(#vis #ident: #krate::MemberExpression<__Scope, #ty>,)*
+                #(#complex_vis #complex_ident: <#complex_ty as #krate::ComplexField>::Expressions<__Scope>,)*
                 #(#navigation_vis #navigation_ident: #krate::NavigationExpression<__Scope, #navigation_ty>,)*
                 __offset: usize,
                 __types: ::core::marker::PhantomData<fn(&__Scope) -> #name #ty_generics>,
@@ -262,6 +376,8 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                         #base_expressions
                         #(#ident: #krate::MemberExpression::new(
                             first + #entity::START.properties + #index, #property_name),)*
+                        #(#complex_ident:
+                            <#complex_ty as #krate::ComplexField>::expressions(first + #complex_first),)*
                         #(#navigation_ident: #krate::NavigationExpression::new(
                             #entity::START.navigations + #navigation_index, #navigation_name),)*
                         __offset: first,
@@ -303,6 +419,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
                 fn definition() -> #krate::metadata::EntityDefinition {
                     #krate::metadata::EntityDefinition::new(#name_text, ::std::vec![#(#definitions),*])
+                        #complex_definitions
                         .navigations(::std::vec![#(#navigation_definitions),*])
                         .indexes(::std::vec![#(#indexes),*])
                         #table
@@ -310,11 +427,21 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
 
                 #navigation_access
+                #complex_access
 
                 fn get_value(&self, index: usize) -> #krate::DbValue {
                     match index.wrapping_sub(#entity::START.properties) {
                         #(#index => <#ty as #krate::PropertyValue>::to_db_value(&self.#ident),)*
-                        _ => #other_value,
+                        _ => {
+                            #(
+                                if let ::core::option::Option::Some(index) =
+                                    #krate::__private::position_in::<#complex_ty>(index, #complex_first)
+                                {
+                                    return #krate::ComplexField::get_value(&self.#complex_ident, index);
+                                }
+                            )*
+                            #other_value
+                        }
                     }
                 }
 
@@ -324,7 +451,17 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                         #(#index => {
                             self.#ident = #krate::__private::convert_property(value, #name_text, #property_name)?;
                         })*
-                        _ => #set_other_value,
+                        _ => {
+                            #(
+                                if let ::core::option::Option::Some(index) =
+                                    #krate::__private::position_in::<#complex_ty>(index, #complex_first)
+                                {
+                                    return #krate::__private::set_complex_value(
+                                        &mut self.#complex_ident, index, value);
+                                }
+                            )*
+                            #set_other_value
+                        }
                     }
                     #[allow(unreachable_code)]
                     ::core::result::Result::Ok(())
@@ -339,6 +476,8 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                             changed.insert(index);
                         }
                     )*
+                    #(#krate::ComplexField::detect_changes(
+                        &self.#complex_ident, original, #complex_first, changed);)*
                 }
 
                 #[allow(unused_variables)]
@@ -347,6 +486,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                         #read_base
                         #(#ident: #krate::__private::read_property(
                             values, #entity::START.properties + #index, #name_text, #property_name)?,)*
+                        #(#complex_ident: #krate::__private::read_complex(values, #complex_first)?,)*
                         #(#navigation_ident: ::core::default::Default::default(),)*
                         #(#not_mapped: ::core::default::Default::default(),)*
                     })
@@ -424,7 +564,7 @@ fn hierarchy(
     base: Option<&Ident>,
     base_type: Option<&Type>,
     derived: &[Type],
-    properties: usize,
+    properties: &TokenStream,
     navigations: usize,
     krate: &Path,
 ) -> Hierarchy {
@@ -566,6 +706,7 @@ fn table(attrs: &[Attribute]) -> syn::Result<TokenStream> {
 fn indexes(
     attrs: &[Attribute],
     properties: &[Property<'_>],
+    complex: &ComplexProperties<'_>,
     is_derived: bool,
     krate: &Path,
 ) -> syn::Result<Vec<TokenStream>> {
@@ -613,6 +754,13 @@ fn indexes(
                 } else {
                     let name = ident.unraw().to_string();
                     // The base type can have it, too. Then the compiler checks it.
+                    if complex.name.contains(&name) {
+                        return Err(syn::Error::new_spanned(
+                            ident,
+                            "an index can't have a complex property. For one of its properties, call `has_index` in \
+                             `on_model_creating`",
+                        ));
+                    }
                     if !is_derived && !properties.iter().any(|p| p.name == name) {
                         return Err(syn::Error::new_spanned(ident, format!("there is no property `{name}`")));
                     }
@@ -666,7 +814,7 @@ fn column(input: syn::parse::ParseStream) -> syn::Result<(Option<LitStr>, Option
     Ok((name, Some(type_name)))
 }
 
-fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result<Property<'a>> {
+pub(crate) fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result<Property<'a>> {
     let mut config = TokenStream::new();
     for attr in &field.attrs {
         let path = attr.path();
@@ -720,6 +868,8 @@ fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result
             return Err(syn::Error::new_spanned(attr, "`#[keyless]` belongs on the struct"));
         } else if path.is_ident("table") {
             return Err(syn::Error::new_spanned(attr, "`#[table]` belongs on the struct"));
+        } else if path.is_ident("complex_type") {
+            return Err(syn::Error::new_spanned(attr, "use `#[complex_property]` on the field"));
         } else if path.is_ident("derived") {
             return Err(syn::Error::new_spanned(attr, "`#[derived(...)]` belongs on the struct"));
         } else if path.is_ident("index") {

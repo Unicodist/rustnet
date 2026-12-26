@@ -295,14 +295,19 @@
 //!   all of them. .NET has only those that something in the context refers to.
 //! - `as_no_tracking()` on a base type returns only the members of that type,
 //!   because a Rust struct can't hold a derived one.
+//! - Complex types are structs, so a query that reads them never makes two
+//!   entities share one, and `original_value()` returns a copy.
+//!   `OwnsOne(...)` in the table of the owner is a
+//!   [`#[complex_property]`](trait@ComplexType) too: it has the same columns.
 //! - `ConfigureConventions` is the part of `on_model_creating` that calls
 //!   [`ModelBuilder::properties`]; its place there makes no difference.
 //! - Not implemented yet: groups with all their elements, navigations in the
 //!   expressions of a query (`p.blog.url`; use a join), `union` and other set
 //!   operations, many-to-many relationships without an entity for the join
 //!   table, filters in `include`, alternate keys, shadow properties, tables
-//!   per type or per concrete type (TPT and TPC), owned types and interceptors.
-//!   See `ROADMAP.md`.
+//!   per type or per concrete type (TPT and TPC), owned types in a table of their
+//!   own (`OwnsOne` with `ToTable`, `OwnsMany`; use an entity with a relationship),
+//!   lists of complex types, JSON columns and interceptors. See `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -311,6 +316,7 @@
 extern crate self as rustnet_entity_framework_core;
 
 pub mod change_tracking;
+mod complex_type;
 mod context;
 #[cfg(feature = "design")]
 #[doc(hidden)]
@@ -332,6 +338,7 @@ mod value;
 pub mod value_conversion;
 
 pub use change_tracking::EntityState;
+pub use complex_type::{ComplexField, ComplexType};
 pub use context::{DatabaseFacade, DbContext, DbContextTransaction, IDbContext};
 pub use ef::EF;
 pub use entity::{Entity, IntoTracked, MemberSelection, Tracked};
@@ -350,6 +357,8 @@ pub use value::{DbType, DbValue, IntoPropertyValue, KeyValues, PropertyValue};
 
 pub(crate) use storage::UpdateEntry;
 
+/// `#[derive(ComplexType)]`: see the trait [`ComplexType`](trait@ComplexType).
+pub use rustnet_entity_framework_core_macros::ComplexType;
 /// `#[derive(DbContext)]`: see [`IDbContext`].
 pub use rustnet_entity_framework_core_macros::DbContext;
 /// `#[derive(Entity)]`: see the trait [`Entity`](trait@Entity).
@@ -392,15 +401,16 @@ pub use rustnet_entity_framework_core_macros::sql;
 
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::complex_type::{first_required, position_in, read_complex};
     pub use crate::context::{__add_set, DbContextDefaults};
     pub use crate::entity::{
-        DerivedEntity, HasDerived, Shape, convert_property, no_navigation, no_navigation_mut, no_property,
-        property_index, read_property,
+        DerivedEntity, HasDerived, Shape, convert_property, no_complex_property, no_navigation, no_navigation_mut,
+        no_property, property_index, read_property, set_complex_value,
     };
     pub use crate::navigation::NavigationValue;
     pub use crate::query::SqlQueryResult;
     pub use crate::query::{Layout, Operand, Rows, entity_layout};
-    pub use crate::query::{as_type, is_type};
+    pub use crate::query::{as_type, columns, complex_equal, complex_layout, is_type};
     pub use crate::raw_sql::SqlArgument;
     pub use crate::storage::SqlColumn;
     pub use crate::value_conversion::enum_from_db_value;

@@ -1,6 +1,7 @@
 //! The finished model.
 
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
@@ -446,7 +447,10 @@ impl EntityType {
 
     fn normalize_to(&self, db_type: DbType, index: usize, value: &mut DbValue) -> Result<()> {
         let property = &self.properties[index];
-        let is_valid = if value.is_null() { property.type_is_nullable } else { value::normalize(value, db_type) };
+        let is_valid = match value.is_null() {
+            true => property.type_is_nullable || !property.null_markers.is_empty(),
+            false => value::normalize(value, db_type),
+        };
         if is_valid {
             return Ok(());
         }
@@ -465,7 +469,7 @@ impl EntityType {
             let stored = std::mem::replace(value, DbValue::Null);
             *value = converter
                 .convert_from_provider(stored)
-                .map_err(|e| conversion_error(e, self.name, self.properties[index].name))?;
+                .map_err(|e| conversion_error(e, self.name, &self.properties[index].name))?;
         }
         self.normalize(index, value)
     }
@@ -492,13 +496,20 @@ pub(crate) fn storing_error(error: Exception, entity: &str, property: &str) -> E
 /// `IProperty`: a property and its mapping.
 #[derive(Debug, Clone)]
 pub struct Property {
-    pub(crate) name: &'static str,
+    pub(crate) name: Cow<'static, str>,
     pub(crate) index: usize,
     /// The type of the values that entities have.
     pub(crate) model_type: DbType,
     /// How they are stored, if not as they are.
     pub(crate) converter: Option<AnyValueConverter>,
     pub(crate) type_is_nullable: bool,
+    /// For each complex property around this one that can be null, the property
+    /// that is null if it is; the outermost first. Then this one is null as well,
+    /// whatever its type is.
+    pub(crate) null_markers: Vec<usize>,
+    /// Whether an entity can have null here, but not save it. The column can still
+    /// be nullable, because of a complex property that can be null.
+    pub(crate) is_required: bool,
     pub(crate) is_nullable: bool,
     pub(crate) is_key: bool,
     pub(crate) is_foreign_key: bool,
@@ -521,9 +532,11 @@ pub struct Property {
 }
 
 impl Property {
-    /// `Name`: the name of the field.
+    /// `Name`: the name of the field. For a property of a
+    /// [complex type](trait@crate::ComplexType), it has the names of all fields on
+    /// the way to it: `address.city`.
     pub fn name(&self) -> &str {
-        self.name
+        &self.name
     }
 
     /// `GetIndex()`: the position in rows and value lists.
@@ -546,7 +559,7 @@ impl Property {
 
     pub(crate) fn convert_to_provider(&self, entity: &str, value: DbValue) -> Result<DbValue> {
         match &self.converter {
-            Some(converter) => converter.convert_to_provider(value).map_err(|e| storing_error(e, entity, self.name)),
+            Some(converter) => converter.convert_to_provider(value).map_err(|e| storing_error(e, entity, &self.name)),
             None => Ok(value),
         }
     }
@@ -636,6 +649,25 @@ impl Property {
             None if self.type_is_nullable => value.is_null(),
             None => value.is_default(),
         }
+    }
+
+    /// Whether an entity can't have null here, unless a complex property around
+    /// this one is null.
+    #[doc(hidden)]
+    pub fn needs_value(&self) -> bool {
+        self.is_required || !self.type_is_nullable
+    }
+
+    /// For each complex property around this one that can be null, the index of
+    /// the property that is null if it is. The outermost is the first.
+    #[doc(hidden)]
+    pub fn null_markers(&self) -> &[usize] {
+        &self.null_markers
+    }
+
+    /// Whether a complex property around this one is null in the row.
+    pub(crate) fn is_in_null(&self, values: &[DbValue]) -> bool {
+        self.null_markers.iter().any(|marker| values[*marker].is_null())
     }
 
     /// What rows that exist already can get, as it is stored, when the column is

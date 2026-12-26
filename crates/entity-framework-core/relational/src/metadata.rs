@@ -80,6 +80,7 @@ impl RelationalModel {
                 }
                 sharing.push(property);
             }
+            check_long_names(entity_type, columns.keys(), provider)?;
             tables.push(table);
         }
         let foreign_keys = model.foreign_keys().iter().map(|foreign_key| {
@@ -236,6 +237,29 @@ impl RelationalModel {
         let name = format!("FK_{}_{}_{}", table.name(), principal.name(), constraint.columns.join("_"));
         unique_name(&name, provider.max_identifier_length(), names)
     }
+}
+
+/// The names of columns aren't shortened, because the application may use them in
+/// SQL. The database ignores the end of a name that is too long for it.
+fn check_long_names<'a>(
+    entity_type: &EntityType,
+    columns: impl Iterator<Item = &'a String>,
+    provider: &dyn IRelationalProvider,
+) -> Result<()> {
+    let Some(max_length) = provider.max_identifier_length() else { return Ok(()) };
+    let mut names = HashMap::new();
+    for column in columns {
+        let end = (0..=max_length.min(column.len())).rev().find(|end| column.is_char_boundary(*end));
+        if let Some(other) = names.insert(&column[..end.unwrap_or(0)], column) {
+            let (first, second) = if other < column { (other, column) } else { (column, other) };
+            return Err(Exception::invalid_operation(format!(
+                "The columns '{first}' and '{second}' of the table '{}' have the same first {max_length} bytes, and the \
+                 database doesn't look at the rest. Give one of them a shorter name with 'has_column_name'.",
+                entity_type.table_name()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// `RelationalModelValidator.ValidateSharedColumnsCompatibility`: two properties

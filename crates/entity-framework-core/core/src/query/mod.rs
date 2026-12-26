@@ -1,6 +1,7 @@
 //! `System.Linq.Expressions` and `IQueryable`: queries as data, which a
 //! provider translates or evaluates.
 
+mod complex;
 mod conversion;
 mod element;
 mod enumerable;
@@ -14,9 +15,12 @@ mod operand;
 mod queryable;
 mod values;
 
+pub use complex::{ComplexOperand, ComplexPropertyExpression, OptionalComplexExpressions};
+#[doc(hidden)]
+pub use complex::{columns, complex_equal};
 pub(crate) use element::Data;
 #[doc(hidden)]
-pub use element::{Layout, Rows, as_type, entity_layout, is_type};
+pub use element::{Layout, Rows, as_type, complex_layout, entity_layout, is_type};
 pub use element::{
     NoTracking, Optional, OptionalExpressions, Projection, QueryElement, QueryResult, QueryTrackingBehavior,
     SqlQueryResult, TrackAll,

@@ -5,6 +5,7 @@ mod code_generator;
 
 use std::sync::Arc;
 
+use rustnet_entity_framework_core::metadata::Property;
 use rustnet_extensions_logging_abstractions::{
     EventId, ILogger, ILoggerFactory, ILoggerProvider, LogLevel, LogState, LoggerScope, NullLoggerFactory, ScopeState,
 };
@@ -14,10 +15,12 @@ use serde_json::{Map, Value, json};
 
 use crate::connection::RelationalConnection;
 use crate::database::RelationalDatabase;
+use crate::metadata::{RelationalModel, Table};
 use crate::migrations::{
     DatabaseModel, INITIAL_DATABASE, MigrationDifferences, MigrationOperation, MigrationsModelDiffer, Migrator,
     TableName, contains, name, split_id,
 };
+use crate::storage::IRelationalProvider;
 
 use code_generator::{MigrationsCodeGenerator, snake_case, struct_name};
 
@@ -212,6 +215,7 @@ fn add_migration(database: &RelationalDatabase, migrator: &Migrator<'_>, argumen
     // What the database can't do is better known now.
     let mut model = source.clone();
     let mut warnings = missing_information(&source, &differences.up);
+    warnings.extend(incomplete_values(&database.model, provider, &differences.up));
     for operations in [&differences.up, &differences.down] {
         if let Err(error) = provider.generate_migration(operations, &mut model) {
             warnings.push(format!("The database can't do all of this: {}", error.message()));
@@ -299,6 +303,42 @@ fn missing_information(source: &DatabaseModel, operations: &[MigrationOperation]
                 column.name, table.name
             )
         }));
+    }
+    warnings
+}
+
+/// New columns that values of a complex property need, although they can be null
+/// because the complex property can be. No default would be right for all rows.
+fn incomplete_values(
+    model: &RelationalModel,
+    provider: &dyn IRelationalProvider,
+    operations: &[MigrationOperation],
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for entity_type in model.tables().iter().map(Table::entity_type).filter(|e| !e.is_view()) {
+        let table_name =
+            TableName { name: entity_type.table_name().into(), schema: entity_type.schema().map(Into::into) };
+        let is_new = |property: &Property| {
+            let name = provider.column_name(entity_type, property);
+            operations.iter().any(|operation| {
+                matches!(operation, MigrationOperation::AddColumn { table, column }
+                    if *table == table_name && column.name == name)
+            })
+        };
+        let properties = entity_type.properties();
+        for property in properties.iter().filter(|p| p.needs_value() && !p.has_default_value() && is_new(p)) {
+            let Some(marker) = property.null_markers().last() else { continue };
+            if properties.iter().any(|p| p.null_markers().last() == Some(marker) && !is_new(p)) {
+                let complex = properties[*marker].name().rsplit_once('.').map_or("", |(complex, _)| complex);
+                warnings.push(format!(
+                    "The new column '{}' of the table '{}' can be null, because '{complex}' can be, but a value of that \
+                     needs it. Rows that have one can't be read correctly until you set it, for example with \
+                     'migration.sql(...)'.",
+                    provider.column_name(entity_type, property),
+                    table_name.name
+                ));
+            }
+        }
     }
     warnings
 }

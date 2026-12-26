@@ -2,18 +2,20 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::sync::Arc;
 
-use rustnet_system::Result;
+use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
 use crate::change_tracking::state_manager::CurrentValues;
 use crate::change_tracking::{EntityState, PropertyValues};
+use crate::complex_type::{ComplexField, ComplexType};
 use crate::context::ContextInner;
 use crate::entity::{Entity, EntityCell, Tracked, address_of};
 use crate::errors::{check_has_key, key_read_only};
 use crate::metadata::{EntityType, Property};
-use crate::query::MemberExpression;
+use crate::query::{ComplexPropertyExpression, MemberExpression};
 use crate::storage::Query;
 use crate::value::{DbValue, PropertyValue};
 
@@ -62,6 +64,61 @@ impl<T: Entity> EntityEntry<T> {
         PropertyEntry { entry: self, index: property(T::properties()).index(), _property: PhantomData }
     }
 
+    /// `ComplexProperty(o => o.Address)`: the tracking information of a
+    /// [complex property](trait@crate::ComplexType). For one of its properties, use
+    /// [`property(|o| o.address.city)`](Self::property).
+    pub fn complex_property<F: ComplexPropertyExpression<T>>(
+        &self,
+        property: impl FnOnce(T::Properties) -> F,
+    ) -> ComplexPropertyEntry<'_, T, F::Value> {
+        ComplexPropertyEntry { entry: self, first: property(T::properties()).first_column(), _property: PhantomData }
+    }
+
+    fn set_property_modified(&self, index: usize, modified: bool) -> Result<()> {
+        let context = &self.context;
+        let address = self.entity.address();
+        let property = &self.entity_type.properties[index];
+        let mut state = context.state.lock();
+        if modified && property.is_key {
+            return Err(key_read_only(&self.entity_type, property));
+        }
+        if modified && state.state_of(address) == EntityState::Detached {
+            state.attach(self.entity.as_cell(), &self.entity_type, EntityState::Unchanged)?;
+        }
+        state.detect_changes_of(address)?;
+        let Some(entry) = state.find_mut(address) else { return Ok(()) };
+        if !matches!(entry.state, EntityState::Unchanged | EntityState::Modified) {
+            return Ok(());
+        }
+        if modified {
+            if !entry.entity_type.updatable.contains(index) {
+                return Ok(());
+            }
+            entry.modified.insert(index);
+            entry.state = EntityState::Modified;
+        } else {
+            // One value of a complex property isn't enough if that was null, or is.
+            let mut restored = vec![index];
+            for marker in &property.null_markers {
+                if entry.entity.value(*marker)?.is_null() != entry.original[*marker].is_null() {
+                    let properties = entry.entity_type.properties.iter();
+                    restored = properties.filter(|p| p.null_markers.contains(marker)).map(|p| p.index).collect();
+                    break;
+                }
+            }
+            entry.entity.set_values(&mut restored.iter().map(|i| (*i, &entry.original[*i])))?;
+            restored.iter().for_each(|i| entry.modified.remove(*i));
+            entry.temporary.retain(|(i, _)| !restored.contains(i));
+            if entry.modified.is_empty() {
+                entry.state = EntityState::Unchanged;
+            }
+            if property.is_foreign_key {
+                state.restored(address)?;
+            }
+        }
+        Ok(())
+    }
+
     /// `CurrentValues`
     pub fn current_values(&self) -> Result<PropertyValues<T>> {
         let state = self.context.state.lock();
@@ -74,6 +131,14 @@ impl<T: Entity> EntityEntry<T> {
 
     /// `CurrentValues.SetValues(values)`: copies the values to the entity.
     pub fn set_current_values(&self, values: &PropertyValues<T>) -> Result<()> {
+        // The entity has no place for them. Other values can be there because a row
+        // had them, and mean nothing.
+        let is_lost = |p: &&Property| {
+            values.changed.contains(p.index) && p.is_in_null(&values.values) && !values.values[p.index].is_null()
+        };
+        if let Some(property) = self.entity_type.properties.iter().find(is_lost) {
+            return Err(null_complex_property(&self.entity_type, property));
+        }
         let mut state = self.context.state.lock();
         state.set_current_values(&self.entity.as_cell(), &values.values.iter().enumerate().collect::<Vec<_>>())
     }
@@ -193,7 +258,13 @@ impl<T: Entity, P: PropertyValue> PropertyEntry<'_, T, P> {
     /// `CurrentValue = value`
     pub fn set_current_value(&self, value: P) -> Result<()> {
         let mut state = self.entry.context.state.lock();
-        state.set_current_values(&self.entry.entity.as_cell(), &[(self.index, &value.to_db_value())])
+        let (property, cell, value) = (self.metadata(), self.entry.entity.as_cell(), value.to_db_value());
+        for marker in &property.null_markers {
+            if !value.is_null() && cell.value(*marker)?.is_null() {
+                return Err(null_complex_property(&self.entry.entity_type, property));
+            }
+        }
+        state.set_current_values(&cell, &[(self.index, &value)])
     }
 
     /// `OriginalValue`: the value when the entity was read.
@@ -246,38 +317,7 @@ impl<T: Entity, P: PropertyValue> PropertyEntry<'_, T, P> {
     /// This has no effect on a property that the database computes, such as a
     /// `#[timestamp]`, because it is never written.
     pub fn set_is_modified(&self, modified: bool) -> Result<()> {
-        let context = &self.entry.context;
-        let address = self.entry.entity.address();
-        let mut state = context.state.lock();
-        if modified && self.metadata().is_key {
-            return Err(key_read_only(&self.entry.entity_type, self.metadata()));
-        }
-        if modified && state.state_of(address) == EntityState::Detached {
-            state.attach(self.entry.entity.as_cell(), &self.entry.entity_type, EntityState::Unchanged)?;
-        }
-        state.detect_changes_of(address)?;
-        let Some(entry) = state.find_mut(address) else { return Ok(()) };
-        if !matches!(entry.state, EntityState::Unchanged | EntityState::Modified) {
-            return Ok(());
-        }
-        if modified {
-            if !entry.entity_type.updatable.contains(self.index) {
-                return Ok(());
-            }
-            entry.modified.insert(self.index);
-            entry.state = EntityState::Modified;
-        } else {
-            entry.entity.set_values(&mut std::iter::once((self.index, &entry.original[self.index])))?;
-            entry.modified.remove(self.index);
-            entry.temporary.retain(|(i, _)| *i != self.index);
-            if entry.modified.is_empty() {
-                entry.state = EntityState::Unchanged;
-            }
-            if self.metadata().is_foreign_key {
-                state.restored(address)?;
-            }
-        }
-        Ok(())
+        self.entry.set_property_modified(self.index, modified)
     }
 
     /// `IsTemporary`: whether the current value is a placeholder that the
@@ -285,6 +325,63 @@ impl<T: Entity, P: PropertyValue> PropertyEntry<'_, T, P> {
     pub fn is_temporary(&self) -> bool {
         let state = self.entry.context.state.lock();
         state.find(self.entry.entity.address()).is_some_and(|e| e.temporary_value(self.index).is_some())
+    }
+}
+
+fn null_complex_property(entity_type: &EntityType, property: &Property) -> Exception {
+    Exception::invalid_operation(format!(
+        "The value for the property '{}.{}' cannot be set, because the complex property that it belongs to is null. Set \
+         the whole value with 'write()'.",
+        entity_type.name, property.name
+    ))
+}
+
+/// `ComplexPropertyEntry<TEntity, TComplexProperty>`: what the context knows
+/// about a complex property of an entity.
+pub struct ComplexPropertyEntry<'a, T, F> {
+    entry: &'a EntityEntry<T>,
+    first: usize,
+    _property: PhantomData<fn() -> F>,
+}
+
+impl<T: Entity, F: ComplexField> ComplexPropertyEntry<'_, T, F> {
+    fn columns(&self) -> Range<usize> {
+        self.first..self.first + F::Type::COUNT
+    }
+
+    /// `CurrentValue`: a copy of the value.
+    pub fn current_value(&self) -> Result<F> {
+        F::from_values(&self.entry.current_values()?.values[self.columns()])
+    }
+
+    /// `CurrentValue = value`
+    pub fn set_current_value(&self, value: F) -> Result<()> {
+        let values: Vec<_> = self.columns().zip(0..).map(|(column, i)| (column, value.get_value(i))).collect();
+        let mut state = self.entry.context.state.lock();
+        let values: Vec<_> = values.iter().map(|(column, value)| (*column, value)).collect();
+        state.set_current_values(&self.entry.entity.as_cell(), &values)
+    }
+
+    /// `OriginalValue`: the value when the entity was read.
+    pub fn original_value(&self) -> Result<F> {
+        F::from_values(&self.entry.original_values()?.values[self.columns()])
+    }
+
+    /// `IsModified`: whether saving will write one of its properties. Looks for
+    /// changes first.
+    pub fn is_modified(&self) -> Result<bool> {
+        let mut state = self.entry.context.state.lock();
+        let address = self.entry.entity.address();
+        state.detect_changes_of(address)?;
+        let entry = state.find(address).filter(|e| e.state == EntityState::Modified);
+        Ok(entry.is_some_and(|e| self.columns().any(|i| e.modified.contains(i))))
+    }
+
+    /// `IsModified = modified`: writes all of its properties even if they haven't
+    /// changed, or puts the original value back. See
+    /// [`PropertyEntry::set_is_modified`].
+    pub fn set_is_modified(&self, modified: bool) -> Result<()> {
+        self.columns().try_for_each(|index| self.entry.set_property_modified(index, modified))
     }
 }
 

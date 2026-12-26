@@ -2,9 +2,11 @@
 //! `on_model_creating`.
 
 use std::any::TypeId;
+use std::borrow::Cow;
 
 use rustnet_system::Result;
 
+use crate::complex_type::{ComplexField, ComplexType};
 use crate::entity::{DerivedEntity, Entity, Tracked};
 use crate::metadata::{IndexDefinition, NavigationDefinition, ValueGenerated};
 use crate::navigation::AnyTracked;
@@ -64,6 +66,13 @@ impl EntityDefinition {
         }
     }
 
+    /// A field with `#[complex_property]`. Its properties come after those that
+    /// are there already.
+    pub fn complex_property<F: ComplexField>(mut self, name: &str) -> Self {
+        add_complex_property::<F>(&mut self.properties, name);
+        self
+    }
+
     /// `[Table(name)]`
     pub fn table(mut self, name: &'static str) -> Self {
         self.table = Some(name);
@@ -108,10 +117,46 @@ impl EntityDefinition {
     }
 }
 
+/// The description of a [`ComplexType`](trait@crate::ComplexType) by its
+/// attributes.
+#[derive(Debug, Clone)]
+pub struct ComplexTypeDefinition {
+    properties: Vec<PropertyDefinition>,
+}
+
+impl ComplexTypeDefinition {
+    /// A type with its properties, in the order of their indexes.
+    pub fn new(properties: Vec<PropertyDefinition>) -> Self {
+        Self { properties }
+    }
+
+    /// A field with `#[complex_property]`. Its properties come after those that
+    /// are there already.
+    pub fn complex_property<F: ComplexField>(mut self, name: &str) -> Self {
+        add_complex_property::<F>(&mut self.properties, name);
+        self
+    }
+}
+
+fn add_complex_property<F: ComplexField>(properties: &mut Vec<PropertyDefinition>, name: &str) {
+    let first = properties.len();
+    properties.extend(F::Type::definition().properties.into_iter().map(|property| PropertyDefinition {
+        name: Cow::Owned(format!("{name}.{}", property.name)),
+        is_in_complex_type: true,
+        null_markers: F::NULL_MARKER.into_iter().chain(property.null_markers).map(|marker| marker + first).collect(),
+        ..property
+    }));
+}
+
 /// The description of a property by its type and attributes.
 #[derive(Debug, Clone)]
 pub struct PropertyDefinition {
-    pub(crate) name: &'static str,
+    /// The name of the field, or `address.city` in a complex property.
+    pub(crate) name: Cow<'static, str>,
+    pub(crate) is_in_complex_type: bool,
+    /// For each complex property around this one that can be null, the property
+    /// that is null if it is; the outermost first.
+    pub(crate) null_markers: Vec<usize>,
     pub(crate) db_type: DbType,
     pub(crate) type_is_nullable: bool,
     /// The Rust type without `Option`.
@@ -135,7 +180,9 @@ impl PropertyDefinition {
     /// A property of type `T`.
     pub fn new<T: PropertyValue>(name: &'static str) -> Self {
         Self {
-            name,
+            name: Cow::Borrowed(name),
+            is_in_complex_type: false,
+            null_markers: Vec::new(),
             db_type: T::DB_TYPE,
             type_is_nullable: T::IS_NULLABLE,
             value_type: T::non_null_type(),

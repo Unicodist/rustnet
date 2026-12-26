@@ -33,7 +33,7 @@ impl Converted {
     }
 
     fn name(&self) -> &str {
-        self.entity_type.properties[self.property].name
+        self.entity_type.properties[self.property].name()
     }
 
     fn is_bool(&self) -> bool {
