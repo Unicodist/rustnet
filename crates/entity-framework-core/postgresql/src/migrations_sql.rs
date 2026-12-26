@@ -39,9 +39,15 @@ pub(crate) fn generate(
                 let definition = model.find_table(table);
                 match definition.and_then(|t| t.find_column(&column.name).map(|old| (t, old))) {
                     Some((definition, old)) if is_other_computation(old, column) => {
-                        replace_column(&mut sql, table, definition, column)?;
+                        replace_columns(&mut sql, table, definition, &[column], |_| Ok(()))?;
                     }
-                    found => alter_column(&mut sql, table, found.map(|(_, old)| old), column)?,
+                    Some((definition, old)) => {
+                        let dependents = dependent_columns(&sql, definition, old, column);
+                        replace_columns(&mut sql, table, definition, &dependents, |sql| {
+                            alter_column(sql, table, Some(old), column)
+                        })?;
+                    }
+                    None => alter_column(&mut sql, table, None, column)?,
                 }
             }
             MigrationOperation::RenameTable { table, new_name } => rename_table(&mut sql, table, new_name)?,
@@ -159,20 +165,39 @@ fn is_other_computation(old: &DatabaseColumn, new: &DatabaseColumn) -> bool {
         && (&old.computed_column_sql, old.is_stored) != (&new.computed_column_sql, new.is_stored)
 }
 
-/// There is no other way to change how a column is calculated. Dropping it also
-/// drops the indexes and constraints with it (.NET loses them), so they are
-/// made again.
-fn replace_column(
+/// The computed columns that depend on a column whose type or collation changes.
+/// PostgreSQL refuses that while they exist.
+fn dependent_columns<'t>(
+    sql: &MigrationsSqlGenerator<'_>,
+    definition: &'t DatabaseTable,
+    old: &DatabaseColumn,
+    new: &DatabaseColumn,
+) -> Vec<&'t DatabaseColumn> {
+    let is_same_type = sql.column_type(old).eq_ignore_ascii_case(&sql.column_type(new));
+    if is_same_type && old.collation == new.collation {
+        return Vec::new();
+    }
+    let others = definition.columns.iter().filter(|c| c.name != new.name);
+    others.filter(|c| c.uses_column(&new.name)).collect()
+}
+
+/// Drops computed columns and adds them again, `columns`, after a change. There
+/// is no other way to change how they are calculated, or what they are
+/// calculated from. Dropping them also drops the indexes and constraints with
+/// them (.NET loses them), so they are made again.
+fn replace_columns(
     sql: &mut MigrationsSqlGenerator<'_>,
     table: &TableName,
     definition: &DatabaseTable,
-    column: &DatabaseColumn,
+    columns: &[&DatabaseColumn],
+    change: impl FnOnce(&mut MigrationsSqlGenerator<'_>) -> Result<()>,
 ) -> Result<()> {
-    let has_column = |columns: &[String]| columns.contains(&column.name);
+    let has_column = |names: &[String]| columns.iter().any(|c| names.contains(&c.name));
     // PostgreSQL knows which columns a condition uses; here, its text is enough
     // to make it again.
-    let checks: Vec<_> = definition.check_constraints.iter().filter(|c| c.uses_column(&column.name)).collect();
-    let indexes: Vec<_> = definition.indexes.iter().filter(|i| i.uses_column(&column.name)).collect();
+    let uses = |uses_column: &dyn Fn(&str) -> bool| columns.iter().any(|c| uses_column(&c.name));
+    let checks: Vec<_> = definition.check_constraints.iter().filter(|c| uses(&|name| c.uses_column(name))).collect();
+    let indexes: Vec<_> = definition.indexes.iter().filter(|i| uses(&|name| i.uses_column(name))).collect();
     let table = || table.clone();
     for check in &checks {
         sql.generate(&MigrationOperation::DropCheckConstraint { table: table(), name: check.name.clone() })?;
@@ -180,8 +205,13 @@ fn replace_column(
     for index in &indexes {
         sql.generate(&MigrationOperation::DropIndex { table: table(), name: index.name.clone() })?;
     }
-    sql.generate(&MigrationOperation::DropColumn { table: table(), name: column.name.clone() })?;
-    sql.generate(&MigrationOperation::AddColumn { table: table(), column: column.clone() })?;
+    for column in columns {
+        sql.generate(&MigrationOperation::DropColumn { table: table(), name: column.name.clone() })?;
+    }
+    change(sql)?;
+    for column in columns {
+        sql.generate(&MigrationOperation::AddColumn { table: table(), column: (*column).clone() })?;
+    }
     for key in definition.primary_key.iter().filter(|k| has_column(&k.columns)) {
         sql.generate(&MigrationOperation::AddPrimaryKey { table: table(), key: key.clone() })?;
     }

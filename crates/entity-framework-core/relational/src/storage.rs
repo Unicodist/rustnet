@@ -345,6 +345,16 @@ pub trait IRelationalProvider: Send + Sync {
     /// Creates a connection for a context, without opening it.
     fn create_connection(&self) -> Result<Arc<dyn DbConnection>>;
 
+    /// `SetConnectionString(connectionString)`: a provider with the same options
+    /// for another database. `rustnet ef` needs it for `--connection`.
+    fn with_connection_string(&self, connection_string: &str) -> Result<Arc<dyn IRelationalProvider>> {
+        let _ = connection_string;
+        Err(Exception::not_supported(format!(
+            "The database provider '{}' can't use another connection string.",
+            self.name()
+        )))
+    }
+
     /// `IRelationalTypeMappingSource`: the type of a column that has none set
     /// with `has_column_type`.
     fn store_type(&self, column: &DatabaseColumn) -> String {
@@ -554,6 +564,12 @@ pub trait IRelationalProvider: Send + Sync {
     /// `HistoryRepository.ExistsSql`: a query that returns one `Boolean`: whether
     /// there is a table with this name.
     fn table_exists_command(&self, table: &TableName) -> DbCommand;
+
+    /// The value that existing rows get in a new column that can't be null, or
+    /// `None` if only the application can know one for the type of the column.
+    fn default_for_rows(&self, column: &DatabaseColumn) -> Option<DbValue> {
+        Some(column.db_type.default_value())
+    }
 
     /// `EnsureSchemaOperation`: the statement that creates a schema if there is
     /// none, or `None` if the database has no schemas.

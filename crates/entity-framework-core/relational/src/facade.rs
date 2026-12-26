@@ -53,6 +53,15 @@ pub trait RelationalDatabaseFacadeExtensions {
     /// order.
     fn get_migrations(&self) -> Result<Vec<String>>;
 
+    /// `HasPendingModelChanges()`: whether the model isn't the one that the
+    /// migrations in the options make, so that a new migration is needed. It
+    /// doesn't look at the database.
+    ///
+    /// Good for a test. Tables that a migration has created with
+    /// [`sql`](crate::migrations::MigrationBuilder::sql) are only known to the
+    /// model, so they count as a change if they are part of it.
+    fn has_pending_model_changes(&self) -> Result<bool>;
+
     /// `GetAppliedMigrationsAsync()`: the ids of the migrations that the database
     /// has, also of those that are not in the options.
     fn get_applied_migrations_async(&self) -> impl Future<Output = Result<Vec<String>>> + Send;
@@ -218,8 +227,7 @@ impl RelationalDatabaseFacadeExtensions for DatabaseFacade {
 
     fn generate_create_script(&self) -> Result<String> {
         let database = services(self)?;
-        let statements = database.model.create_statements(&*database.connection.provider)?;
-        Ok(statements.iter().map(|s| format!("{s}\n\n")).collect())
+        database.model.create_script(&*database.connection.provider)
     }
 
     async fn migrate_async(&self) -> Result<()> {
@@ -239,6 +247,10 @@ impl RelationalDatabaseFacadeExtensions for DatabaseFacade {
 
     fn get_migrations(&self) -> Result<Vec<String>> {
         Ok(Migrator::new(services(self)?)?.ids())
+    }
+
+    fn has_pending_model_changes(&self) -> Result<bool> {
+        Migrator::new(services(self)?)?.has_pending_model_changes()
     }
 
     async fn get_applied_migrations_async(&self) -> Result<Vec<String>> {

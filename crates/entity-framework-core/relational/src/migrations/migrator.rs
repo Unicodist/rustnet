@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rustnet_entity_framework_core::{DbType, DbValue};
 use rustnet_extensions_logging_abstractions::{
-    ILogger, ILoggerFactory, NullLoggerFactory, log_debug, log_information, log_warning,
+    ILogger, ILoggerFactory, LogLevel, NullLoggerFactory, log_debug, log_information, log_warning,
 };
 use rustnet_system::{Exception, Result};
 use rustnet_threading::{CancellationToken, Task};
@@ -16,7 +16,7 @@ use crate::connection::{RelationalConnection, SavepointScope, TransactionScope};
 use crate::database::RelationalDatabase;
 use crate::migrations::{
     DatabaseColumn, DatabaseKey, DatabaseModel, DatabaseTable, INITIAL_DATABASE, Migration, MigrationBuilder,
-    MigrationCommand, MigrationOperation, MigrationScript, MigrationsSqlGenerator, TableName,
+    MigrationCommand, MigrationOperation, MigrationScript, MigrationsModelDiffer, MigrationsSqlGenerator, TableName,
 };
 use crate::storage::{BatchKind, DbCommand, IRelationalProvider, TransactionId};
 
@@ -178,6 +178,17 @@ impl<'a> Migrator<'a> {
         Ok(self.ids().into_iter().filter(|id| !contains(&applied, id)).collect())
     }
 
+    /// `HasPendingModelChanges()`: whether the model isn't the one that the
+    /// migrations make.
+    pub(crate) fn has_pending_model_changes(&self) -> Result<bool> {
+        MigrationsModelDiffer::new(self.provider()).has_differences(&self.all_applied()?, &self.database.model)
+    }
+
+    /// The tables that all migrations make together.
+    pub(crate) fn all_applied(&self) -> Result<DatabaseModel> {
+        self.model(&self.ids())
+    }
+
     /// The ids in the history, or `None` if there is no such table.
     async fn read_history(
         &self,
@@ -223,6 +234,18 @@ impl<'a> Migrator<'a> {
                 logger,
                 event_id = 20406,
                 "No migrations were found. Pass them to 'migrations_assembly' in the options of the database provider."
+            );
+        }
+        // .NET fails here. But tables made by `sql` look like a change, and the
+        // migrations may well be right.
+        let is_unknown = target.is_none() && !self.migrations.is_empty() && logger.is_enabled(LogLevel::Warning);
+        if is_unknown && self.has_pending_model_changes().unwrap_or_default() {
+            // RelationalStrings.PendingModelChanges
+            log_warning!(
+                logger,
+                event_id = 20409,
+                "The model has pending changes, which no migration makes. Add a new migration before updating the \
+                 database, for example with 'rustnet ef migrations add'."
             );
         }
         let connection = self.connection();
@@ -636,18 +659,23 @@ impl Wait {
     }
 }
 
-/// `MigrationsIdGenerator.GetName(id)`: the part after the time.
-fn name(id: &str) -> &str {
+/// The time in an id, which can be missing, and the name.
+pub(crate) fn split_id(id: &str) -> (&str, &str) {
     match id.split_once('_') {
-        Some((time, name)) if time.len() == 14 && time.bytes().all(|b| b.is_ascii_digit()) => name,
-        _ => id,
+        Some((time, name)) if time.len() == 14 && time.bytes().all(|b| b.is_ascii_digit()) => (time, name),
+        _ => ("", id),
     }
+}
+
+/// `MigrationsIdGenerator.GetName(id)`: the part after the time.
+pub(crate) fn name(id: &str) -> &str {
+    split_id(id).1
 }
 
 fn is_same(id: &str, other: &str) -> bool {
     id.eq_ignore_ascii_case(other)
 }
 
-fn contains(ids: &[String], id: &str) -> bool {
+pub(crate) fn contains(ids: &[String], id: &str) -> bool {
     ids.iter().any(|other| is_same(other, id))
 }

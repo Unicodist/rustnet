@@ -3933,6 +3933,7 @@ dependencies = [
  "rustnet-extensions-logging-abstractions",
  "rustnet-system",
  "rustnet-threading",
+ "serde_json",
  "tokio",
 ]
 
@@ -3996,6 +3997,7 @@ dependencies = [
  "rustnet-extensions-logging-abstractions",
  "rustnet-system",
  "rustnet-threading",
+ "serde_json",
 ]
 
 [[package]]
@@ -4016,6 +4018,7 @@ dependencies = [
  "rustnet-linq-async",
  "rustnet-system",
  "rustnet-threading",
+ "serde_json",
  "tokio",
 ]
 

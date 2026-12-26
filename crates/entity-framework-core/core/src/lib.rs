@@ -60,6 +60,8 @@
 //! | `[Index(nameof(Url), IsUnique = true)]`, `.HasIndex(b => b.Url).IsUnique()` | `#[index(url, is_unique = true)]`, [`.has_index(\|b\| b.url).is_unique(true)`](metadata::EntityTypeBuilder::has_index) |
 //! | `.Property(b => b.Rating).HasDefaultValue(3)` | [`.property(\|b\| b.rating).has_default_value(3)`](metadata::PropertyBuilder::has_default_value) |
 //! | `context.Database.MigrateAsync()` | `context.database().migrate_async()`, see the module `migrations` of the provider |
+//! | `dotnet ef migrations add AddRating`, `dotnet ef database update` | `rustnet ef migrations add AddRating`, `rustnet ef database update` |
+//! | `EF.IsDesignTime` | [`EF::is_design_time()`](EF::is_design_time) |
 //! | `context.SaveChangesAsync()` | [`save_changes_async`](DbContext::save_changes_async) |
 //! | `blog.Url = "..."` | `blog.write().url = ...`; see [`Tracked`] |
 //! | `context.Entry(blog).Property(b => b.Url).IsModified = true` | `context.entry(&blog)?.property(\|b\| b.url).set_is_modified(true)?` |
@@ -262,8 +264,7 @@
 //!   expressions of a query (`p.blog.url`; use a join), `union` and other set
 //!   operations, many-to-many relationships without an entity for the join
 //!   table, filters in `include`, alternate keys, value converters, shadow
-//!   properties, inheritance, owned types, interceptors, and generating migrations
-//!   from the model. See `ROADMAP.md`.
+//!   properties, inheritance, owned types and interceptors. See `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -273,6 +274,10 @@ extern crate self as rustnet_entity_framework_core;
 
 pub mod change_tracking;
 mod context;
+#[cfg(feature = "design")]
+#[doc(hidden)]
+pub mod design;
+mod ef;
 mod entity;
 mod errors;
 pub mod metadata;
@@ -289,6 +294,7 @@ mod value;
 
 pub use change_tracking::EntityState;
 pub use context::{DatabaseFacade, DbContext, DbContextTransaction, IDbContext};
+pub use ef::EF;
 pub use entity::{Entity, MemberSelection, Tracked};
 pub use metadata::ModelBuilder;
 pub use navigation::{Collection, CollectionIter, NavigationExpression, NavigationField, Reference};

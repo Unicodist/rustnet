@@ -1,9 +1,10 @@
 //! The service provider: resolution, scopes, validation.
 
 use crate::validation;
+use rustnet_extensions_dependency_injection_abstractions::__private::ProviderBuiltCallback;
 use rustnet_extensions_dependency_injection_abstractions::{
     IServiceProvider, IServiceScope, IServiceScopeFactory, ServiceCollection, ServiceFactory, ServiceIdentifier,
-    ServiceImplementation, ServiceInstance, ServiceKey, ServiceLifetime,
+    ServiceImplementation, ServiceInstance, ServiceKey, ServiceLifetime, ServiceProviderExt,
 };
 use rustnet_system::{Exception, ExceptionKind, Result};
 use std::any::TypeId;
@@ -379,7 +380,11 @@ impl ServiceProvider {
         if options.validate_on_build {
             validation::validate(services, &root, options)?;
         }
-        Ok(Self { root })
+        let provider = Self { root };
+        for callback in provider.get_services::<ProviderBuiltCallback>()? {
+            (callback.0)(&provider);
+        }
+        Ok(provider)
     }
 
     fn context(&self) -> Context<'_> {

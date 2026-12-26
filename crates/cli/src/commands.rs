@@ -431,16 +431,16 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// An executable that cargo built.
 #[derive(Debug, PartialEq)]
-struct Published {
-    name: String,
-    executable: PathBuf,
+pub(crate) struct Published {
+    pub(crate) name: String,
+    pub(crate) executable: PathBuf,
     /// The folder of its package.
     project: Option<PathBuf>,
 }
 
 /// The executable when `line` is cargo's JSON message for a binary target of a
 /// workspace member.
-fn published_executable(line: &str, members: &[&Value]) -> Option<Published> {
+pub(crate) fn published_executable(line: &str, members: &[&Value]) -> Option<Published> {
     let message: Value = serde_json::from_str(line).ok()?;
     if message["reason"] != "compiler-artifact" || !members.contains(&&message["package_id"]) {
         return None;

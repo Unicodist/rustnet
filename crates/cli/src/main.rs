@@ -4,6 +4,7 @@
 
 mod commands;
 mod dev_certs;
+mod ef;
 mod error;
 mod metadata;
 mod new;
@@ -17,6 +18,7 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::{BuildArgs, FormatArgs, PackArgs, PublishArgs, RunArgs, TestArgs};
 use crate::dev_certs::DevCertsCommand;
+use crate::ef::EfCommand;
 use crate::error::{CliError, CliResult};
 use crate::new::NewArgs;
 use crate::packages::{
@@ -81,6 +83,9 @@ enum Command {
     /// Create and trust the certificate web apps use for HTTPS during development.
     #[command(subcommand)]
     DevCerts(DevCertsCommand),
+    /// Entity Framework Core: add and remove migrations, update and drop databases.
+    #[command(subcommand)]
+    Ef(EfCommand),
     /// Manage the Rust toolchain rustnet uses.
     #[command(subcommand)]
     Sdk(SdkCommand),
@@ -177,6 +182,7 @@ fn dispatch(command: Command) -> CliResult {
         Command::Package(command) => packages::run_package(&command),
         Command::Reference(command) => packages::run_reference(&command),
         Command::DevCerts(DevCertsCommand::Https(args)) => dev_certs::https(&args),
+        Command::Ef(command) => ef::run(&command),
         Command::Sdk(command) => sdk(command),
     }
 }
@@ -346,6 +352,15 @@ mod tests {
             &["rustnet", "dev-certs", "https", "-t"],
             &["rustnet", "dev-certs", "https", "--check", "--trust", "-q"],
             &["rustnet", "dev-certs", "https", "--export-path", "cert.pem", "--no-password"],
+            &["rustnet", "ef", "migrations", "add", "InitialCreate", "-o", "src/data", "-c", "BlogContext"],
+            &["rustnet", "ef", "migrations", "list", "--no-connect", "--json", "--project", "app"],
+            &["rustnet", "ef", "migrations", "remove", "-f", "-s", "web"],
+            &["rustnet", "ef", "migrations", "has-pending-model-changes", "--configuration", "Release"],
+            &["rustnet", "ef", "database", "update", "0", "--connection", "Data Source=a.db", "--", "--port", "80"],
+            &["rustnet", "ef", "database", "drop", "--force", "--dry-run", "-v"],
+            &["rustnet", "ef", "dbcontext", "list"],
+            &["rustnet", "ef", "dbcontext", "info", "--no-restore", "--bin", "app"],
+            &["rustnet", "ef", "dbcontext", "script", "-o", "create.sql"],
             &["rustnet", "sdk", "check"],
             &["rustnet", "sdk", "env"],
             &["rustnet", "--info"],

@@ -284,7 +284,7 @@ impl DbContext {
         let database = provider.create_database(&model, &options)?;
         let state =
             Mutex::new(StateManager::new(model.clone(), database.clone(), options.is_sensitive_data_logging_enabled()));
-        Ok(Self {
+        let context = Self {
             inner: Arc::new(ContextInner {
                 name,
                 options,
@@ -295,7 +295,10 @@ impl DbContext {
                 busy: AtomicBool::new(false),
                 update_logger,
             }),
-        })
+        };
+        #[cfg(feature = "design")]
+        crate::design::on_context_created::<TContext>(&context);
+        Ok(context)
     }
 
     /// `Set<T>()`: the entities of a type, which must be part of the model.

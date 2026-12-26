@@ -80,7 +80,8 @@ impl IDatabaseProvider for RelationalDatabaseProvider {
                 provider.clone(),
                 connection,
                 self.options.command_timeout,
-                options,
+                options.logger_factory(),
+                options.is_sensitive_data_logging_enabled(),
             )),
             options: self.options.clone(),
             logger_factory: options.logger_factory().cloned(),
@@ -264,7 +265,7 @@ impl RelationalDatabase {
         Ok(created || is_new)
     }
 
-    async fn ensure_deleted(&self, token: &CancellationToken) -> Result<bool> {
+    pub(crate) async fn ensure_deleted(&self, token: &CancellationToken) -> Result<bool> {
         if !self.exists(token).await? {
             return Ok(false);
         }
@@ -358,5 +359,15 @@ impl IDatabase for RelationalDatabase {
 
     fn provider_services(&self) -> Option<&(dyn Any + Send + Sync)> {
         Some(self)
+    }
+
+    #[cfg(feature = "design")]
+    fn design_command<'a>(
+        &'a self,
+        command: &'a str,
+        arguments: &'a serde_json::Map<String, serde_json::Value>,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, serde_json::Value> {
+        Box::pin(crate::design::execute(self, command, arguments, token))
     }
 }

@@ -10,7 +10,7 @@ use crate::migrations::{DatabaseTable, MigrationOperation, TableName};
 /// needs to be told what a column was like before it is altered.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DatabaseModel {
-    tables: Vec<DatabaseTable>,
+    pub(super) tables: Vec<DatabaseTable>,
 }
 
 impl DatabaseModel {

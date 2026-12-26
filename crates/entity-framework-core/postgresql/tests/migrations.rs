@@ -167,6 +167,29 @@ async fn computed_columns_and_schemas() -> Result<()> {
     Ok(())
 }
 
+/// PostgreSQL refuses to change the type of a column that a computed one uses.
+#[tokio::test]
+async fn columns_that_others_are_computed_from() -> Result<()> {
+    fn migrations() -> Vec<Box<dyn Migration>> {
+        let second: Step = |m| {
+            m.alter_column::<i64>("id", "items");
+            Ok(())
+        };
+        vec![Box::new(Steps(FIRST, create)), Box::new(Steps(SECOND, second))]
+    }
+
+    let Some(file) = TempDatabase::create().await else { return Ok(()) };
+    context(&file, migrations).context.database().migrate_async().await?;
+    let connection = file.raw().await;
+    let rows = connection.query("SELECT id, twice FROM items ORDER BY id", &[]).await.unwrap();
+    assert_eq!(rows.iter().map(|r| (r.get(0), r.get(1))).collect::<Vec<(i64, i32)>>(), [(5, 10), (9, 18)]);
+    let query = "SELECT count(*) FROM pg_constraint WHERE conname IN ('AK_twice', 'CK_twice') UNION ALL SELECT \
+                 count(*) FROM pg_indexes WHERE indexname IN ('IX_twice', 'IX_big')";
+    let rows = connection.query(query, &[]).await.unwrap();
+    assert_eq!(rows.iter().map(|r| r.get(0)).collect::<Vec<i64>>(), [2, 2]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn serial_columns() -> Result<()> {
     fn migrations() -> Vec<Box<dyn Migration>> {

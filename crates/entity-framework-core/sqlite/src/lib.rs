@@ -271,12 +271,7 @@ impl SqliteDbContextOptionsExtensions for DbContextOptionsBuilder {
         connection_string: impl Into<String>,
         configure: impl FnOnce(&mut SqliteDbContextOptionsBuilder) -> &mut SqliteDbContextOptionsBuilder,
     ) -> &mut Self {
-        let text = connection_string.into();
-        let source = match text.parse() {
-            Ok(settings) => Source::ConnectionString { settings: Arc::new(settings), text },
-            Err(error) => Source::Invalid(error),
-        };
-        use_source(self, source, configure)
+        use_source(self, Source::from_connection_string(connection_string.into()), configure)
     }
 
     fn use_sqlite_connection_with(

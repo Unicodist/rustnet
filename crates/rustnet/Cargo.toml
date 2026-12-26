@@ -152,6 +152,14 @@ efcore-in-memory = ["efcore", "dep:rustnet-entity-framework-core-in-memory"]
 efcore-sqlite = ["efcore", "dep:rustnet-entity-framework-core-sqlite", "rustnet-entity-framework-core-sqlite/bundled"]
 ## `Npgsql.EntityFrameworkCore.PostgreSQL`: `use_npgsql("Host=localhost;Database=app")`; implies `efcore`
 efcore-postgresql = ["efcore", "dep:rustnet-entity-framework-core-postgresql"]
+## `Microsoft.EntityFrameworkCore.Design`: what `rustnet ef` needs of an application; implies `efcore`.
+## The command turns it on by itself, so an application doesn't need to
+efcore-design = [
+    "efcore",
+    "rustnet-entity-framework-core/design",
+    "rustnet-entity-framework-core-postgresql?/design",
+    "rustnet-entity-framework-core-sqlite?/design",
+]
 ## `Microsoft.Extensions.FileProviders`: `IFileProvider`, `PhysicalFileProvider`, `CompositeFileProvider`
 file-providers = ["dep:rustnet-extensions-file-providers"]
 ## `Microsoft.Extensions.Diagnostics.HealthChecks`: `services.add_health_checks()`, `IHealthCheck`,

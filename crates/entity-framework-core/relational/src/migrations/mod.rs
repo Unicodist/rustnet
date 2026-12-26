@@ -71,8 +71,44 @@
 //! - Don't use `ensure_created_async` for the same database, which creates the
 //!   tables without a history.
 //!
+//! # Generating migrations
+//!
+//! `rustnet ef`, like `dotnet ef`, writes migrations from the changes of the
+//! model. After a change of an entity or of `on_model_creating`:
+//!
+//! ```sh
+//! rustnet ef migrations add AddRating   # writes src/migrations/m..._add_rating.rs
+//! rustnet ef database update            # or migrate_async() when the application starts
+//! ```
+//!
+//! The first time, it also writes `src/migrations/mod.rs` with a function `all`
+//! and says how to use it: `mod migrations;` in `main.rs`, and
+//! `migrations_assembly(migrations::all)` in the options.
+//!
+//! - The command builds the application with the feature `efcore-design` of
+//!   rustnet and starts it. The application ends when it builds its service
+//!   provider, or creates a context without one, so nothing after that runs.
+//!   `EF::is_design_time()` is true in what runs before.
+//! - There is no snapshot of the model, as in .NET: the last state is what all
+//!   migrations together make. So branches with migrations merge without a
+//!   conflict in a snapshot. It also means that a table, column or index
+//!   that a migration makes by hand and that the model doesn't have is dropped by
+//!   the next one. Make it with `sql(...)` to keep it, or add it to the
+//!   model. Check and unique constraints, computed columns, collations and
+//!   `on_update` aren't part of the model, so they stay as they are.
+//! - Read a new migration before you apply it. A property with another name may
+//!   be a renamed column or a new one; the command decides by its definition
+//!   and says what it takes for a renaming.
+//! - `rustnet ef migrations has-pending-model-changes` fails if a migration is
+//!   missing, for example in continuous integration. `migrate_async` logs a
+//!   warning then; .NET throws an exception by default.
+//!
 //! | .NET | rustnet |
 //! |---|---|
+//! | `dotnet ef migrations add`, `list`, `remove`, `has-pending-model-changes` | `rustnet ef migrations ...` |
+//! | `dotnet ef database update`, `drop` | `rustnet ef database ...` |
+//! | `dotnet ef dbcontext info`, `list`, `script` | `rustnet ef dbcontext ...` |
+//! | `context.Database.HasPendingModelChanges()` | [`has_pending_model_changes()`](crate::RelationalDatabaseFacadeExtensions::has_pending_model_changes) |
 //! | `[Migration("20261226044700_CreateBlogs")]` | [`Migration::id`] |
 //! | `options.UseSqlite(..., o => o.MigrationsAssembly("..."))` | `use_sqlite_with(..., \|o\| o.migrations_assembly(migrations))`, with a function that returns them |
 //! | `o.MigrationsHistoryTable("history", "web")` | `o.migrations_history_table(TableName::with_schema("history", "web"))` |
@@ -84,6 +120,7 @@
 
 mod builder;
 mod database_model;
+mod differ;
 mod migrator;
 mod operations;
 mod sql;
@@ -94,6 +131,7 @@ pub use builder::{
     ColumnBuilder, ColumnNames, CreateIndexBuilder, CreateTableBuilder, ForeignKeyBuilder, MigrationBuilder, SqlBuilder,
 };
 pub use database_model::DatabaseModel;
+pub use differ::{MigrationDifferences, MigrationsModelDiffer};
 pub use migrator::MigrationsLock;
 pub use operations::{
     DatabaseCheckConstraint, DatabaseColumn, DatabaseForeignKey, DatabaseIndex, DatabaseKey, DatabaseTable,
@@ -102,6 +140,8 @@ pub use operations::{
 pub use sql::{MigrationCommand, MigrationScript, MigrationsSqlGenerator};
 
 pub(crate) use migrator::Migrator;
+#[cfg(feature = "design")]
+pub(crate) use migrator::{contains, name, split_id};
 
 /// `Migration.InitialDatabase`: the target for a database without any
 /// migration.
