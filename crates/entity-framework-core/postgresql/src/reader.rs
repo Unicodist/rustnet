@@ -27,12 +27,18 @@ const ROWS_PER_MESSAGE: usize = 128;
 pub(crate) struct RowSender {
     messages: Sender<Message>,
     rows: Rows,
-    pub(crate) has_sent: bool,
+    has_sent: bool,
 }
 
 impl RowSender {
     pub(crate) fn new(messages: Sender<Message>) -> Self {
         Self { messages, rows: Vec::new(), has_sent: false }
+    }
+
+    /// Whether the reader has got no rows, so that the query can start again.
+    pub(crate) fn restart(&mut self) -> bool {
+        self.rows.clear();
+        !self.has_sent
     }
 
     /// Whether the reader is gone, so that the rows are only read to get to

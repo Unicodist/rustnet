@@ -307,8 +307,8 @@ struct Prepared {
 
 /// An answer of the server that is expected.
 enum Expected {
-    /// `BEGIN`
-    Begin,
+    /// `Bind` and `Execute` of a statement such as `BEGIN`.
+    Complete,
     /// `Parse` and `Describe`. The statement is kept if it has a name.
     Describe { name: Option<String>, command: usize },
     /// The description is already known.
@@ -536,8 +536,8 @@ impl Task {
 
         let (mut result, has_stale_statement) =
             self.send_batch(batch, cancellation, can_cancel, sender.as_deref_mut()).await;
-        let has_sent = sender.as_ref().is_some_and(|sender| sender.has_sent);
-        if has_stale_statement && batch.kind == BatchKind::Query && self.state == State::Ended && !has_sent {
+        let can_repeat = has_stale_statement && batch.kind == BatchKind::Query && self.state == State::Ended;
+        if can_repeat && sender.as_deref_mut().is_none_or(RowSender::restart) {
             // Nothing has changed, so it can start again.
             (result, _) = self.send_batch(batch, cancellation, can_cancel, sender).await;
         }
@@ -579,6 +579,15 @@ impl Task {
             has_rows: false,
         };
         let mut failure = self.run_commands(&mut run, &mut watch).await.err();
+        if run.refused.is_some() && batch.commands.len() > 1 && self.state == State::Ended {
+            // The server doesn't know that a script has failed, and would keep
+            // what the statements before have done.
+            if let Err(error) = self.execute_simple("ROLLBACK") {
+                failure = Some(error);
+            } else {
+                run.expected.push_back(Expected::Complete);
+            }
+        }
         if !matches!(failure, Some(Failure::Connection(_))) {
             // The server leaves out everything between an error and this.
             frontend::sync(&mut self.connector.write);
@@ -649,6 +658,15 @@ impl Task {
         is_stale && had_any
     }
 
+    /// Sends a statement without parameters and rows.
+    fn execute_simple(&mut self, text: &str) -> std::result::Result<(), Failure> {
+        let write = &mut self.connector.write;
+        frontend::parse("", text, [], write).map_err(protocol_exception)?;
+        frontend::bind("", "", [], [(); 0], |(), _| unreachable!(), [], write).map_err(bind_error)?;
+        frontend::execute("", 0, write).map_err(protocol_exception)?;
+        Ok(())
+    }
+
     /// Sends the statements. Their answers may still be on the way when this
     /// returns.
     async fn run_commands(&mut self, run: &mut Run<'_>, watch: &mut Watch<'_>) -> std::result::Result<(), Failure> {
@@ -657,11 +675,8 @@ impl Task {
             run.expected.push_back(Expected::Close(name));
         }
         if let State::Starting(_) = self.state {
-            let write = &mut self.connector.write;
-            frontend::parse("", BEGIN, [], write).map_err(protocol_exception)?;
-            frontend::bind("", "", [], [(); 0], |(), _| unreachable!(), [], write).map_err(bind_error)?;
-            frontend::execute("", 0, write).map_err(protocol_exception)?;
-            run.expected.push_back(Expected::Begin);
+            self.execute_simple(BEGIN)?;
+            run.expected.push_back(Expected::Complete);
         }
         let commands = &run.batch.commands;
         let mut start = 0;
@@ -709,7 +724,7 @@ impl Task {
                 {
                     let (name, description) = (name.clone(), description.clone());
                     run.expected.push_back(Expected::Known(description.clone()));
-                    return self.bind(run, range, &name, &description.parameters);
+                    return self.bind(run, range, &name, &description.parameters, &description);
                 }
                 // With other types than before, it isn't worth it.
                 Some(_) => {}
@@ -740,14 +755,16 @@ impl Task {
             return Ok(());
         }
         if !must_ask && !needs_names {
-            return self.bind(run, range, &statement, &declared);
+            // The names and the number of the columns don't matter.
+            return self.bind(run, range, &statement, &declared, &Description::default());
         }
         frontend::flush(&mut self.connector.write);
         self.receive(run, watch).await?;
+        let description = run.description.clone();
         if !must_ask {
-            return self.bind(run, range, &statement, &declared);
+            return self.bind(run, range, &statement, &declared, &description);
         }
-        let resolved = run.description.parameters.clone();
+        let resolved = &description.parameters;
         let mut targets = declared;
         let mut is_certain = resolved.len() == types.len();
         for (index, target) in targets.iter_mut().enumerate().filter(|(index, _)| types[*index].is_none()) {
@@ -770,7 +787,7 @@ impl Task {
                 let known = resolved.iter().map(|t| if is_time(t) { *t } else { oid::UNSPECIFIED });
                 self.types.insert(first.text.clone(), known.collect());
             }
-            return self.bind(run, range, &statement, &targets);
+            return self.bind(run, range, &statement, &targets, &description);
         }
         // Neither of the types, such as `date`: send what Npgsql does.
         if !self.prepare(run, None, range.start, &targets) {
@@ -780,7 +797,8 @@ impl Task {
             frontend::flush(&mut self.connector.write);
             self.receive(run, watch).await?;
         }
-        self.bind(run, range, "", &targets)
+        let description = run.description.clone();
+        self.bind(run, range, "", &targets, &description)
     }
 
     /// Sends the text of a command. Returns false if that isn't possible.
@@ -818,19 +836,22 @@ impl Task {
         Ok(true)
     }
 
-    /// Runs a statement with the parameters of each command.
+    /// Runs a statement with the parameters of each command. Its `description`
+    /// isn't in `run` yet if the answers to earlier statements are still on
+    /// their way.
     fn bind(
         &mut self,
         run: &mut Run<'_>,
         range: Range<usize>,
         statement: &str,
         targets: &[Oid],
+        description: &Description,
     ) -> std::result::Result<(), Failure> {
         let write = &mut self.connector.write;
         for index in range {
             let command = &run.batch.commands[index];
             let length = write.len();
-            let columns = match run.columns(index) {
+            let columns = match run.columns(index, description) {
                 Ok(columns) => columns,
                 Err(error) => {
                     run.refused = Some(Failure::Statement(error));
@@ -842,7 +863,7 @@ impl Task {
                 // As text, which is the default.
                 Columns::Ignored => Vec::new(),
                 Columns::At(positions) => {
-                    let mut formats = vec![0; run.description.columns.len()];
+                    let mut formats = vec![0; description.columns.len()];
                     for (position, db_type) in positions.iter().zip(command.columns.iter()) {
                         formats[*position] = value::result_format(*db_type);
                     }
@@ -876,7 +897,7 @@ impl Task {
     async fn receive(&mut self, run: &mut Run<'_>, watch: &mut Watch<'_>) -> std::result::Result<(), Failure> {
         while let Some(expected) = run.expected.pop_front() {
             match expected {
-                Expected::Begin => {
+                Expected::Complete => {
                     self.expect_complete(watch).await?;
                     watch.restart();
                 }
@@ -1163,10 +1184,10 @@ impl Run<'_> {
     /// Which columns of the statement that comes next are read. The first
     /// statement of a script that returns rows decides about those of the
     /// command, as the first result of a `DbDataReader`.
-    fn columns(&mut self, command: usize) -> Result<Columns> {
+    fn columns(&mut self, command: usize, description: &Description) -> Result<Columns> {
         let commands = &self.batch.commands;
         let Some(names) = &commands[command].column_names else { return Ok(Columns::All) };
-        let actual = self.description.names.as_deref().unwrap_or_default();
+        let actual = description.names.as_deref().unwrap_or_default();
         let is_last = command + 1 == commands.len();
         if self.has_rows || actual.is_empty() && !is_last {
             return Ok(Columns::Ignored);

@@ -99,9 +99,6 @@
 //!
 //! - A script with several statements stops at the first one that fails. What
 //!   ran before stays, so start a transaction if it must not.
-//! - A row is read while the query runs, so with `as_async_enumerable`, a
-//!   statement such as `INSERT ... RETURNING` is undone if you drop the stream
-//!   before its end.
 //! - A connection whose settings the SQL may have changed, for example with
 //!   `PRAGMA`, `ATTACH` or a temporary table, isn't reused after it is closed.
 //!   To keep them, open the connection yourself with `open_connection_async`.

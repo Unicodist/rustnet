@@ -529,6 +529,10 @@ impl<T: QueryResult, M: QueryTrackingBehavior> Queryable<T, M> {
     /// context remembers the entities it tracks, so usually the query should
     /// have [`as_no_tracking`](Self::as_no_tracking).
     ///
+    /// SQL of your own that also changes data, such as `INSERT ... RETURNING`,
+    /// should be read to its end. If the stream is dropped before it, it
+    /// depends on the database and the time whether the changes are kept.
+    ///
     /// A query with an [`include`](Queryable::include) reads all entities
     /// before the first one is returned, because the next query needs them.
     ///
