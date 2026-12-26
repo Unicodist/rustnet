@@ -232,7 +232,7 @@ impl StateManager {
             return Err(owned_without_owner(entity_type.name));
         }
         if !entity_type.has_relationships() {
-            let state = self.state_in_graph(&entity, entity_type, GraphStates::all(target), &Inherited::new())?;
+            let state = self.state_in_graph(&entity, entity_type, GraphStates::all(target), &Inherited::new(), None)?;
             return self.start_tracking(entity, entity_type, state, &Inherited::new()).map(drop);
         }
         let mut ids = Vec::new();
@@ -470,8 +470,7 @@ impl StateManager {
         for property in entity_type.key_properties() {
             let index = property.index;
             // An owned entity that is stored has the key of its owner, too.
-            let is_inherited =
-                state == EntityState::Added || entity_type.ownership().is_some_and(|fk| fk.properties.contains(&index));
+            let is_inherited = state == EntityState::Added || entity_type.is_of_owner(index);
             let from_principal = inherited.iter().find(|(i, ..)| is_inherited && *i == index);
             if let Some((_, value, is_temporary)) = from_principal {
                 let current = std::mem::replace(&mut original[index], value.clone());

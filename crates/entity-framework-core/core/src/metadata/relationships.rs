@@ -143,18 +143,24 @@ pub(super) fn discover(
             }
         }
     }
-    let target = |end: End| -> (usize, usize) {
-        let target = end.definition(entities).expect("the end has a navigation").target;
+    let find_target = |end: &End| -> Option<(usize, usize)> {
+        let target = end.definition(entities)?.target;
         let find = |(entity, draft): (usize, &EntityDraft)| {
             draft.types.iter().position(|t| t.type_id == target).map(|ordinal| (entity, ordinal))
         };
-        entities
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.ownership.is_none())
-            .find_map(find)
-            .expect("the types of navigations are part of the model")
+        entities.iter().enumerate().filter(|(_, e)| e.ownership.is_none()).find_map(find)
     };
+    // Only the owner of an owned type can refer to it, and what it owns itself
+    // can refer to it once.
+    if let Some(end) = free.iter().find(|end| find_target(end).is_none()) {
+        return Err(Exception::invalid_operation(format!(
+            "The navigation '{}' cannot refer to an owned type, because '{}' has another navigation to its owner \
+             already. Ignore the field with '#[not_mapped]'.",
+            end.describe(entities),
+            end.type_name(entities)
+        )));
+    }
+    let target = |end: End| find_target(&end).expect("the types of navigations are part of the model");
 
     // A type has the navigations of its base type, but other types have them too.
     for draft in &drafts {

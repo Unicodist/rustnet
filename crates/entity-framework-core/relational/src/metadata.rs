@@ -41,8 +41,6 @@ pub struct Table {
     pub(crate) mapped: PropertySet,
     /// Those that nobody can write.
     pub(crate) system_columns: PropertySet,
-    /// The property for which an `INSERT` has to find the next number.
-    pub(crate) numbered_by_owner: Option<usize>,
     pub(crate) column_types: Arc<[DbType]>,
     /// Has no meaning for a keyless type, which nothing is found in by key.
     pub(crate) select_by_key: Arc<str>,
@@ -386,10 +384,6 @@ impl Table {
                 .filter(|p| provider.is_system_column(p))
                 .map(Property::index)
                 .collect(),
-            numbered_by_owner: entity_type
-                .key_properties()
-                .find(|p| provider.is_numbered_by_owner(entity_type, p))
-                .map(Property::index),
             column_types: entity_type.properties().iter().map(Property::db_type).collect(),
             select_by_key: (select_by_key + ";").into(),
             delimited_name,

@@ -282,8 +282,6 @@ use crate::value::{DbValue, PropertyValue};
 ///   has the same rule.
 /// - The conditions of a query can't use the parts directly, as with other
 ///   navigations; use `select_many_with`.
-/// - SQLite can't count the rows of such a table, so the `INSERT` does it: the
-///   parts of each owner are numbered from 1.
 ///
 /// ```compile_fail
 /// # use rustnet_entity_framework_core::*;

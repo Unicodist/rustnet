@@ -866,3 +866,27 @@ fn mistakes_in_owned_types() {
         items: Collection<Item>,
     }
 }
+
+/// A part of a part that refers to its owner twice.
+#[test]
+fn a_second_reference_to_an_owned_type() {
+    #[derive(Entity)]
+    struct Cart {
+        id: i32,
+        rows: Collection<Row>,
+    }
+    #[derive(Entity)]
+    #[owned]
+    struct Row {
+        #[inverse_property(row)]
+        rebates: Collection<Rebate>,
+    }
+    #[derive(Entity)]
+    #[owned]
+    struct Rebate {
+        row: Reference<Row>,
+        other: Reference<Row>,
+    }
+    let message = build_with::<Cart>().unwrap_err();
+    assert!(message.message().starts_with("The navigation 'Rebate.other' cannot refer to an owned type"), "{message}");
+}

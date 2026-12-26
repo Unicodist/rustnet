@@ -142,7 +142,7 @@ impl<T: Entity> EntityEntry<T> {
         }
         let mut state = self.context.state.lock();
         let is_tracked = state.find(self.entity.address()).is_some();
-        let count = if is_tracked { values.values.len() } else { self.entity_type.declared_count };
+        let count = if is_tracked { self.common_values(values) } else { self.entity_type.declared_count };
         state.set_current_values(
             &self.entity.as_cell(),
             &values.values.iter().enumerate().take(count).collect::<Vec<_>>(),
@@ -165,14 +165,22 @@ impl<T: Entity> EntityEntry<T> {
     ///
     /// The properties that differ from the new values are marked as modified.
     pub fn set_original_values(&self, values: &PropertyValues<T>) -> Result<()> {
+        let count = self.common_values(values);
         let mut state = self.context.state.lock();
-        state.check_original_key(self.entity.address(), values.values.iter().enumerate())?;
+        state.check_original_key(self.entity.address(), values.values.iter().enumerate().take(count))?;
         if let Some(entry) = state.find_mut(self.entity.address()) {
-            for index in entry.entity_type.members.iter() {
+            for index in entry.entity_type.members.iter().filter(|index| *index < count) {
                 entry.original[index].clone_from(&values.values[index]);
             }
         }
         state.detect_changes_of(self.entity.address())
+    }
+
+    /// How many of the values belong to this entity's type. The parts of different
+    /// owners have only the properties in common that their struct declares.
+    fn common_values(&self, values: &PropertyValues<T>) -> usize {
+        let is_same = self.entity_type.root == values.entity_type.root;
+        if is_same { values.values.len() } else { self.entity_type.declared_count }
     }
 
     /// `GetDatabaseValuesAsync()`: the values that the database has now, or

@@ -250,7 +250,7 @@ async fn elements_are_numbered_by_the_database() -> Result<()> {
             let raw = file.raw();
             let mut keys = raw.prepare("SELECT order_id || '.' || id FROM orders_lines ORDER BY order_id, id").unwrap();
             let keys: Vec<String> = keys.query_map([], |row| row.get(0)).unwrap().map(|k| k.unwrap()).collect();
-            assert_eq!(keys, ["1.1", "1.2", "1.3", "1.4", "2.1", "2.2", "2.3"]);
+            assert_eq!(keys, ["1.1", "1.2", "1.4", "1.5", "2.3", "2.6", "2.7"]);
         }
     }
     Ok(())
@@ -350,10 +350,10 @@ async fn the_tables_of_owned_types() -> Result<()> {
     let script = database.context().context().database().generate_create_script()?;
     let expected = r#"CREATE TABLE "orders_lines" (
     "order_id" INTEGER NOT NULL,
-    "id" INTEGER NOT NULL,
+    "id" INTEGER NOT NULL CONSTRAINT "PK_orders_lines" PRIMARY KEY AUTOINCREMENT,
     "product" TEXT NOT NULL,
     "quantity" INTEGER NOT NULL,
-    CONSTRAINT "PK_orders_lines" PRIMARY KEY ("order_id", "id"),
+    CONSTRAINT "AK_orders_lines" UNIQUE ("order_id", "id"),
     CONSTRAINT "FK_orders_lines_orders_order_id" FOREIGN KEY ("order_id") REFERENCES "orders" ("id") ON DELETE CASCADE
 );"#;
     assert!(script.contains(expected), "{script}");
@@ -362,16 +362,6 @@ async fn the_tables_of_owned_types() -> Result<()> {
     assert!(script.contains(expected), "{script}");
     assert_eq!(script.matches("CREATE TABLE").count(), 6);
     assert_eq!(script.matches("CREATE INDEX").count(), 0, "{script}");
-
-    let shop = database.context();
-    shop.orders.add(order("Ada", &["Tea"]))?;
-    database.lines.sql();
-    shop.save_changes_async().await?;
-    let sql = database.lines.sql().join("\n");
-    let expected = r#"INSERT INTO "orders_lines" ("product", "quantity", "order_id", "id")
-VALUES (@p0, @p1, @p2, (SELECT COALESCE(MAX("id"), 0) + 1 FROM "orders_lines" WHERE "id" > 0 AND "order_id" = @p2))
-RETURNING "id";"#;
-    assert!(sql.contains(expected), "{sql}");
     Ok(())
 }
 
@@ -595,6 +585,156 @@ async fn a_replaced_part_comes_back() -> Result<()> {
         assert!(shop.entry(&new).is_err());
         assert_eq!(shop.save_changes_async().await?, 0);
         assert_eq!(stored(&database).await?[0], ADA);
+    }
+    Ok(())
+}
+
+/// The parts of an owner are as new as the owner.
+#[tokio::test]
+async fn parts_of_new_owners_are_new() -> Result<()> {
+    #[derive(Debug, Default, Entity)]
+    struct Document {
+        id: rustnet_system::Guid,
+        #[foreign_key(document_id)]
+        author: Reference<Author>,
+        notes: Collection<Remark>,
+        shelf_id: Option<i32>,
+    }
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    #[table("authors")]
+    struct Author {
+        name: String,
+    }
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    struct Remark {
+        id: i32,
+        text: String,
+    }
+    #[derive(Debug, Default, Entity)]
+    struct Shelf {
+        id: i32,
+        documents: Collection<Document>,
+    }
+    #[derive(DbContext)]
+    struct Archive {
+        context: DbContext,
+        documents: DbSet<Document>,
+        shelves: DbSet<Shelf>,
+    }
+    fn document() -> Document {
+        let mut document = Document::default();
+        document.author.set(Author { name: "Ada".to_owned() });
+        document.notes.add(Remark { text: "New".to_owned(), ..Default::default() });
+        document
+    }
+    for database in databases::<Archive>().await? {
+        let db = database.context();
+        // The key is generated here, so it says nothing.
+        db.documents.attach(document())?;
+        db.documents.update(document())?;
+        assert_eq!(db.save_changes_async().await?, 6);
+        db.shelves.add(Shelf::default())?;
+        db.save_changes_async().await?;
+
+        // Something that is stored is added to a navigation of a tracked entity.
+        let db = database.context();
+        let mut same = db.documents.as_no_tracking().first_async().await?;
+        same.author.get().unwrap().write().name = "Bob".to_owned();
+        same.notes.clear();
+        let shelf = db.shelves.single_async().await?;
+        shelf.write().documents.add(same);
+        assert_eq!(db.save_changes_async().await?, 2);
+        let db = database.context();
+        let same = db.documents.single_where_async(|d| d.shelf_id.gt(0)).await?;
+        assert_eq!(same.read().author.get().unwrap().read().name, "Bob");
+        assert_eq!(same.read().notes.len(), 1);
+    }
+    Ok(())
+}
+
+/// New instances with the numbers of the old ones, such as those of a web page.
+#[tokio::test]
+async fn elements_can_be_replaced() -> Result<()> {
+    for database in databases::<Shop>().await? {
+        seed(&database).await?;
+        let shop = database.context();
+        let ada = shop.orders.find_async(1).await?.unwrap();
+        let id = ada.read().notes.get(0).unwrap().read().id;
+        ada.write().notes.clear();
+        ada.write().notes.add(Note { id, text: "Same row".to_owned(), ..Default::default() });
+        ada.write().notes.add(Note { text: "New row".to_owned(), ..Default::default() });
+        assert_eq!(shop.save_changes_async().await?, 2);
+        assert_eq!(stored(&database).await?[0], ADA.replace("(Ring twice)", "(Same row) (New row)"));
+    }
+    Ok(())
+}
+
+/// Two parts with the same struct, whose tables have other columns.
+#[tokio::test]
+async fn values_of_one_part_for_another() -> Result<()> {
+    #[derive(Debug, Default, Entity)]
+    struct Trip {
+        id: i32,
+        start: Reference<Address>,
+        stops: Collection<Address>,
+    }
+    #[derive(DbContext)]
+    struct Travel {
+        context: DbContext,
+        trips: DbSet<Trip>,
+    }
+    impl Travel {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.entity::<Trip>().owns_one(|t| t.start).to_table("starts");
+            Ok(())
+        }
+    }
+    for database in databases::<Travel>().await? {
+        let db = database.context();
+        let mut trip = Trip::default();
+        trip.start.set(address("Rome"));
+        trip.stops.add(address("Pisa"));
+        trip.stops.add(address("Milan"));
+        let trip = db.trips.add(trip)?.entity();
+        db.save_changes_async().await?;
+        let (start, stop) = (trip.read().start.get().unwrap(), trip.read().stops.get(0).unwrap());
+        let (start_entry, stop_entry) = (db.entry(&start)?, db.entry(&stop)?);
+        start_entry.set_current_values(&stop_entry.current_values()?)?;
+        assert_eq!(start.read().city, "Pisa");
+        start.write().city = "Bari".to_owned();
+        stop_entry.set_current_values(&start_entry.current_values()?)?;
+        stop_entry.set_original_values(&start_entry.original_values()?)?;
+        start_entry.set_original_values(&stop_entry.original_values()?)?;
+        assert_eq!(stop.read().city, "Bari");
+        db.save_changes_async().await?;
+        let trip = database.context().trips.as_no_tracking().single_async().await?;
+        let cities: Vec<_> = trip.stops.iter().map(|s| s.read().city.clone()).collect();
+        assert_eq!(
+            (trip.start.get().unwrap().read().city.as_str(), &cities[..]),
+            ("Bari", &["Bari".to_owned(), "Milan".to_owned()][..])
+        );
+    }
+    Ok(())
+}
+
+/// The number of a deleted element isn't used again: another context can still
+/// know the element.
+#[tokio::test]
+async fn numbers_are_not_used_twice() -> Result<()> {
+    for database in databases::<Shop>().await? {
+        seed(&database).await?;
+        let (shop, other) = (database.context(), database.context());
+        let same = other.orders.find_async(2).await?.unwrap();
+        let bob = shop.orders.find_async(2).await?.unwrap();
+        same.write().lines.clear();
+        other.save_changes_async().await?;
+        bob.write().lines.add(line("Bag", 9));
+        shop.save_changes_async().await?;
+        let lines = shop.orders.select_many_with(|o| o.lines, |o, l| (o.id, l.product));
+        assert_eq!(lines.count_where_async(|(id, _)| id.eq(2)).await?, 1);
+        assert_eq!(bob.read().lines.len(), 2);
     }
     Ok(())
 }

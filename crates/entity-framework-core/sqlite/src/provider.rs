@@ -196,7 +196,7 @@ impl IRelationalProvider for SqliteProvider {
                 continue;
             }
             let key = entity_type.key_properties();
-            if let Some(property) = key.clone().find(|p| is_generated_integer(p)).filter(|_| key.len() == 1) {
+            if let Some(property) = key.clone().find(|p| is_generated_integer(p)) {
                 // Only a column that is declared like this is the row's id.
                 if let Some(column_type) = property.column_type().filter(|t| !t.eq_ignore_ascii_case("INTEGER")) {
                     return Err(Exception::invalid_operation(format!(
@@ -208,7 +208,7 @@ impl IRelationalProvider for SqliteProvider {
                     )));
                 }
             }
-            // Those of owned types are numbered by owner.
+            // Those of owned types get a table where it works.
             if key.len() > 1 && !entity_type.is_owned() && key.clone().any(is_generated_integer) {
                 let names: Vec<_> = key.map(|p| format!("'{}'", p.name())).collect();
                 return Err(Exception::invalid_operation(format!(
@@ -226,18 +226,11 @@ impl IRelationalProvider for SqliteProvider {
         true
     }
 
+    /// The number in a composite key of an owned type counts the rows of the whole
+    /// table; see `with_row_id`.
     fn is_identity(&self, entity_type: &EntityType, property: &Property) -> bool {
-        let is_only_key = property.is_primary_key() && entity_type.key_properties().len() == 1;
-        // The others get a number too, so migrations are the same as for other
-        // databases.
-        (is_only_key && is_generated_integer(property)) || self.is_numbered_by_owner(entity_type, property)
-    }
-
-    /// Only the single column of a key can be the row's id.
-    fn is_numbered_by_owner(&self, entity_type: &EntityType, property: &Property) -> bool {
-        entity_type.is_owned()
-            && property.is_primary_key()
-            && entity_type.key_properties().len() > 1
+        property.is_primary_key()
+            && (entity_type.key_properties().len() == 1 || entity_type.is_owned())
             && is_generated_integer(property)
     }
 

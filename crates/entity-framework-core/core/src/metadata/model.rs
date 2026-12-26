@@ -284,6 +284,11 @@ impl EntityType {
         property >= self.declared_count
     }
 
+    /// Whether a property has the key of the owner, or a part of it.
+    pub(crate) fn is_of_owner(&self, property: usize) -> bool {
+        self.ownership.as_ref().is_some_and(|fk| fk.properties.contains(&property))
+    }
+
     /// The navigations to entities that are a part of this one.
     pub(crate) fn owned_navigations(&self) -> impl Iterator<Item = &Navigation> {
         self.navigations.iter().filter(|n| self.has_owned && n.is_owned())

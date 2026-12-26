@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rustnet_entity_framework_core::{DbType, DbValue};
 use rustnet_entity_framework_core_relational::migrations::{
-    DatabaseColumn, DatabaseModel, DatabaseTable, MigrationBuilder, MigrationOperation, MigrationScript,
+    DatabaseColumn, DatabaseKey, DatabaseModel, DatabaseTable, MigrationBuilder, MigrationOperation, MigrationScript,
     MigrationsLock, MigrationsSqlGenerator, TableName,
 };
 use rustnet_entity_framework_core_relational::storage::{DbCommand, IRelationalProvider};
@@ -217,11 +217,11 @@ impl Generator<'_> {
         let pending = std::mem::take(&mut self.pending);
         let tables = pending.iter().filter_map(|p| Some((model.find_table(&p.name)?, p.before.as_ref())));
         for (table, before) in tables.clone() {
-            let table = without_numbers_by_owner(table);
+            let table = with_row_id(table);
             check_identity(&table, &self.sql)?;
             match before {
                 None => self.sql.create_table(&table)?,
-                Some(before) => self.rebuild_table(&without_numbers_by_owner(before), &table)?,
+                Some(before) => self.rebuild_table(&with_row_id(before), &table)?,
             }
         }
         for (table, _) in tables {
@@ -279,17 +279,18 @@ impl Generator<'_> {
     }
 }
 
-/// The table as SQLite sees it. In a key with several columns, an `INSERT` finds
-/// the next number itself, which `is_numbered_by_owner` is for.
-fn without_numbers_by_owner(table: &DatabaseTable) -> Cow<'_, DatabaseTable> {
-    let key = table.primary_key.as_ref().map(|k| &k.columns).filter(|k| k.len() > 1);
-    let is_numbered = |c: &DatabaseColumn| c.is_identity && key.is_some_and(|k| k.contains(&c.name));
-    if !table.columns.iter().any(is_numbered) {
+/// SQLite only numbers the rows of a table whose key is that number. If it is
+/// one of several columns of the key, as in the tables of owned types, it becomes
+/// the key, and all of them a unique constraint that foreign keys can refer to.
+fn with_row_id(table: &DatabaseTable) -> Cow<'_, DatabaseTable> {
+    let Some(key) = table.primary_key.as_ref().filter(|k| k.columns.len() > 1) else { return Cow::Borrowed(table) };
+    let Some(number) = table.columns.iter().find(|c| c.is_identity && key.columns.contains(&c.name)) else {
         return Cow::Borrowed(table);
-    }
-    let mut table = table.clone();
-    table.columns.iter_mut().filter(|c| is_numbered(c)).for_each(|c| c.is_identity = false);
-    Cow::Owned(table)
+    };
+    let mut changed = table.clone();
+    changed.unique_constraints.insert(0, DatabaseKey { name: format!("AK_{}", table.name.name), ..key.clone() });
+    changed.primary_key = Some(DatabaseKey { columns: vec![number.name.clone()], ..key.clone() });
+    Cow::Owned(changed)
 }
 
 /// Whether the table has an `AUTOINCREMENT` column.

@@ -71,9 +71,9 @@
 //! | `DateOnly`, `TimeOnly`, `TimeSpan` | `TEXT`, `2026-02-03`, `04:05:06` and `1.02:03:04` |
 //!
 //! An integer key gets its value from SQLite (`AUTOINCREMENT`), unless it is
-//! set. The elements of a collection of an owned type are numbered for each
-//! owner, by the `INSERT`; the number of a deleted element can be used again.
-//! SQLite generates no other values: a `#[timestamp]` or
+//! set. SQLite can't do that for one of several columns of a key, as the table of
+//! a collection of an [owned type](trait@Entity#owned-types) has. There, the
+//! number alone is the primary key, and all columns have a unique constraint. SQLite generates no other values: a `#[timestamp]` or
 //! `#[database_generated(...)]` column is left out of the `INSERT` and read
 //! back, so the column needs a default value (`has_default_value_sql`) or a
 //! trigger. SQLite reads it back before an

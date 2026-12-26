@@ -402,6 +402,7 @@ impl StateManager {
         let mut stack = vec![Found { entity, entity_type: entity_type.clone(), from }];
         // Entities that wait for their principals.
         let mut visited = HashSet::new();
+        let first = ids.len();
         while let Some(Found { entity, entity_type, from }) = stack.pop() {
             if self.id_of(&entity).is_some() {
                 continue;
@@ -419,7 +420,8 @@ impl StateManager {
                 }
             }
             let inherited = self.inherited_key(&entity_type, &navigations, from);
-            let state = self.state_in_graph(&entity, &entity_type, states, &inherited)?;
+            let owner = self.owner_in_graph(&entity_type, &navigations, from, ids.get(first));
+            let state = self.state_in_graph(&entity, &entity_type, states, &inherited, owner)?;
             let id = self.start_tracking(entity, &entity_type, state, &inherited)?;
             ids.push(id);
             for (navigation, targets) in navigations.iter().rev() {
@@ -442,25 +444,46 @@ impl StateManager {
         new.map(|t| Found { entity: t.clone(), entity_type: self.type_in(navigation, t).clone(), from }).collect()
     }
 
-    /// `EntityGraphAttacher.PaintAction` with `IsKeySet`
+    /// The state of the owner of an entity that is about to be tracked, and
+    /// whether it was found together with it. `first_new` is the first entry that
+    /// was.
+    fn owner_in_graph(
+        &self,
+        entity_type: &EntityType,
+        navigations: &[ChangedNavigation],
+        from: Option<(u64, usize)>,
+        first_new: Option<&u64>,
+    ) -> Option<(EntityState, bool)> {
+        let owner = self.principal_in_graph(entity_type.ownership()?, navigations, from)?;
+        // Ids grow.
+        Some((self.entries[&owner].state, first_new.is_some_and(|first| owner >= *first)))
+    }
+
+    /// `EntityGraphAttacher.PaintAction` with `IsKeySet`. `owner` is the result
+    /// of [`owner_in_graph`](Self::owner_in_graph).
     pub(super) fn state_in_graph(
         &self,
         entity: &Arc<dyn EntityCell>,
         entity_type: &EntityType,
         states: GraphStates,
         inherited: &Inherited,
+        owner: Option<(EntityState, bool)>,
     ) -> Result<EntityState> {
         let mut is_generated = false;
-        // A part of a stored entity is stored, unless its own key isn't set.
-        let is_of_owner = |index: usize| {
-            entity_type.ownership().is_some_and(|fk| fk.properties.contains(&index))
-                && inherited.iter().any(|(i, _, is_temporary)| *i == index && !is_temporary)
-        };
-        for property in entity_type.key_properties() {
-            let index = property.index;
-            if is_of_owner(index) {
-                continue;
+        if let Some((EntityState::Added, _)) = owner {
+            return Ok(EntityState::Added); // nothing of it is stored
+        }
+        // The key of a stored owner says nothing about its parts.
+        let ownership = entity_type.ownership().filter(|_| owner.is_some());
+        let is_of_owner = |index: usize| ownership.is_some_and(|fk| fk.properties.contains(&index));
+        if let Some((state, true)) = owner {
+            // Without a key of its own, it is what its owner is.
+            if entity_type.key_properties().all(|p| is_of_owner(p.index)) {
+                return Ok(state);
             }
+        }
+        for property in entity_type.key_properties().filter(|p| !is_of_owner(p.index)) {
+            let index = property.index;
             if property.value_generated.for_add() || property.is_foreign_key {
                 let value = entity_type.value_of(&**entity, index)?;
                 let gets_another = || inherited.iter().any(|(i, new, _)| *i == index && *new != value);
@@ -508,13 +531,7 @@ impl StateManager {
             if !foreign_key.properties.iter().any(|p| entity_type.key_set.contains(*p)) {
                 continue;
             }
-            let found_in = from.filter(|(owner, navigation)| {
-                let navigation = &self.entries[owner].entity_type.navigations[*navigation];
-                !navigation.is_on_dependent && navigation.foreign_key.index == foreign_key.index
-            });
-            let own = navigations.iter().find(|(n, _)| Some(*n) == foreign_key.dependent_navigation);
-            let own = own.and_then(|(_, targets)| self.id_of(targets.first()?));
-            let Some(principal) = own.or(found_in.map(|(owner, _)| owner)) else { continue };
+            let Some(principal) = self.principal_in_graph(foreign_key, navigations, from) else { continue };
             for (index, value, is_temporary) in self.values_from(foreign_key, principal) {
                 if entity_type.key_set.contains(index) && inherited.iter().all(|(i, ..)| *i != index) {
                     inherited.push((index, value, is_temporary));
@@ -522,6 +539,23 @@ impl StateManager {
             }
         }
         inherited
+    }
+
+    /// The tracked principal of an entity that isn't tracked yet.
+    fn principal_in_graph(
+        &self,
+        foreign_key: &ForeignKey,
+        navigations: &[ChangedNavigation],
+        from: Option<(u64, usize)>,
+    ) -> Option<u64> {
+        let own = navigations.iter().find(|(n, _)| Some(*n) == foreign_key.dependent_navigation);
+        let own = own.and_then(|(_, targets)| self.id_of(targets.first()?));
+        own.or_else(|| {
+            let (principal, navigation) = from?;
+            let navigation = &self.entries[&principal].entity_type.navigations[navigation];
+            let is_found = !navigation.is_on_dependent && navigation.foreign_key.index == foreign_key.index;
+            is_found.then_some(principal)
+        })
     }
 
     /// The foreign key values that refer to a principal, and whether they are
@@ -820,8 +854,12 @@ impl StateManager {
         let navigations = entity.changed_navigations(&snapshots(entity_type))?;
         let inherited = self.inherited_key(entity_type, &navigations, Some((owner, navigation)));
         let mut values = entity_type.values_of(&**entity)?;
-        if self.state_in_graph(entity, entity_type, GraphStates::DETECTED, &inherited)? == EntityState::Added {
-            inherited.into_iter().for_each(|(index, value, _)| values[index] = value);
+        let state = self.owner_in_graph(entity_type, &navigations, Some((owner, navigation)), None);
+        let state = self.state_in_graph(entity, entity_type, GraphStates::DETECTED, &inherited, state)?;
+        // The same as in `start_tracking`.
+        let is_inherited = |index: usize| state == EntityState::Added || entity_type.is_of_owner(index);
+        for (index, value, _) in inherited.into_iter().filter(|(index, ..)| is_inherited(*index)) {
+            values[index] = value;
         }
         let slot = (entity_type.root, Key::of(entity_type, &values));
         let Some(&replaced) = self.identity_map.get(&slot) else { return Ok(()) };
