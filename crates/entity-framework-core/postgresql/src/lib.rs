@@ -157,7 +157,7 @@ pub use connection::NpgsqlConnection;
 pub use connection_string::{ChannelBinding, NpgsqlConnectionStringBuilder, SslMode};
 pub use error_codes::PostgresErrorCodes;
 pub use exception::PostgresExceptionExtensions;
-pub use rustnet_entity_framework_core_relational::RelationalDatabaseFacadeExtensions;
+pub use rustnet_entity_framework_core_relational::{RelationalDatabaseFacadeExtensions, RelationalQueryableExtensions};
 
 use provider::{NpgsqlProvider, Source};
 

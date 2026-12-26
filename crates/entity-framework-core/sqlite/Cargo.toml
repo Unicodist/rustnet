@@ -29,6 +29,7 @@ rustnet-entity-framework-core-in-memory.workspace = true
 rustnet-entity-framework-core-postgresql.workspace = true
 rustnet-extensions-dependency-injection.workspace = true
 rustnet-extensions-logging.workspace = true
+rustnet-linq-async.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
 

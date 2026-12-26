@@ -47,6 +47,12 @@ pub struct DbCommand {
 /// `BuildIndexMap`: the positions of the columns in a result that has the
 /// columns `actual`. An exact name goes before one in another case.
 pub fn column_ordinals(names: &[Arc<str>], actual: &[impl AsRef<str>]) -> Result<Vec<usize>> {
+    // A single value of `sql_query`: there is no doubt which column it is.
+    if let ([name], [_]) = (names, actual) {
+        if **name == *"value" {
+            return Ok(vec![0]);
+        }
+    }
     let find = |name: &Arc<str>| {
         let mut positions = actual.iter().map(AsRef::as_ref);
         let position = positions.clone().position(|a| *a == **name);

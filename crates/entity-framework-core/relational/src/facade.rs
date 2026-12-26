@@ -79,9 +79,11 @@ pub trait RelationalDatabaseFacadeExtensions {
     /// `SqlQuery<T>($"...")`: a query with SQL that returns values, or
     /// structs with `#[derive(Projection)]`, that aren't in the model.
     ///
-    /// The SQL must return a column with the name of each field, or for a
-    /// single value, one with the name `value`. Other operators can follow, if
-    /// the SQL is a `SELECT` that can be a subquery:
+    /// The SQL must return a column with the name of each field. For values,
+    /// such as in `sql_query::<i32>`, it returns one column. Other operators
+    /// can follow if the SQL is a `SELECT` that can be a subquery. The column
+    /// of a value must have the name `value` then, also for `first_async`,
+    /// `single_async` and `count_async`.
     ///
     /// ```
     /// # use rustnet_entity_framework_core::{DbContext, DbContextOptions, Projection, sql};

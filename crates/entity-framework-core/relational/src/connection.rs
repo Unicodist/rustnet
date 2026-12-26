@@ -332,10 +332,12 @@ impl IRowReader for RelationalDataReader {
     fn read(&mut self) -> DatabaseFuture<'_, Option<Vec<Vec<DbValue>>>> {
         Box::pin(async move {
             let rows = self.reader.read().await;
-            if let (Some(start), Some(command)) = (self.start.take(), self.batch.commands.first()) {
-                match &rows {
-                    Ok(_) => self.connection.log_executed(command, start.elapsed()),
-                    Err(error) => self.connection.log_failed(command, error),
+            if let Some(command) = self.batch.commands.first() {
+                match (&rows, self.start.take()) {
+                    (Ok(_), Some(start)) => self.connection.log_executed(command, start.elapsed()),
+                    // Also after some rows, when it was logged as executed.
+                    (Err(error), _) => self.connection.log_failed(command, error),
+                    (Ok(_), None) => {}
                 }
             }
             rows

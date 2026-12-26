@@ -57,9 +57,8 @@ pub trait QueryResult: QueryElement {
     fn read_untracked(rows: Rows<'_>) -> Result<Vec<Self::UntrackedResult>>;
 }
 
-/// What `sql_query` can return: a value such as `i32`, whose column must have
-/// the name `value`, or a struct with `#[derive(Projection)]`, which has a
-/// column for each field.
+/// What `sql_query` can return: a value such as `i32`, or a struct with
+/// `#[derive(Projection)]`, which has a column for each field.
 #[diagnostic::on_unimplemented(
     message = "`sql_query` can't return elements of type `{Self}`",
     note = "use a type that a property can have, or a struct with `#[derive(Projection)]`"

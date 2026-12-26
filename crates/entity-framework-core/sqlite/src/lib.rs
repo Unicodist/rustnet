@@ -144,7 +144,7 @@ use rustnet_extensions_dependency_injection_abstractions::ServiceCollection;
 pub use connection::SqliteConnection;
 pub use connection_string::{SqliteCacheMode, SqliteConnectionStringBuilder, SqliteOpenMode};
 pub use exception::SqliteExceptionExtensions;
-pub use rustnet_entity_framework_core_relational::RelationalDatabaseFacadeExtensions;
+pub use rustnet_entity_framework_core_relational::{RelationalDatabaseFacadeExtensions, RelationalQueryableExtensions};
 
 use provider::{Source, SqliteProvider};
 
