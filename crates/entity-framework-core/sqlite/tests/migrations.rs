@@ -241,6 +241,10 @@ async fn up_and_down() -> Result<()> {
         assert_eq!(
             server.lines.take("Migrations"),
             [
+                // Not all columns are as in the model.
+                "The model has pending changes, which no migration makes. Add a new migration before updating the \
+                 database, for example with 'rustnet ef migrations add'."
+                    .to_owned(),
                 format!(
                     "Migrating using database '{}' on server '{}'.",
                     if server.is_sqlite() { "main" } else { database_name(&context).leak() },

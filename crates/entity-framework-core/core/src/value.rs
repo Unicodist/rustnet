@@ -61,7 +61,7 @@ impl DbType {
     }
 
     /// `default` of the type.
-    pub(crate) fn default_value(self) -> DbValue {
+    pub fn default_value(self) -> DbValue {
         match self {
             Self::Boolean => DbValue::Boolean(false),
             Self::Single => DbValue::Single(0.0),

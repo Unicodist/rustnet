@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+## What `rustnet ef` needs of an application.
+design = ["rustnet-entity-framework-core-relational/design"]
+
 [dependencies]
 rustnet-system.workspace = true
 rustnet-threading.workspace = true

@@ -78,9 +78,22 @@ fn is_numeric(column_type: &str) -> bool {
     name.contains("INT") || !["CHAR", "CLOB", "TEXT", "BLOB"].iter().any(|n| name.contains(n))
 }
 
+impl Source {
+    pub(crate) fn from_connection_string(text: String) -> Self {
+        match text.parse() {
+            Ok(settings) => Self::ConnectionString { settings: Arc::new(settings), text },
+            Err(error) => Self::Invalid(error),
+        }
+    }
+}
+
 impl IRelationalProvider for SqliteProvider {
     fn name(&self) -> &str {
         env!("CARGO_PKG_NAME")
+    }
+
+    fn with_connection_string(&self, connection_string: &str) -> Result<Arc<dyn IRelationalProvider>> {
+        Ok(Arc::new(Self { source: Source::from_connection_string(connection_string.to_owned()) }))
     }
 
     fn sql_generation_helper(&self) -> &dyn ISqlGenerationHelper {

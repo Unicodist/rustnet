@@ -273,6 +273,10 @@ extern crate self as rustnet_entity_framework_core;
 
 pub mod change_tracking;
 mod context;
+#[cfg(feature = "design")]
+#[doc(hidden)]
+pub mod design;
+mod ef;
 mod entity;
 mod errors;
 pub mod metadata;
@@ -289,6 +293,7 @@ mod value;
 
 pub use change_tracking::EntityState;
 pub use context::{DatabaseFacade, DbContext, DbContextTransaction, IDbContext};
+pub use ef::EF;
 pub use entity::{Entity, MemberSelection, Tracked};
 pub use metadata::ModelBuilder;
 pub use navigation::{Collection, CollectionIter, NavigationExpression, NavigationField, Reference};

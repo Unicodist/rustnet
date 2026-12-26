@@ -289,12 +289,7 @@ impl NpgsqlDbContextOptionsExtensions for DbContextOptionsBuilder {
         connection_string: impl Into<String>,
         configure: impl FnOnce(&mut NpgsqlDbContextOptionsBuilder) -> &mut NpgsqlDbContextOptionsBuilder,
     ) -> &mut Self {
-        let settings = connection_string.into().parse::<NpgsqlConnectionStringBuilder>();
-        let source = match settings.and_then(NpgsqlConnectionStringBuilder::resolve) {
-            Ok(settings) => Source::Settings(Arc::new(settings)),
-            Err(error) => Source::Invalid(error),
-        };
-        use_source(self, source, configure)
+        use_source(self, Source::from_connection_string(&connection_string.into()), configure)
     }
 
     fn use_npgsql_connection_with(

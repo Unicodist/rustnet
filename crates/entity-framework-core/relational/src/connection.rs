@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use rustnet_entity_framework_core::storage::{DatabaseFuture, IDbContextTransaction, IRowReader};
-use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
+use rustnet_entity_framework_core::{DbType, DbValue};
 use rustnet_extensions_logging_abstractions::{
     ILogger, ILoggerFactory, LogLevel, NullLoggerFactory, log_debug, log_error, log_information,
 };
@@ -70,9 +70,10 @@ impl RelationalConnection {
         provider: Arc<dyn IRelationalProvider>,
         db: Arc<dyn DbConnection>,
         command_timeout: Option<Duration>,
-        options: &CoreOptions,
+        logger_factory: Option<&Arc<dyn ILoggerFactory>>,
+        sensitive: bool,
     ) -> Self {
-        let loggers: &dyn ILoggerFactory = match options.logger_factory() {
+        let loggers: &dyn ILoggerFactory = match logger_factory {
             Some(factory) => &**factory,
             None => &NullLoggerFactory,
         };
@@ -80,7 +81,7 @@ impl RelationalConnection {
             command_timeout: command_timeout.unwrap_or_else(|| db.default_timeout()),
             provider,
             db,
-            sensitive: options.is_sensitive_data_logging_enabled(),
+            sensitive,
             connection_logger: loggers.create_logger("Microsoft.EntityFrameworkCore.Database.Connection"),
             command_logger: loggers.create_logger("Microsoft.EntityFrameworkCore.Database.Command"),
             transaction_logger: loggers.create_logger("Microsoft.EntityFrameworkCore.Database.Transaction"),

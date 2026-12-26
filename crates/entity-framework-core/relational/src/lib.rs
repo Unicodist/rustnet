@@ -27,6 +27,8 @@
 mod connection;
 mod connection_string;
 mod database;
+#[cfg(feature = "design")]
+mod design;
 mod facade;
 pub mod metadata;
 pub mod migrations;

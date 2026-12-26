@@ -103,6 +103,11 @@ impl RelationalModel {
         Ok(script.commands.into_iter().map(|c| c.text).collect())
     }
 
+    /// `GenerateCreateScript()`
+    pub(crate) fn create_script(&self, provider: &dyn IRelationalProvider) -> Result<String> {
+        Ok(self.create_statements(provider)?.iter().map(|s| format!("{s}\n\n")).collect())
+    }
+
     /// The operations that create the whole model, without its views: the
     /// schemas, the tables, each after those that it refers to, and then the
     /// indexes. `DatabaseModel::from_operations` makes a model of them that can
@@ -308,7 +313,7 @@ impl Table {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use rustnet_entity_framework_core::query::Method;
@@ -341,11 +346,12 @@ mod tests {
     }
 
     /// Standard SQL, only for creating tables.
-    struct Provider;
+    pub(crate) struct Provider;
 
     impl ISqlGenerationHelper for Provider {
-        fn append_literal(&self, _: &mut String, _: &DbValue) -> Result<()> {
-            unreachable!()
+        fn append_literal(&self, sql: &mut String, value: &DbValue) -> Result<()> {
+            sql.push_str(&value.to_string());
+            Ok(())
         }
     }
 
@@ -362,8 +368,8 @@ mod tests {
             unreachable!()
         }
 
-        fn type_name(&self, _: DbType) -> &'static str {
-            "integer"
+        fn type_name(&self, db_type: DbType) -> &'static str {
+            if db_type == DbType::String { "text" } else { "integer" }
         }
 
         fn translate_method(&self, _: Method, _: &[MethodArgument<'_>]) -> Option<SqlExpression> {

@@ -150,6 +150,24 @@ pub trait IDatabase: Send + Sync {
     fn provider_services(&self) -> Option<&(dyn Any + Send + Sync)> {
         None
     }
+
+    /// Runs a command of `rustnet ef`.
+    #[cfg(feature = "design")]
+    #[doc(hidden)]
+    fn design_command<'a>(
+        &'a self,
+        command: &'a str,
+        arguments: &'a serde_json::Map<String, serde_json::Value>,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, serde_json::Value> {
+        let _ = (command, arguments, token);
+        // RelationalStrings.RelationalNotInUse
+        Box::pin(async {
+            Err(Exception::invalid_operation(
+                "Relational-specific methods can only be used when the context is using a relational database provider.",
+            ))
+        })
+    }
 }
 
 fn execute_not_supported<'a>() -> DatabaseFuture<'a, usize> {

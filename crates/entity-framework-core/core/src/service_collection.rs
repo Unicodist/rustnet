@@ -105,6 +105,8 @@ fn create_options<TContext>(
 }
 
 fn add_context<TContext: IDbContext>(services: &mut ServiceCollection) {
+    #[cfg(feature = "design")]
+    crate::design::register::<TContext>(services);
     services.try_add_scoped_factory::<TContext, _>(|services| {
         let options = services.get_required_service::<DbContextOptions<TContext>>()?;
         Ok(Arc::new(TContext::from_options((*options).clone())?))

@@ -88,9 +88,27 @@ fn can_be_identity(column_type: &str) -> bool {
     is_serial(&name) || matches!(name.as_str(), "smallint" | "integer" | "bigint" | "int" | "int2" | "int4" | "int8")
 }
 
+impl Source {
+    pub(crate) fn from_connection_string(text: &str) -> Self {
+        let settings = text.parse::<NpgsqlConnectionStringBuilder>();
+        match settings.and_then(NpgsqlConnectionStringBuilder::resolve) {
+            Ok(settings) => Self::Settings(Arc::new(settings)),
+            Err(error) => Self::Invalid(error),
+        }
+    }
+}
+
 impl IRelationalProvider for NpgsqlProvider {
     fn name(&self) -> &str {
         env!("CARGO_PKG_NAME")
+    }
+
+    fn with_connection_string(&self, connection_string: &str) -> Result<Arc<dyn IRelationalProvider>> {
+        Ok(Arc::new(Self {
+            source: Source::from_connection_string(connection_string),
+            admin_database: self.admin_database.clone(),
+            reverse_null_ordering: self.reverse_null_ordering,
+        }))
     }
 
     fn sql_generation_helper(&self) -> &dyn ISqlGenerationHelper {

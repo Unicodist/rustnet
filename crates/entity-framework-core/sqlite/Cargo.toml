@@ -11,6 +11,8 @@ rust-version.workspace = true
 default = ["bundled"]
 ## Compiles SQLite into the application. Without it, the system's library is used.
 bundled = ["rusqlite/bundled"]
+## What `rustnet ef` needs of an application.
+design = ["rustnet-entity-framework-core-relational/design"]
 
 [dependencies]
 rustnet-system.workspace = true
@@ -32,7 +34,12 @@ rustnet-extensions-logging.workspace = true
 rustnet-linq-async.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
+serde_json = "1"
 
 [[bench]]
 name = "sqlite"
 harness = false
+
+[[test]]
+name = "design"
+required-features = ["design"]

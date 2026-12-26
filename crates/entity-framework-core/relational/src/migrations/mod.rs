@@ -84,6 +84,7 @@
 
 mod builder;
 mod database_model;
+mod differ;
 mod migrator;
 mod operations;
 mod sql;
@@ -94,6 +95,7 @@ pub use builder::{
     ColumnBuilder, ColumnNames, CreateIndexBuilder, CreateTableBuilder, ForeignKeyBuilder, MigrationBuilder, SqlBuilder,
 };
 pub use database_model::DatabaseModel;
+pub use differ::{MigrationDifferences, MigrationsModelDiffer};
 pub use migrator::MigrationsLock;
 pub use operations::{
     DatabaseCheckConstraint, DatabaseColumn, DatabaseForeignKey, DatabaseIndex, DatabaseKey, DatabaseTable,
@@ -102,6 +104,8 @@ pub use operations::{
 pub use sql::{MigrationCommand, MigrationScript, MigrationsSqlGenerator};
 
 pub(crate) use migrator::Migrator;
+#[cfg(feature = "design")]
+pub(crate) use migrator::{contains, name, split_id};
 
 /// `Migration.InitialDatabase`: the target for a database without any
 /// migration.

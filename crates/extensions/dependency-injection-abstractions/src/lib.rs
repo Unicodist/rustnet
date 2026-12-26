@@ -96,4 +96,10 @@ pub use rustnet_extensions_dependency_injection_macros::Injectable;
 #[doc(hidden)]
 pub mod __private {
     pub use rustnet_system::Result;
+
+    /// A service that is called with every service provider that has it, once
+    /// the provider is built. `rustnet ef` finds the contexts of an application
+    /// with it.
+    #[derive(Debug)]
+    pub struct ProviderBuiltCallback(pub fn(&dyn crate::IServiceProvider));
 }

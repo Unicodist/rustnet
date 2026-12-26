@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+## What `rustnet ef` needs of an application. The command turns it on.
+design = ["dep:serde_json", "dep:tokio"]
+
 [dependencies]
 rustnet-system.workspace = true
 rustnet-collections.workspace = true
@@ -17,6 +21,8 @@ rustnet-entity-framework-core-macros.workspace = true
 futures-core.workspace = true
 hashbrown.workspace = true
 parking_lot.workspace = true
+serde_json = { version = "1", optional = true }
+tokio = { workspace = true, features = ["rt", "net", "time"], optional = true }
 
 [dev-dependencies]
 rustnet-extensions-dependency-injection.workspace = true
