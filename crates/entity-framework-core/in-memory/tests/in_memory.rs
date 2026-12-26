@@ -748,3 +748,39 @@ async fn decimals_are_exact() -> Result<()> {
     assert!(overflow.unwrap_err().is(&ExceptionKind::OverflowException));
     Ok(())
 }
+
+/// A bulk update is a change like that of another context.
+#[tokio::test]
+async fn bulk_updates_change_versions() -> Result<()> {
+    let fixture = Fixture::with_blogs(&["a", "b"]).await?;
+    let db = fixture.context();
+    db.orders.add_range([(); 3].map(|()| Order { customer: "a".into(), ..Default::default() }))?;
+    db.save_changes_async().await?;
+    let order = db.orders.find_async(2).await?.unwrap();
+    let version = order.read().version.clone();
+    let last = fixture.context().orders.where_(|o| o.id.ge(2));
+    let count = last.execute_update_async(|s| s.set_property(|o| o.customer, "b"));
+    assert_eq!(count.await?, 2);
+    order.write().customer = "c".into();
+    let error = db.save_changes_async().await.unwrap_err();
+    assert!(error.is(&ExceptionKind::DbUpdateConcurrencyException), "{error:?}");
+    db.entry(&order)?.reload_async().await?;
+    assert_ne!(order.read().version, version);
+    assert_eq!(order.read().customer, "b");
+    order.write().customer = "c".into();
+    assert_eq!(db.save_changes_async().await?, 1);
+
+    // A required value.
+    let error = db.blogs.execute_update_async(|s| s.set_property(|b| b.owner, None)).await.unwrap_err();
+    assert!(error.message().contains("Required properties '{'owner'}' are missing"), "{error}");
+    assert_eq!(db.blogs.where_(|b| b.owner.eq("me")).count_async().await?, 2);
+    // Keys that are exchanged are never the same at the end.
+    db.blogs.execute_update_async(|s| s.set_property_with(|b| b.blog_id, |b| -b.blog_id + 3)).await?;
+    assert_eq!(fixture.context().blogs.find_async(1).await?.unwrap().read().url, "b");
+    assert_eq!(db.blogs.execute_delete_async().await?, 2);
+    // New keys don't repeat the old ones.
+    db.blogs.add(blog("c"))?;
+    db.save_changes_async().await?;
+    assert!(db.blogs.as_no_tracking().single_async().await?.blog_id >= 3);
+    Ok(())
+}

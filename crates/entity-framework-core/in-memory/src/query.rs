@@ -6,7 +6,9 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use rustnet_entity_framework_core::query::{Aggregation, BinaryOperator, ExpressionNode, Method, UnaryOperator};
-use rustnet_entity_framework_core::storage::{self, Aggregate, JoinKind, Query, QueryOperator, QueryResultKind};
+use rustnet_entity_framework_core::storage::{
+    self, Aggregate, JoinKind, PropertySetter, Query, QueryOperator, QueryResultKind, QuerySource,
+};
 use rustnet_entity_framework_core::{DbType, DbValue};
 use rustnet_system::{Decimal, Exception, Result};
 
@@ -38,8 +40,43 @@ pub(crate) fn run(query: &Query, store: &Store) -> Result<Vec<Row>> {
     Ok(vec![vec![value]])
 }
 
+/// The rows, and the values that `ExecuteUpdate` sets for each of them. Only
+/// the first one with the same `key`, because the others are the same row of
+/// the table that is changed.
+pub(crate) fn run_update(
+    query: &Query,
+    key: &[usize],
+    setters: &[PropertySetter],
+    store: &Store,
+) -> Result<Vec<(Row, Vec<DbValue>)>> {
+    let mut known = HashSet::new();
+    let mut updates = Vec::new();
+    for row in apply_operators(query, store)?.rows {
+        let key: Row = key.iter().map(|column| row[*column].clone()).collect();
+        if known.insert(key.clone()) {
+            let values = setters.iter().map(|s| Ok(evaluate(&s.value, &row)?.into_owned()));
+            let values = values.collect::<Result<_>>()?;
+            updates.push((key, values));
+        }
+    }
+    Ok(updates)
+}
+
+/// A value for a property. Calculations with small integers have a larger type.
+pub(crate) fn convert(value: DbValue, db_type: DbType) -> Result<DbValue> {
+    match value.as_integer() {
+        Some(integer) if value.db_type() != Some(db_type) && db_type.is_integer() => from_integer(integer, db_type),
+        _ => Ok(value),
+    }
+}
+
 fn apply_operators<'a>(query: &Query, store: &'a Store) -> Result<Rows<'a>> {
-    let rows: Vec<_> = store.rows(&query.entity_type).map(Cow::Borrowed).collect();
+    let QuerySource::Table(entity_type) = &query.source else {
+        return Err(Exception::invalid_operation(
+            "The in-memory provider can't run SQL. 'from_sql' and 'sql_query' need a relational database provider.",
+        ));
+    };
+    let rows: Vec<_> = store.rows(entity_type).map(Cow::Borrowed).collect();
     let mut rows = Rows { ranks: vec![0; rows.len()], rows };
     for operator in &query.operators {
         rows = rows.apply(operator, store)?;
@@ -493,6 +530,22 @@ fn call(method: Method, arguments: &[Cow<'_, DbValue>]) -> Result<DbValue> {
         (Method::ToLower, [text]) => DbValue::String(text.to_lowercase()),
         (Method::ToUpper, [text]) => DbValue::String(text.to_uppercase()),
         (Method::Trim, [text]) => DbValue::String(text.trim_matches(' ').to_owned()),
+        (Method::TrimStart, [text]) => DbValue::String(text.trim_start_matches(' ').to_owned()),
+        (Method::TrimEnd, [text]) => DbValue::String(text.trim_end_matches(' ').to_owned()),
+        (Method::Replace, [text, "", _]) => DbValue::String((*text).to_owned()),
+        (Method::Replace, [text, old, new]) => DbValue::String(text.replace(old, new)),
+        (Method::IndexOf, [text, value]) => {
+            let index = text.find(value).map_or(-1, |i| text[..i].chars().count() as i128);
+            from_integer(index, DbType::Int32)?
+        }
+        (Method::Substring, [text]) => {
+            let number = |i: usize| arguments[i].as_integer().ok_or_else(not_supported);
+            let start = number(1)?;
+            let end = if arguments.len() > 2 { start.saturating_add(number(2)?) } else { i128::MAX };
+            let position = |i: i128| usize::try_from(i.max(0)).unwrap_or(usize::MAX);
+            let (start, end) = (position(start), position(end));
+            DbValue::String(text.chars().skip(start).take(end.saturating_sub(start)).collect())
+        }
         (Method::Contains, [text, value]) => DbValue::Boolean(text.contains(value)),
         (Method::StartsWith, [text, value]) => DbValue::Boolean(text.starts_with(value)),
         (Method::EndsWith, [text, value]) => DbValue::Boolean(text.ends_with(value)),

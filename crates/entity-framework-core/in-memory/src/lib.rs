@@ -51,6 +51,9 @@
 //! - A method of a text or date that is null returns null, or `false`, as in
 //!   SQL. In .NET it throws a `NullReferenceException`.
 //! - Calculations that overflow are errors.
+//! - SQL of your own can't run, as in .NET, but
+//!   [`execute_update_async`](rustnet_entity_framework_core::Queryable::execute_update_async)
+//!   and `execute_delete_async` work here.
 //! - The table of a keyless entity type or view is always empty.
 //! - `begin_transaction_async` is an error, as it is in .NET by default. There is
 //!   no way to have it ignored.

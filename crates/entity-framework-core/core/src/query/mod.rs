@@ -2,6 +2,8 @@
 //! provider translates or evaluates.
 
 mod element;
+mod enumerable;
+mod execute;
 mod expression;
 mod grouping;
 mod include;
@@ -15,8 +17,11 @@ pub(crate) use element::Data;
 #[doc(hidden)]
 pub use element::{Layout, Rows, entity_layout};
 pub use element::{
-    NoTracking, Optional, OptionalExpressions, Projection, QueryElement, QueryResult, QueryTrackingBehavior, TrackAll,
+    NoTracking, Optional, OptionalExpressions, Projection, QueryElement, QueryResult, QueryTrackingBehavior,
+    SqlQueryResult, TrackAll,
 };
+pub use enumerable::AsyncEnumerable;
+pub use execute::UpdateSettersBuilder;
 pub use expression::{Expression, Member, MemberExpression};
 pub use grouping::{GroupElements, GroupValues, Grouping, GroupingExpressions};
 pub use include::IncludableQueryable;

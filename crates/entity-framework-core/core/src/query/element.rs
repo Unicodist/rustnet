@@ -15,6 +15,7 @@ use super::values::Nullability;
 use crate::context::ContextInner;
 use crate::entity::{Entity, Tracked, convert_property_owned};
 use crate::metadata::{EntityType, Model};
+use crate::storage::SqlColumn;
 use crate::value::{DbValue, PropertyValue};
 
 /// The `T` of a [`Queryable<T>`](super::Queryable): an entity, a value such as
@@ -54,6 +55,24 @@ pub trait QueryResult: QueryElement {
     fn read_tracked(rows: Rows<'_>) -> Result<Vec<Self::TrackedResult>>;
     #[doc(hidden)]
     fn read_untracked(rows: Rows<'_>) -> Result<Vec<Self::UntrackedResult>>;
+}
+
+/// What `sql_query` can return: a value such as `i32`, or a struct with
+/// `#[derive(Projection)]`, which has a column for each field.
+#[diagnostic::on_unimplemented(
+    message = "`sql_query` can't return elements of type `{Self}`",
+    note = "use a type that a property can have, or a struct with `#[derive(Projection)]`"
+)]
+pub trait SqlQueryResult: QueryResult {
+    /// The columns that the SQL must return.
+    #[doc(hidden)]
+    fn sql_columns() -> Vec<SqlColumn>;
+}
+
+impl<T: PropertyValue> SqlQueryResult for T {
+    fn sql_columns() -> Vec<SqlColumn> {
+        vec![SqlColumn::new::<T>("value")]
+    }
 }
 
 /// `QueryTrackingBehavior`: whether the context tracks the entities that a

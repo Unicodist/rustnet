@@ -757,17 +757,19 @@ pub mod prelude {
     };
     #[cfg(feature = "efcore-in-memory")]
     pub use crate::microsoft::entity_framework_core::InMemoryDbContextOptionsExtensions;
-    #[cfg(any(feature = "efcore-sqlite", feature = "efcore-postgresql"))]
-    pub use crate::microsoft::entity_framework_core::RelationalDatabaseFacadeExtensions;
     #[cfg(feature = "efcore")]
     pub use crate::microsoft::entity_framework_core::{
         Collection, DbContext, DbContextOptions, DbContextOptionsBuilder, DbSet, Entity,
         EntityFrameworkServiceCollectionExtensions, EntityState, Expression, IDbContext, IDbContextFactory,
-        ModelBuilder, NoTracking, Projection, Queryable, Reference, Tracked,
+        ModelBuilder, NoTracking, Projection, Queryable, Reference, Tracked, sql,
     };
     #[cfg(feature = "efcore-postgresql")]
     pub use crate::microsoft::entity_framework_core::{
         NpgsqlDbContextOptionsExtensions, NpgsqlServiceCollectionExtensions,
+    };
+    #[cfg(any(feature = "efcore-sqlite", feature = "efcore-postgresql"))]
+    pub use crate::microsoft::entity_framework_core::{
+        RelationalDatabaseFacadeExtensions, RelationalQueryableExtensions,
     };
     #[cfg(feature = "efcore-sqlite")]
     pub use crate::microsoft::entity_framework_core::{

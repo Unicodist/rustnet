@@ -1,4 +1,5 @@
-//! `#[derive(Entity)]`, `#[derive(Projection)]` and `#[derive(DbContext)]`.
+//! `#[derive(Entity)]`, `#[derive(Projection)]`, `#[derive(DbContext)]` and
+//! `sql!`.
 //!
 //! Use them through `rustnet-entity-framework-core` or `rustnet`, which
 //! re-export them.
@@ -11,6 +12,7 @@ use syn::{Data, DeriveInput, Fields, FieldsNamed, Path, Type, parse_macro_input}
 mod context;
 mod entity;
 mod projection;
+mod sql;
 
 /// Implements `Entity` for a struct, which maps it to a table. The attributes
 /// are those of `System.ComponentModel.DataAnnotations`; the `Entity` trait
@@ -68,6 +70,13 @@ pub fn derive_db_context(input: TokenStream) -> TokenStream {
     context::expand(input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
+/// SQL with values that are sent as parameters. The main crate describes it.
+#[proc_macro]
+pub fn sql(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as sql::Input);
+    sql::expand(input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
 /// The path to the main crate: from `#[name(crate = path)]`, or by looking at
 /// the dependencies.
 fn crate_path(input: &DeriveInput, attribute: &str) -> syn::Result<Path> {
@@ -86,13 +95,8 @@ fn crate_path(input: &DeriveInput, attribute: &str) -> syn::Result<Path> {
     if let Some(path) = path {
         return Ok(path);
     }
-    for (package, suffix) in [("rustnet-entity-framework-core", ""), ("rustnet", "::microsoft::entity_framework_core")]
-    {
-        match crate_name(package) {
-            Ok(FoundCrate::Itself) => return syn::parse_str(&format!("::{}{suffix}", package.replace('-', "_"))),
-            Ok(FoundCrate::Name(name)) => return syn::parse_str(&format!("::{name}{suffix}")),
-            Err(_) => continue,
-        }
+    if let Some(path) = find_crate() {
+        return Ok(path);
     }
     Err(syn::Error::new(
         Span::call_site(),
@@ -101,6 +105,18 @@ fn crate_path(input: &DeriveInput, attribute: &str) -> syn::Result<Path> {
              (or set #[{attribute}(crate = path)])"
         ),
     ))
+}
+
+/// The path to the main crate, as the dependencies say.
+fn find_crate() -> Option<Path> {
+    let packages = [("rustnet-entity-framework-core", ""), ("rustnet", "::microsoft::entity_framework_core")];
+    packages.into_iter().find_map(|(package, suffix)| {
+        let name = match crate_name(package).ok()? {
+            FoundCrate::Itself => package.replace('-', "_"),
+            FoundCrate::Name(name) => name,
+        };
+        syn::parse_str(&format!("::{name}{suffix}")).ok()
+    })
 }
 
 fn named_fields<'a>(input: &'a DeriveInput, derive: &str) -> syn::Result<&'a FieldsNamed> {

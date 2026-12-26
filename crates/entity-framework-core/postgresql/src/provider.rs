@@ -210,7 +210,21 @@ impl IRelationalProvider for NpgsqlProvider {
     fn translate_store_type(&self, value: &SqlExpression, db_type: DbType, column_type: &str) -> Option<SqlExpression> {
         // PostgreSQL would use the time zone of the session.
         let is_local = db_type == DbType::DateTime && query::is_without_time_zone(column_type);
-        is_local.then(|| value.clone().suffix("AT TIME ZONE 'UTC'"))
+        is_local.then(|| query::switch_time_zone(value, Some(column_type)))
+    }
+
+    fn translate_assignment(
+        &self,
+        value: &SqlExpression,
+        db_type: DbType,
+        source_type: Option<&str>,
+        column_type: Option<&str>,
+    ) -> Option<SqlExpression> {
+        // The server would convert between the types with and without time zone
+        // in the time zone of the session.
+        let is_local = |t: Option<&str>| t.is_some_and(query::is_without_time_zone);
+        let is_converted = db_type == DbType::DateTime && is_local(source_type) != is_local(column_type);
+        is_converted.then(|| query::switch_time_zone(value, source_type))
     }
 
     fn constant_type_name(&self, db_type: DbType, column_type: &str) -> Option<String> {

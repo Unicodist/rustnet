@@ -17,9 +17,10 @@ use crate::entity::{Entity, Tracked};
 use crate::errors::short_name;
 use crate::metadata::{EntityType, Model, ModelBuilder};
 use crate::options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
-use crate::query::{self, Data, IncludeRoot, QueryResult, QueryTrackingBehavior, Rows};
+use crate::query::{self, Data, IncludeRoot, QueryResult, QueryTrackingBehavior, Queryable, Rows, SqlQueryResult};
+use crate::raw_sql::FormattableSql;
 use crate::set::DbSet;
-use crate::storage::{IDatabase, IDbContextTransaction, Query, UpdateEntry};
+use crate::storage::{DatabaseFuture, IDatabase, IDbContextTransaction, Query, QuerySource, UpdateEntry};
 use crate::value::{DbValue, ENTRIES_DATA_KEY, KeyValues};
 
 /// A class that derives from `DbContext`: a struct with
@@ -107,6 +108,16 @@ impl Drop for OperationGuard<'_> {
     }
 }
 
+/// An [`OperationGuard`] that keeps the context alive, for a stream of
+/// entities.
+pub(crate) struct OwnedOperation(pub(crate) Arc<ContextInner>);
+
+impl Drop for OwnedOperation {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::Release);
+    }
+}
+
 /// Ends the save that `entries_to_save` started when it is dropped.
 struct Saving<'a>(&'a Mutex<StateManager>);
 
@@ -126,6 +137,22 @@ impl ContextInner {
             ));
         }
         Ok(OperationGuard(&self.busy))
+    }
+
+    pub(crate) fn begin_owned_operation(self: Arc<Self>) -> Result<OwnedOperation> {
+        std::mem::forget(self.enter_critical_section()?);
+        Ok(OwnedOperation(self))
+    }
+
+    /// Runs `ExecuteUpdate` or `ExecuteDelete`.
+    pub(crate) async fn execute<'a>(
+        &'a self,
+        token: &'a CancellationToken,
+        operation: impl FnOnce(&'a dyn IDatabase, &'a CancellationToken) -> DatabaseFuture<'a, usize>,
+    ) -> Result<usize> {
+        token.throw_if_cancellation_requested()?;
+        let _section = self.enter_critical_section()?;
+        operation(&*self.database, token).await
     }
 
     pub(crate) async fn query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
@@ -600,6 +627,12 @@ impl DatabaseFacade {
     /// this.
     pub fn provider_services<T: Any>(&self) -> Option<&T> {
         self.context.database.provider_services()?.downcast_ref()
+    }
+
+    /// For providers: the query of `SqlQuery`.
+    #[doc(hidden)]
+    pub fn __sql_query<T: SqlQueryResult>(&self, sql: FormattableSql) -> Queryable<T> {
+        Queryable::from_source(self.context.clone(), QuerySource::ColumnSql(T::sql_columns().into(), sql))
     }
 
     /// For providers: marks an operation of the context as running, or fails

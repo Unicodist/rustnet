@@ -16,7 +16,7 @@ use postgres_protocol::message::backend::{DataRowBody, Message};
 use postgres_protocol::message::frontend::{self, BindError};
 use rustnet_entity_framework_core::DbValue;
 use rustnet_entity_framework_core_relational::storage::{
-    BatchKind, DbBatch, DbBatchResult, DbCommand, DbResult, TransactionId,
+    BatchKind, DbBatch, DbBatchResult, DbCommand, DbResult, TransactionId, column_ordinals,
 };
 use rustnet_entity_framework_core_relational::transaction_completed;
 use rustnet_system::{Exception, Result};
@@ -28,6 +28,8 @@ use crate::exception::{
     is_fatal, npgsql_exception, postgres_exception, protocol_exception, stream_exception, timeout_exception,
 };
 use crate::pool::Pool;
+use crate::raw_sql;
+use crate::reader::{self, Message as ReaderMessage, RowSender};
 use crate::value::{self, oid};
 use crate::{PostgresErrorCodes, PostgresExceptionExtensions};
 
@@ -54,7 +56,7 @@ impl Cancellation {
         self.notify.notify_one();
     }
 
-    fn is_canceled(&self) -> bool {
+    pub(crate) fn is_canceled(&self) -> bool {
         self.is_canceled.load(Ordering::Acquire)
     }
 
@@ -71,6 +73,12 @@ enum Job {
         batch: Arc<DbBatch>,
         cancellation: Arc<Cancellation>,
         reply: Option<oneshot::Sender<DbBatchResult>>,
+    },
+    /// Runs a query, and sends its rows while it runs.
+    Read {
+        batch: Arc<DbBatch>,
+        cancellation: Arc<Cancellation>,
+        rows: RowSender,
     },
     /// The connection goes to the pool.
     Park,
@@ -107,6 +115,8 @@ pub(crate) struct Session {
     /// Whether a transaction was started, and neither committed nor rolled
     /// back.
     has_transaction: AtomicBool,
+    /// Whether a [`ReaderGuard`](crate::reader::ReaderGuard) exists.
+    pub(crate) has_reader: AtomicBool,
     pub(crate) opened: Instant,
 }
 
@@ -128,9 +138,17 @@ impl Session {
             savepoints: Vec::new(),
             stale: Vec::new(),
             clock: 0,
+            needs_reset: false,
         };
         tokio::spawn(task.run(receiver));
-        Self { id, jobs, status, has_transaction: AtomicBool::new(false), opened: Instant::now() }
+        Self {
+            id,
+            jobs,
+            status,
+            has_transaction: AtomicBool::new(false),
+            has_reader: AtomicBool::new(false),
+            opened: Instant::now(),
+        }
     }
 
     /// Whether the connection can still be used, as far as is known.
@@ -158,6 +176,18 @@ impl Session {
             self.has_transaction.store(false, Ordering::Release);
         }
         result
+    }
+
+    pub(crate) fn read(&self, batch: Arc<DbBatch>, cancellation: Arc<Cancellation>) -> mpsc::Receiver<ReaderMessage> {
+        let (messages, receiver) = mpsc::channel(reader::CAPACITY);
+        // If the task is gone, so is the sender, which the reader notices.
+        let _ = self.jobs.send(Job::Read { batch, cancellation, rows: RowSender::new(messages) });
+        receiver
+    }
+
+    /// Why the connection is lost.
+    pub(crate) fn lost(&self) -> Exception {
+        self.status.error()
     }
 
     pub(crate) fn post(&self, batch: DbBatch) {
@@ -225,6 +255,9 @@ struct Watch<'a> {
     /// server must have reacted.
     deadline: Option<Instant>,
     interrupted: Option<Reason>,
+    /// Whether it was canceled before the last wait. The answer may have been
+    /// on the way then, but not any more.
+    was_canceled: bool,
     /// Asks the server to stop.
     request: Option<JoinHandle<()>>,
 }
@@ -251,6 +284,18 @@ impl Watch<'_> {
 struct Description {
     parameters: Vec<Oid>,
     columns: Vec<Oid>,
+    /// Of the columns, if the command finds them by name.
+    names: Option<Vec<String>>,
+}
+
+/// Where the values of a command are in a row.
+enum Columns {
+    /// In their order.
+    All,
+    /// At these positions.
+    At(Vec<usize>),
+    /// Nobody wants the rows.
+    Ignored,
 }
 
 /// A statement that the server keeps, or may keep soon.
@@ -262,14 +307,14 @@ struct Prepared {
 
 /// An answer of the server that is expected.
 enum Expected {
-    /// `BEGIN`
-    Begin,
+    /// `Bind` and `Execute` of a statement such as `BEGIN`.
+    Complete,
     /// `Parse` and `Describe`. The statement is kept if it has a name.
     Describe { name: Option<String>, command: usize },
     /// The description is already known.
     Known(Arc<Description>),
     /// `Bind` and `Execute` of the command.
-    Execute(usize),
+    Execute { command: usize, columns: Columns },
     /// `Close` of the prepared statement with this name.
     Close(String),
 }
@@ -291,7 +336,21 @@ struct Task {
     /// Prepared statements to close with the next batch.
     stale: Vec<String>,
     clock: u64,
+    /// Whether SQL of the application has run, which can have changed the
+    /// settings of the session.
+    needs_reset: bool,
 }
+
+/// `GenerateResetMessage`: `DISCARD ALL`, but the prepared statements stay.
+const RESET: [&str; 7] = [
+    "SET SESSION AUTHORIZATION DEFAULT",
+    "RESET ALL",
+    "CLOSE ALL",
+    "UNLISTEN *",
+    "SELECT pg_advisory_unlock_all()",
+    "DISCARD SEQUENCES",
+    "DISCARD TEMP",
+];
 
 impl Task {
     async fn run(mut self, mut jobs: mpsc::UnboundedReceiver<Job>) {
@@ -328,15 +387,22 @@ impl Task {
                 Job::Run { batch, reply: None, .. }
                     if Savepoint::of(&batch).is_some_and(|s| s.is_missing(&self.savepoints)) => {}
                 Job::Run { batch, cancellation, reply } => {
-                    let result = self.run_batch(&batch, &cancellation).await;
+                    let result = self.run_batch(&batch, &cancellation, None).await;
                     if let Some(reply) = reply {
                         let _ = reply.send(result);
                     }
+                }
+                Job::Read { batch, cancellation, mut rows } => {
+                    let result = self.run_batch(&batch, &cancellation, Some(&mut rows)).await;
+                    rows.finish(result.error).await;
                 }
                 Job::Park => {
                     idle_since = Some(Instant::now());
                     if self.state != State::Ended {
                         self.rollback().await;
+                    }
+                    if std::mem::take(&mut self.needs_reset) && !self.status.is_broken() {
+                        self.reset().await;
                     }
                 }
                 Job::Unpark => idle_since = None,
@@ -347,6 +413,27 @@ impl Task {
         }
     }
 
+    /// Takes back the settings, temporary tables, locks and so on of the
+    /// application, before somebody else uses the connection.
+    async fn reset(&mut self) {
+        // They aren't worth being prepared.
+        let command = |text: &&'static str| DbCommand { masked_text: Some((*text).into()), ..DbCommand::new(*text) };
+        let batch = DbBatch {
+            commands: RESET.iter().map(command).collect(),
+            kind: BatchKind::Update,
+            transaction: None,
+            timeout: self.command_timeout(),
+        };
+        if let Some(error) = self.run_batch(&batch, &Cancellation::default(), None).await.error {
+            // Then nobody can use it.
+            let _ = self.status.broken.set(error);
+        }
+    }
+
+    fn command_timeout(&self) -> Duration {
+        Duration::from_secs(self.target.settings.command_timeout.into())
+    }
+
     async fn rollback(&mut self) {
         let batch = DbBatch {
             commands: vec![DbCommand::new("ROLLBACK;")],
@@ -355,12 +442,52 @@ impl Task {
                 State::Starting(id) | State::Active(Some(id)) => Some(id),
                 _ => None,
             },
-            timeout: Duration::from_secs(self.target.settings.command_timeout.into()),
+            timeout: self.command_timeout(),
         };
-        self.run_batch(&batch, &Cancellation::default()).await;
+        self.run_batch(&batch, &Cancellation::default(), None).await;
     }
 
-    async fn run_batch(&mut self, batch: &DbBatch, cancellation: &Cancellation) -> DbBatchResult {
+    /// Runs a batch. The rows are in the result, unless there is a `sender` for
+    /// them.
+    async fn run_batch(
+        &mut self,
+        batch: &DbBatch,
+        cancellation: &Cancellation,
+        sender: Option<&mut RowSender>,
+    ) -> DbBatchResult {
+        let [command] = &batch.commands[..] else { return self.run_statements(batch, cancellation, sender).await };
+        if !command.is_raw {
+            return self.run_statements(batch, cancellation, sender).await;
+        }
+        self.needs_reset = true;
+        let commands = match raw_sql::split(command) {
+            Ok(Some(commands)) => commands,
+            Ok(None) => return self.run_statements(batch, cancellation, sender).await,
+            Err(error) => return DbBatchResult::failed(error),
+        };
+        let script = DbBatch { commands, ..batch.clone() };
+        let DbBatchResult { results, error } = self.run_statements(&script, cancellation, sender).await;
+        if error.is_some() {
+            return DbBatchResult { results: Vec::new(), error };
+        }
+        let mut result = DbResult::default();
+        for mut part in results {
+            // Only one has rows.
+            result.rows.append(&mut part.rows);
+            result.rows_affected += part.rows_affected;
+            result.elapsed += part.elapsed;
+        }
+        DbBatchResult { results: vec![result], error: None }
+    }
+
+    /// `batch` has one command, or several without raw SQL, or the statements
+    /// of one raw command.
+    async fn run_statements(
+        &mut self,
+        batch: &DbBatch,
+        cancellation: &Cancellation,
+        mut sender: Option<&mut RowSender>,
+    ) -> DbBatchResult {
         let id = match self.state {
             State::Ended => None,
             State::Starting(id) => Some(id),
@@ -409,10 +536,12 @@ impl Task {
             }
         }
 
-        let (mut result, has_stale_statement) = self.send_batch(batch, cancellation, can_cancel).await;
-        if has_stale_statement && batch.kind == BatchKind::Query && self.state == State::Ended {
+        let (mut result, has_stale_statement) =
+            self.send_batch(batch, cancellation, can_cancel, sender.as_deref_mut()).await;
+        let can_repeat = has_stale_statement && batch.kind == BatchKind::Query && self.state == State::Ended;
+        if can_repeat && sender.as_deref_mut().is_none_or(RowSender::restart) {
             // Nothing has changed, so it can start again.
-            (result, _) = self.send_batch(batch, cancellation, can_cancel).await;
+            (result, _) = self.send_batch(batch, cancellation, can_cancel, sender).await;
         }
         if self.state == State::Ended {
             self.savepoints.clear();
@@ -429,6 +558,7 @@ impl Task {
         batch: &DbBatch,
         cancellation: &Cancellation,
         can_cancel: bool,
+        sender: Option<&mut RowSender>,
     ) -> (DbBatchResult, bool) {
         let mut watch = Watch {
             cancellation,
@@ -436,6 +566,7 @@ impl Task {
             timeout: batch.timeout,
             deadline: None,
             interrupted: None,
+            was_canceled: false,
             request: None,
         };
         watch.restart();
@@ -446,8 +577,19 @@ impl Task {
             description: Arc::default(),
             refused: None,
             started: Instant::now(),
+            sender,
+            has_rows: false,
         };
         let mut failure = self.run_commands(&mut run, &mut watch).await.err();
+        if run.refused.is_some() && batch.commands.len() > 1 && self.state == State::Ended {
+            // The server doesn't know that a script has failed, and would keep
+            // what the statements before have done.
+            if let Err(error) = self.execute_simple("ROLLBACK") {
+                failure = Some(error);
+            } else {
+                run.expected.push_back(Expected::Complete);
+            }
+        }
         if !matches!(failure, Some(Failure::Connection(_))) {
             // The server leaves out everything between an error and this.
             frontend::sync(&mut self.connector.write);
@@ -518,6 +660,15 @@ impl Task {
         is_stale && had_any
     }
 
+    /// Sends a statement without parameters and rows.
+    fn execute_simple(&mut self, text: &str) -> std::result::Result<(), Failure> {
+        let write = &mut self.connector.write;
+        frontend::parse("", text, [], write).map_err(protocol_exception)?;
+        frontend::bind("", "", [], [(); 0], |(), _| unreachable!(), [], write).map_err(bind_error)?;
+        frontend::execute("", 0, write).map_err(protocol_exception)?;
+        Ok(())
+    }
+
     /// Sends the statements. Their answers may still be on the way when this
     /// returns.
     async fn run_commands(&mut self, run: &mut Run<'_>, watch: &mut Watch<'_>) -> std::result::Result<(), Failure> {
@@ -526,11 +677,8 @@ impl Task {
             run.expected.push_back(Expected::Close(name));
         }
         if let State::Starting(_) = self.state {
-            let write = &mut self.connector.write;
-            frontend::parse("", BEGIN, [], write).map_err(protocol_exception)?;
-            frontend::bind("", "", [], [(); 0], |(), _| unreachable!(), [], write).map_err(bind_error)?;
-            frontend::execute("", 0, write).map_err(protocol_exception)?;
-            run.expected.push_back(Expected::Begin);
+            self.execute_simple(BEGIN)?;
+            run.expected.push_back(Expected::Complete);
         }
         let commands = &run.batch.commands;
         let mut start = 0;
@@ -572,10 +720,13 @@ impl Task {
             prepared.uses = prepared.uses.saturating_add(commands.len() as u32);
             prepared.last_used = self.clock;
             match &prepared.statement {
-                Some((name, description)) if fits_prepared(commands, &types, &description.parameters) => {
+                Some((name, description))
+                    if fits_prepared(commands, &types, &description.parameters)
+                        && (first.column_names.is_none() || description.names.is_some()) =>
+                {
                     let (name, description) = (name.clone(), description.clone());
                     run.expected.push_back(Expected::Known(description.clone()));
-                    return self.bind(run, range, &name, &description.parameters);
+                    return self.bind(run, range, &name, &description.parameters, &description);
                 }
                 // With other types than before, it isn't worth it.
                 Some(_) => {}
@@ -598,17 +749,24 @@ impl Task {
         if let Some(known) = known.filter(|known| fits(commands, &types, known)) {
             types.iter_mut().zip(known.iter()).for_each(|(t, known)| *t = t.or(Some(*known)));
         }
+        // Where the columns are, which decides about their formats.
+        let needs_names = first.column_names.is_some();
         let must_ask = types.contains(&None);
         let declared: Vec<_> = types.iter().map(|t| t.unwrap_or(oid::UNSPECIFIED)).collect();
         if !self.prepare(run, name, range.start, &declared) {
             return Ok(());
         }
-        if !must_ask {
-            return self.bind(run, range, &statement, &declared);
+        if !must_ask && !needs_names {
+            // The names and the number of the columns don't matter.
+            return self.bind(run, range, &statement, &declared, &Description::default());
         }
         frontend::flush(&mut self.connector.write);
         self.receive(run, watch).await?;
-        let resolved = run.description.parameters.clone();
+        let description = run.description.clone();
+        if !must_ask {
+            return self.bind(run, range, &statement, &declared, &description);
+        }
+        let resolved = &description.parameters;
         let mut targets = declared;
         let mut is_certain = resolved.len() == types.len();
         for (index, target) in targets.iter_mut().enumerate().filter(|(index, _)| types[*index].is_none()) {
@@ -631,13 +789,18 @@ impl Task {
                 let known = resolved.iter().map(|t| if is_time(t) { *t } else { oid::UNSPECIFIED });
                 self.types.insert(first.text.clone(), known.collect());
             }
-            return self.bind(run, range, &statement, &targets);
+            return self.bind(run, range, &statement, &targets, &description);
         }
         // Neither of the types, such as `date`: send what Npgsql does.
         if !self.prepare(run, None, range.start, &targets) {
             return Ok(());
         }
-        self.bind(run, range, "", &targets)
+        if needs_names {
+            frontend::flush(&mut self.connector.write);
+            self.receive(run, watch).await?;
+        }
+        let description = run.description.clone();
+        self.bind(run, range, "", &targets, &description)
     }
 
     /// Sends the text of a command. Returns false if that isn't possible.
@@ -675,18 +838,40 @@ impl Task {
         Ok(true)
     }
 
-    /// Runs a statement with the parameters of each command.
+    /// Runs a statement with the parameters of each command. Its `description`
+    /// isn't in `run` yet if the answers to earlier statements are still on
+    /// their way.
     fn bind(
         &mut self,
         run: &mut Run<'_>,
         range: Range<usize>,
         statement: &str,
         targets: &[Oid],
+        description: &Description,
     ) -> std::result::Result<(), Failure> {
         let write = &mut self.connector.write;
         for index in range {
             let command = &run.batch.commands[index];
             let length = write.len();
+            let columns = match run.columns(index, description) {
+                Ok(columns) => columns,
+                Err(error) => {
+                    run.refused = Some(Failure::Statement(error));
+                    return Ok(());
+                }
+            };
+            let formats: Vec<i16> = match &columns {
+                Columns::All => command.columns.iter().map(|t| value::result_format(*t)).collect(),
+                // As text, which is the default.
+                Columns::Ignored => Vec::new(),
+                Columns::At(positions) => {
+                    let mut formats = vec![0; description.columns.len()];
+                    for (position, db_type) in positions.iter().zip(command.columns.iter()) {
+                        formats[*position] = value::result_format(*db_type);
+                    }
+                    formats
+                }
+            };
             let bound = frontend::bind(
                 "",
                 statement,
@@ -696,7 +881,7 @@ impl Task {
                     let target = targets.get(position).copied().unwrap_or(oid::UNSPECIFIED);
                     value::write(value, target, buffer).map_err(Into::into)
                 },
-                command.columns.iter().map(|t| value::result_format(*t)),
+                formats,
                 write,
             );
             if let Err(error) = bound {
@@ -705,7 +890,7 @@ impl Task {
                 return Ok(());
             }
             frontend::execute("", 0, write).map_err(protocol_exception)?;
-            run.expected.push_back(Expected::Execute(index));
+            run.expected.push_back(Expected::Execute { command: index, columns });
         }
         Ok(())
     }
@@ -714,7 +899,7 @@ impl Task {
     async fn receive(&mut self, run: &mut Run<'_>, watch: &mut Watch<'_>) -> std::result::Result<(), Failure> {
         while let Some(expected) = run.expected.pop_front() {
             match expected {
-                Expected::Begin => {
+                Expected::Complete => {
                     self.expect_complete(watch).await?;
                     watch.restart();
                 }
@@ -724,7 +909,8 @@ impl Task {
                 },
                 Expected::Known(description) => run.description = description,
                 Expected::Describe { name, command } => {
-                    let description = Arc::new(self.receive_description(watch).await?);
+                    let has_names = run.batch.commands[command].column_names.is_some();
+                    let description = Arc::new(self.receive_description(has_names, watch).await?);
                     if let Some(name) = name {
                         let text = &run.batch.commands[command].text;
                         match self.prepared.get_mut(text) {
@@ -737,8 +923,8 @@ impl Task {
                     }
                     run.description = description;
                 }
-                Expected::Execute(index) => {
-                    let result = self.receive_result(run, index, watch).await?;
+                Expected::Execute { command, columns } => {
+                    let result = self.receive_result(run, command, &columns, watch).await?;
                     run.results.push(result);
                     watch.restart();
                 }
@@ -761,7 +947,11 @@ impl Task {
         }
     }
 
-    async fn receive_description(&mut self, watch: &mut Watch<'_>) -> std::result::Result<Description, Failure> {
+    async fn receive_description(
+        &mut self,
+        has_names: bool,
+        watch: &mut Watch<'_>,
+    ) -> std::result::Result<Description, Failure> {
         let mut description = Description::default();
         loop {
             match self.message(watch).await? {
@@ -772,9 +962,16 @@ impl Task {
                 Message::RowDescription(body) => {
                     description.columns =
                         body.fields().map(|f| Ok(f.type_oid())).collect().map_err(protocol_exception)?;
+                    if has_names {
+                        let names = body.fields().map(|f| Ok(f.name().to_owned()));
+                        description.names = Some(names.collect().map_err(protocol_exception)?);
+                    }
                     return Ok(description);
                 }
-                Message::NoData => return Ok(description),
+                Message::NoData => {
+                    description.names = has_names.then(Vec::new);
+                    return Ok(description);
+                }
                 _ => return Err(unexpected("RowDescription")),
             }
         }
@@ -784,16 +981,39 @@ impl Task {
         &mut self,
         run: &mut Run<'_>,
         index: usize,
+        columns: &Columns,
         watch: &mut Watch<'_>,
     ) -> std::result::Result<DbResult, Failure> {
         let command = &run.batch.commands[index];
         let mut result = DbResult::default();
         loop {
-            match self.message(watch).await? {
+            let message = match &mut run.sender {
+                None => self.message(watch).await?,
+                Some(sender) => match self.buffered_message()? {
+                    Some(message) => message,
+                    None => {
+                        sender.flush().await;
+                        // The time that the reader needs doesn't count.
+                        watch.restart();
+                        self.wait(watch).await?;
+                        continue;
+                    }
+                },
+            };
+            match message {
                 Message::BindComplete => {}
                 Message::DataRow(row) => {
-                    if !command.columns.is_empty() {
-                        result.rows.push(read_row(&row, &run.description.columns, command)?);
+                    if command.columns.is_empty() || matches!(columns, Columns::Ignored) {
+                        continue;
+                    }
+                    let read = || match columns {
+                        Columns::At(positions) => read_columns(&row, &run.description.columns, command, positions),
+                        _ => read_row(&row, &run.description.columns, command),
+                    };
+                    match &mut run.sender {
+                        None => result.rows.push(read()?),
+                        Some(sender) if sender.is_closed() => {}
+                        Some(sender) => sender.push(read()?).await,
                     }
                 }
                 Message::CommandComplete(body) => {
@@ -852,6 +1072,16 @@ impl Task {
     /// The next message that belongs to the batch.
     async fn message(&mut self, watch: &mut Watch<'_>) -> std::result::Result<Message, Failure> {
         loop {
+            match self.buffered_message()? {
+                Some(message) => return Ok(message),
+                None => self.wait(watch).await?,
+            }
+        }
+    }
+
+    /// The next message, if it has already arrived.
+    fn buffered_message(&mut self) -> std::result::Result<Option<Message>, Failure> {
+        loop {
             match self.connector.parse()? {
                 Some(Message::ErrorResponse(body)) => {
                     let error = postgres_exception(&body, self.target.settings.include_error_detail);
@@ -861,8 +1091,7 @@ impl Task {
                     });
                 }
                 Some(Message::NoticeResponse(_) | Message::ParameterStatus(_) | Message::NotificationResponse(_)) => {}
-                Some(message) => return Ok(message),
-                None => self.wait(watch).await?,
+                message => return Ok(message),
             }
         }
     }
@@ -871,8 +1100,11 @@ impl Task {
     /// takes too long.
     async fn wait(&mut self, watch: &mut Watch<'_>) -> std::result::Result<(), Failure> {
         let can_cancel = watch.can_cancel && watch.interrupted.is_none();
+        let was_canceled = std::mem::replace(&mut watch.was_canceled, watch.cancellation.is_canceled());
         let reason = tokio::select! {
             biased;
+            // Not after the data, which could always be there.
+            () = std::future::ready(()), if can_cancel && was_canceled => Reason::Canceled,
             read = self.connector.fill() => return read.map_err(|e| Failure::Connection(stream_exception(&e))),
             () = watch.cancellation.canceled(), if can_cancel => Reason::Canceled,
             () = sleep_until(watch.deadline) => Reason::Timeout,
@@ -945,6 +1177,26 @@ struct Run<'a> {
     /// Why the driver doesn't send the next statement.
     refused: Option<Failure>,
     started: Instant,
+    sender: Option<&'a mut RowSender>,
+    /// Whether a statement of a script has returned the rows of the command.
+    has_rows: bool,
+}
+
+impl Run<'_> {
+    /// Which columns of the statement that comes next are read. The first
+    /// statement of a script that returns rows decides about those of the
+    /// command, as the first result of a `DbDataReader`.
+    fn columns(&mut self, command: usize, description: &Description) -> Result<Columns> {
+        let commands = &self.batch.commands;
+        let Some(names) = &commands[command].column_names else { return Ok(Columns::All) };
+        let actual = description.names.as_deref().unwrap_or_default();
+        let is_last = command + 1 == commands.len();
+        if self.has_rows || actual.is_empty() && !is_last {
+            return Ok(Columns::Ignored);
+        }
+        self.has_rows = true;
+        column_ordinals(names, actual).map(Columns::At)
+    }
 }
 
 /// How long the server has to stop a statement: `None` for no limit, and zero
@@ -1056,6 +1308,21 @@ fn read_row(row: &DataRowBody, types: &[Oid], command: &DbCommand) -> Result<Vec
         });
     }
     Ok(values)
+}
+
+/// Like [`read_row`], for columns at other positions.
+fn read_columns(row: &DataRowBody, types: &[Oid], command: &DbCommand, positions: &[usize]) -> Result<Vec<DbValue>> {
+    let ranges: Vec<_> = row.ranges().collect().map_err(protocol_exception)?;
+    let values = positions.iter().zip(command.columns.iter()).map(|(position, db_type)| {
+        let (Some(range), Some(oid)) = (ranges.get(*position), types.get(*position)) else {
+            return Err(protocol_exception("a row with too few columns"));
+        };
+        Ok(match range {
+            Some(range) => value::read(*oid, &row.buffer()[range.clone()], *db_type),
+            None => DbValue::Null,
+        })
+    });
+    values.collect()
 }
 
 /// The number in a tag such as `INSERT 0 1`, for statements that change rows.

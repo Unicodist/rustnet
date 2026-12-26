@@ -135,6 +135,12 @@ impl Fixture {
     }
 }
 
+/// The characters from `start` to before `start + length` that exist.
+fn part(text: &str, start: i32, length: i32) -> String {
+    let is_in = |(i, _): &(usize, char)| (start..start.saturating_add(length)).contains(&(*i as i32));
+    text.chars().enumerate().filter(is_in).map(|(_, c)| c).collect()
+}
+
 /// Checks conditions that are written the same way for the query and for Rust
 /// (after `=>`).
 macro_rules! check {
@@ -235,6 +241,40 @@ async fn conditions_mean_the_same_as_in_rust() -> Result<()> {
         i.name.to_upper().eq("APPLE") => i.name == "Apple";
         i.name.to_lower().starts_with("apple") => i.name.to_lowercase().starts_with("apple");
         i.name.trim().eq("pad") => i.name == " pad ";
+        i.name.trim_start().eq("pad ") => i.name == " pad ";
+        i.name.trim_end().eq(" pad") => i.name == " pad ";
+        i.title.trim_start().ends_with(" ") => i.title.as_ref().is_some_and(|t| t.ends_with(' '));
+        i.title.is_null_or_white_space() => i.title.as_deref().unwrap_or("").trim().is_empty();
+        i.name.replace("a", "").eq("pple pie") => i.name == "apple pie";
+        i.name.replace("", "x").eq(i.name) => true;
+        i.name.replace(i.name, "x").eq("x") => !i.name.is_empty();
+        i.title.replace("p", i.name).length().gt(12) =>
+            i.title.as_ref().is_some_and(|t| t.replace('p', &i.name).chars().count() > 12);
+        i.name.index_of("p").eq(1) => i.name.chars().position(|c| c == 'p') == Some(1);
+        i.name.index_of("clair").eq(1) => i.name == "Éclair";
+        i.name.index_of("").eq(0) => true;
+        i.name.index_of("P").eq(-1) => true;
+        i.title.index_of("a").lt(1) => i.title.as_ref().is_some_and(|t| t.find('a').is_none_or(|i| i == 0));
+        i.title.index_of(i.name).ge(0) => i.title.as_ref().is_some_and(|t| t.contains(&i.name));
+        i.name.substring(0, 1).eq("a") => i.name.starts_with('a');
+        i.name.substring(1, 3).eq("ppl") => part(&i.name, 1, 3) == "ppl";
+        i.name.substring(1, 0).eq("") => true;
+        i.name.substring(1, -5).eq("") => true;
+        i.name.substring(-1, 2).eq("a") => i.name.starts_with('a');
+        i.name.substring(-3, 2).eq("") => true;
+        i.name.substring(100, 5).eq("") => true;
+        i.name.substring(i32::MAX, i32::MAX).eq("") => true;
+        i.name.substring(1, i32::MAX).eq(i.name.substring_from(1)) => true;
+        i.name.substring_from(-7).eq(i.name) => true;
+        i.name.substring_from(4).eq("ir") => i.name == "Éclair";
+        i.title.substring(i.stock, 3).length().eq(2) =>
+            i.title.as_ref().is_some_and(|t| part(t, i.stock, 3).chars().count() == 2);
+        i.name.substring(1, i.stock).length().eq(i.stock) =>
+            i.stock >= 0 && i.name.chars().count() as i32 > i.stock || i.stock == 0;
+        i.title.substring(i.stock, i.rating.get_value_or_default(1)).starts_with("a") =>
+            i.title.as_ref().is_some_and(|t| part(t, i.stock, i.rating.unwrap_or(1)).starts_with('a'));
+        i.name.substring_from(i.stock).ends_with("e") => part(&i.name, i.stock, 1000).ends_with('e');
+        i.name.substring(0, i.name.index_of("p")).eq("a") => i.name == "apple pie";
         i.title.is_null_or_empty() => i.title.as_deref().unwrap_or("").is_empty();
         (i.name + "/" + i.title.get_value_or_default("-")).eq("Banana/Apple") =>
             i.name == "Banana" && i.title.as_deref() == Some("Apple");
@@ -306,7 +346,7 @@ fn random_condition(random: &mut Random, depth: u32) -> Expression<Item, bool> {
     }
     fn number(random: &mut Random, depth: u32) -> Expression<Item, Option<i32>> {
         let i = Item::properties();
-        match random.next_max(if depth == 0 { 4 } else { 8 }).unwrap() {
+        match random.next_max(if depth == 0 { 4 } else { 10 }).unwrap() {
             0 => i.rating + 0,
             1 => i.stock.to_nullable(),
             2 => Expression::constant(None),
@@ -314,14 +354,38 @@ fn random_condition(random: &mut Random, depth: u32) -> Expression<Item, bool> {
             4 => number(random, depth - 1) + number(random, depth - 1),
             5 => number(random, depth - 1) - number(random, depth - 1),
             6 => -number(random, depth - 1),
+            7 => {
+                let value = text(random, depth - 1).get_value_or_default("p");
+                text(random, depth - 1).index_of(value)
+            }
+            8 => text(random, depth - 1).length(),
             _ => {
                 let default = number(random, depth - 1).get_value_or_default(1);
                 number(random, depth - 1).get_value_or_default(default).to_nullable()
             }
         }
     }
+    fn text(random: &mut Random, depth: u32) -> Expression<Item, Option<String>> {
+        let i = Item::properties();
+        let constant = ["a", "p", " ", "", "Apple"][random.next_max(5).unwrap() as usize];
+        match random.next_max(if depth == 0 { 3 } else { 7 }).unwrap() {
+            0 => i.title.trim_end(),
+            1 => i.name.to_nullable(),
+            2 => Expression::constant(Some(constant.to_owned())),
+            3 => {
+                let start = number(random, depth - 1).get_value_or_default(1);
+                text(random, depth - 1).substring(start, random.next_max(6).unwrap() - 1)
+            }
+            4 => {
+                let length = number(random, depth - 1).get_value_or_default(1);
+                text(random, depth - 1).substring(random.next_max(6).unwrap() - 2, length)
+            }
+            5 => text(random, depth - 1).replace(constant, i.name),
+            _ => text(random, depth - 1).trim_start(),
+        }
+    }
     let i = Item::properties();
-    match random.next_max(if depth == 0 { 6 } else { 11 }).unwrap() {
+    match random.next_max(if depth == 0 { 7 } else { 12 }).unwrap() {
         0 => i.is_active.and(true),
         1 => i.is_new.eq([None, Some(true), Some(false)][random.next_max(3).unwrap() as usize]),
         2 => i.title.contains("a"),
@@ -337,9 +401,14 @@ fn random_condition(random: &mut Random, depth: u32) -> Expression<Item, bool> {
                 .collect();
             number(random, 1).is_in(list)
         }
-        6 | 7 => random_condition(random, depth - 1).and(random_condition(random, depth - 1)),
-        8 => random_condition(random, depth - 1).or(random_condition(random, depth - 1)),
-        9 => !random_condition(random, depth - 1),
+        6 => {
+            let a = text(random, 2);
+            let b = text(random, 1);
+            compare(random, a, b)
+        }
+        7 | 8 => random_condition(random, depth - 1).and(random_condition(random, depth - 1)),
+        9 => random_condition(random, depth - 1).or(random_condition(random, depth - 1)),
+        10 => !random_condition(random, depth - 1),
         _ => random_condition(random, depth - 1).eq(random_condition(random, depth - 1)),
     }
 }

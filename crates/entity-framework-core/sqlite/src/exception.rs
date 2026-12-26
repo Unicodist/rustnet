@@ -56,8 +56,16 @@ pub(crate) fn extended_code(error: &rusqlite::Error) -> Option<i32> {
 /// SQL, which can contain values.
 pub(crate) fn without_sql(error: rusqlite::Error, sql: &str) -> rusqlite::Error {
     if extended_code(&error).is_none() {
-        if let Some((message, _)) = error.to_string().split_once(&format!(" in {sql}")) {
-            return rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_ERROR), Some(message.to_owned()));
+        // `message in sql at offset 5`, where the SQL can be the rest of a
+        // script.
+        let text = error.to_string();
+        let end = text.rfind(" at offset ").unwrap_or(text.len());
+        let is_sql =
+            |start: &usize| !text[*start..end].is_empty() && sql.trim_end().ends_with(text[*start..end].trim_end());
+        let start = text[..end].match_indices(" in ").map(|(i, separator)| i + separator.len()).find(is_sql);
+        if let Some(start) = start {
+            let message = text[..start - " in ".len()].to_owned();
+            return rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_ERROR), Some(message));
         }
     }
     error

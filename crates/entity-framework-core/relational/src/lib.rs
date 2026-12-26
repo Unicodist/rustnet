@@ -10,7 +10,8 @@
 //! [`RelationalDatabaseProvider`] in its `use_*` method. This crate then
 //!
 //! - maps entity types to tables ([`metadata`]) and creates them,
-//! - turns queries into `SELECT` statements that treat null like C#,
+//! - turns queries into `SELECT`, `UPDATE` and `DELETE` statements that treat
+//!   null like C#, and runs SQL of the application,
 //! - turns changes into `INSERT`, `UPDATE` and `DELETE` statements that check
 //!   the concurrency tokens and read generated values with `RETURNING`,
 //! - runs them in batches and in a transaction, or a savepoint if the
@@ -35,5 +36,5 @@ mod update;
 pub use connection::transaction_completed;
 pub use connection_string::{append_connection_string, parse_connection_string};
 pub use database::{RelationalDatabaseProvider, RelationalOptions};
-pub use facade::RelationalDatabaseFacadeExtensions;
+pub use facade::{RelationalDatabaseFacadeExtensions, RelationalQueryableExtensions};
 pub use sql::{Precedence, SqlExpression};

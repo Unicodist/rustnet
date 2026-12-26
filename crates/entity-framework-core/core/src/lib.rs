@@ -49,6 +49,10 @@
 //! | `db.Blogs.Join(db.Posts, b => b.BlogId, p => p.BlogId, (b, p) => ...)` | [`db.blogs.join(&db.posts, \|b\| b.blog_id, \|p\| p.blog_id, \|b, p\| ...)`](Queryable::join), [`left_join`](Queryable::left_join), [`right_join`](Queryable::right_join), [`select_many`](Queryable::select_many) |
 //! | `db.Posts.GroupBy(p => p.BlogId).Select(g => new { g.Key, Count = g.Count() })` | [`db.posts.group_by(\|p\| p.blog_id).select(\|g\| (g.key, g.count()))`](Queryable::group_by) |
 //! | `p.IsDraft ? "draft" : p.Title` | [`Expression::condition(p.is_draft, "draft", p.title)`](Expression::condition) |
+//! | `db.Posts.Where(p => p.IsDraft).ExecuteDeleteAsync()` | [`db.posts.where_(\|p\| p.is_draft).execute_delete_async()`](Queryable::execute_delete_async); see [Bulk updates](#bulk-updates) |
+//! | `db.Posts.ExecuteUpdateAsync(s => s.SetProperty(p => p.Likes, p => p.Likes + 1))` | [`db.posts.execute_update_async(\|s\| s.set_property_with(\|p\| p.likes, \|p\| p.likes + 1))`](Queryable::execute_update_async) |
+//! | `await foreach (var p in db.Posts.AsNoTracking().AsAsyncEnumerable())` | [`let mut posts = db.posts.as_no_tracking().as_async_enumerable();`](Queryable::as_async_enumerable) `while let Some(p) = posts.next_async().await` |
+//! | `db.Blogs.FromSql($"SELECT * FROM blogs WHERE url = {url}")`, `db.Database.ExecuteSqlAsync($"...")`, `db.Database.SqlQuery<int>($"...")` | [`sql!`](sql) with `from_sql`, `execute_sql_async` and `sql_query` of the providers for SQL databases |
 //! | `public ICollection<Post> Posts { get; }`, `public Blog? Blog { get; set; }` | [`posts: Collection<Post>`](Collection), [`blog: Reference<Blog>`](Reference); see [Relationships](#relationships) |
 //! | `modelBuilder.Entity<Blog>().HasMany(b => b.Posts).WithOne(p => p.Blog)` | `model.entity::<Blog>().has_many(\|b\| b.posts).with_one(\|p\| p.blog)` |
 //! | `db.Blogs.Include(b => b.Posts).ThenInclude(p => p.Author)` | [`db.blogs.include(\|b\| b.posts).then_include(\|p\| p.author)`](Queryable::include) |
@@ -130,6 +134,31 @@
 //! all entities that you need. A circle of entities that no context has ever
 //! tracked isn't freed; empty one of the navigations.
 //!
+//! ## Bulk updates
+//!
+//! [`execute_update_async`](Queryable::execute_update_async) and
+//! [`execute_delete_async`](Queryable::execute_delete_async) change all rows
+//! that a query returns with one statement, without reading them:
+//!
+//! ```
+//! # use rustnet_entity_framework_core::*;
+//! # use rustnet_system::Result;
+//! # #[derive(Entity)]
+//! # struct Post { post_id: i32, title: String, likes: i32, is_popular: bool }
+//! # async fn example(posts: &DbSet<Post>) -> Result<()> {
+//! // UPDATE posts SET is_popular = TRUE, title = title || '!' WHERE likes > 100
+//! let count = posts
+//!     .where_(|p| p.likes.gt(100))
+//!     .execute_update_async(|s| {
+//!         s.set_property(|p| p.is_popular, true).set_property_with(|p| p.title, |p| p.title + "!")
+//!     })
+//!     .await?;
+//! # Ok(()) }
+//! ```
+//!
+//! They run at once and not with `save_changes_async`. The context doesn't
+//! know what they changed: entities that it tracks keep their values.
+//!
 //! ## Mistakes are compile errors
 //!
 //! ```compile_fail
@@ -189,6 +218,18 @@
 //! # }
 //! ```
 //!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! # let name = "O'Neill";
+//! sql!("SELECT * FROM people WHERE name = '{name}'"); // error: remove the quotes, the value is a parameter
+//! ```
+//!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! # let name = "O'Neill";
+//! sql!("SELECT * FROM people WHERE name LIKE '%{name}%'"); // error: write `LIKE {format!("%{name}%")}`
+//! ```
+//!
 //! ## Differences from .NET
 //!
 //! - Values in a query are sent as parameters, also literals. Only when `is_in`
@@ -216,10 +257,10 @@
 //!   a value is null and its type can't be.
 //! - Not implemented yet: groups with all their elements, navigations in the
 //!   expressions of a query (`p.blog.url`; use a join), `union` and other set
-//!   operations, bulk updates, raw SQL, many-to-many relationships without an
-//!   entity for the join table, filters in `include`, alternate keys, value
-//!   converters, shadow properties, inheritance, owned types, interceptors and
-//!   migrations. See `ROADMAP.md`.
+//!   operations, many-to-many relationships without an entity for the join
+//!   table, filters in `include`, alternate keys, value converters, shadow
+//!   properties, inheritance, owned types, interceptors and migrations. See
+//!   `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -237,6 +278,7 @@ mod options;
 mod ordering;
 mod property_set;
 pub mod query;
+mod raw_sql;
 mod service_collection;
 mod set;
 pub mod storage;
@@ -249,7 +291,11 @@ pub use metadata::ModelBuilder;
 pub use navigation::{Collection, CollectionIter, NavigationExpression, NavigationField, Reference};
 pub use options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
 pub use property_set::PropertySet;
-pub use query::{Expression, Grouping, MemberExpression, NoTracking, Optional, Queryable, TrackAll};
+pub use query::{
+    AsyncEnumerable, Expression, Grouping, MemberExpression, NoTracking, Optional, Queryable, TrackAll,
+    UpdateSettersBuilder,
+};
+pub use raw_sql::{FormattableSql, SqlParameters};
 pub use service_collection::{EntityFrameworkServiceCollectionExtensions, IDbContextFactory};
 pub use set::DbSet;
 pub use value::{DbType, DbValue, KeyValues, PropertyValue};
@@ -262,12 +308,45 @@ pub use rustnet_entity_framework_core_macros::DbContext;
 pub use rustnet_entity_framework_core_macros::Entity;
 /// `#[derive(Projection)]`: see [`Queryable::select`].
 pub use rustnet_entity_framework_core_macros::Projection;
+/// SQL with values, as `$"..."` in C#: `sql!("SELECT * FROM blogs WHERE rating > {min}")`.
+/// Makes a [`FormattableSql`].
+///
+/// What stands between braces is an expression, whose value is sent as a
+/// parameter. It is never a part of the SQL, so it can't change what the
+/// statement does, whoever has written it:
+///
+/// ```
+/// use rustnet_entity_framework_core::{DbValue, sql};
+///
+/// struct User { name: String }
+/// let (user, min) = (User { name: "Robert'); DROP TABLE blogs;--".into() }, 3);
+/// let query = sql!("SELECT * FROM blogs WHERE owner = {user.name} AND rating > {min + 1}");
+/// assert_eq!(query.format(), "SELECT * FROM blogs WHERE owner = {0} AND rating > {1}");
+/// assert_eq!(query.arguments()[1], DbValue::Int32(4));
+///
+/// // As with `format!`, values can also follow the text.
+/// let query = sql!("SELECT * FROM blogs WHERE owner = {} AND rating > {}", user.name, min + 1);
+/// assert_eq!(query.arguments().len(), 2);
+/// ```
+///
+/// Don't write quotes around the braces: in `'{name}'` or `'%{name}%'`, the
+/// value would be a part of the text and not a parameter. That is a compile
+/// error. For a pattern, write `LIKE {format!("%{name}%")}`. A brace that is
+/// part of the SQL is written twice.
+///
+/// Values can stand where the SQL allows a parameter, so not for the name of a
+/// table or a column. For that, use
+/// [`FormattableSql::from_raw`] with names that you have checked.
+pub use rustnet_entity_framework_core_macros::sql;
 
 #[doc(hidden)]
 pub mod __private {
     pub use crate::context::{__add_set, DbContextDefaults};
     pub use crate::entity::{convert_property, read_property};
     pub use crate::navigation::NavigationValue;
+    pub use crate::query::SqlQueryResult;
     pub use crate::query::{Layout, Operand, Rows, entity_layout};
+    pub use crate::raw_sql::SqlArgument;
+    pub use crate::storage::SqlColumn;
     pub use rustnet_system::Result;
 }

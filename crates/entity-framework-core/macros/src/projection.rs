@@ -94,6 +94,12 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
 
+            impl #krate::__private::SqlQueryResult for #name {
+                fn sql_columns() -> ::std::vec::Vec<#krate::__private::SqlColumn> {
+                    ::std::vec![#(#krate::__private::SqlColumn::new::<#ty>(#field_name)),*]
+                }
+            }
+
             impl #krate::query::QueryResult for #name {
                 type TrackedResult = Self;
                 type UntrackedResult = Self;

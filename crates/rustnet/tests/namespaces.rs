@@ -297,7 +297,7 @@ async fn microsoft_entity_framework_core() -> rustnet::system::Result<()> {
 async fn microsoft_entity_framework_core_sqlite() -> rustnet::system::Result<()> {
     use rustnet::microsoft::entity_framework_core::{
         DbContext, DbContextOptionsBuilder, DbSet, Entity, RelationalDatabaseFacadeExtensions,
-        SqliteDbContextOptionsExtensions,
+        RelationalQueryableExtensions, SqliteDbContextOptionsExtensions, sql,
     };
 
     #[derive(Entity, Default)]
@@ -320,6 +320,8 @@ async fn microsoft_entity_framework_core_sqlite() -> rustnet::system::Result<()>
     db.blogs.add(Blog { url: "a".into(), ..Default::default() })?;
     assert_eq!(db.save_changes_async().await?, 1);
     assert_eq!(db.blogs.find_async(1).await?.unwrap().read().url, "a");
+    let url = "a";
+    assert_eq!(db.blogs.from_sql(sql!("SELECT * FROM blogs WHERE url = {url}")).count_async().await?, 1);
     Ok(())
 }
 

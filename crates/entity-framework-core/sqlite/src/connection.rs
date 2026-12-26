@@ -2,19 +2,21 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use rustnet_entity_framework_core::storage::DatabaseFuture;
+use rustnet_entity_framework_core::storage::{DatabaseFuture, IRowReader};
 use rustnet_entity_framework_core_relational::storage::{
-    BatchKind, DbBatch, DbBatchResult, DbConnection, ExecuteFuture,
+    BatchKind, DbBatch, DbBatchResult, DbConnection, ExecuteFuture, failed_reader, open_reader,
 };
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
 use crate::connection_string::SqliteConnectionStringBuilder;
 use crate::pool;
-use crate::worker::{Cancellation, Worker};
+use crate::reader::{ReaderGuard, SqliteDataReader};
+use crate::worker::{CancelOnDrop, Worker};
 
 /// `SqliteConnection`: a connection to a SQLite database. Contexts create
 /// their own; create one yourself to share it between contexts with
@@ -181,13 +183,8 @@ impl SqliteConnection {
     }
 }
 
-/// Cancels a batch when the future that waits for it is dropped.
-struct CancelOnDrop(Arc<Cancellation>);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
+fn not_open() -> Exception {
+    Exception::invalid_operation("ExecuteReader can only be called when the connection is open.")
 }
 
 impl DbConnection for SqliteConnection {
@@ -236,14 +233,28 @@ impl DbConnection for SqliteConnection {
                 if batch.kind == BatchKind::Rollback {
                     return DbBatchResult::default(); // closing has rolled it back
                 }
-                return DbBatchResult::failed(Exception::invalid_operation(
-                    "ExecuteReader can only be called when the connection is open.",
-                ));
+                return DbBatchResult::failed(not_open());
             };
+            if worker.has_reader().load(Ordering::Acquire) {
+                return DbBatchResult::failed(open_reader());
+            }
             let cancellation = CancelOnDrop(Arc::default());
             let target = cancellation.0.clone();
             let _registration = token.register(move || target.cancel());
             worker.execute(batch, cancellation.0.clone()).await
+        })
+    }
+
+    fn execute_reader(&self, batch: Arc<DbBatch>, token: &CancellationToken) -> Box<dyn IRowReader> {
+        let Some(worker) = self.worker() else { return failed_reader(not_open()) };
+        let Some(guard) = ReaderGuard::new(worker) else { return failed_reader(open_reader()) };
+        let cancellation = CancelOnDrop(Arc::default());
+        let target = cancellation.0.clone();
+        Box::new(SqliteDataReader {
+            messages: guard.worker().read(batch, cancellation.0.clone()),
+            _registration: token.register(move || target.cancel()),
+            cancellation,
+            _guard: guard,
         })
     }
 

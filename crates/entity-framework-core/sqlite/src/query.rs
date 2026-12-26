@@ -29,6 +29,21 @@ pub(crate) fn translate_method(method: Method, arguments: &[MethodArgument<'_>])
     let raw = |sql: &'static str| SqlExpression::raw(sql);
     let function = |name: &'static str, arguments: Vec<SqlExpression>| SqlExpression::function(name, arguments);
     let compare = |a: SqlExpression, operator, b| Some(a.binary(operator, b, Precedence::Comparison));
+    match (method, arguments) {
+        // `replace` returns null if a text is null, and the text itself if the
+        // old one is empty.
+        (Method::Replace, [text, old, new]) => {
+            return Some(function("replace", vec![text.sql.clone(), old.sql.clone(), new.sql.clone()]));
+        }
+        (Method::IndexOf, [text, value]) => {
+            let position = function("instr", vec![text.sql.clone(), value.sql.clone()]);
+            return Some(position.binary("-", raw("1"), Precedence::Additive));
+        }
+        (Method::Substring, [text, start, length @ ..]) => {
+            return Some(substring(&text.sql, &start.sql, length.first().map(|l| &l.sql)));
+        }
+        _ => {}
+    }
     if let [text, value] = arguments {
         let (text, value) = (text.sql.clone(), value.sql.clone());
         return match method {
@@ -84,4 +99,33 @@ fn glob_pattern(value: &DbValue) -> Option<String> {
     }
     pattern.push('*');
     (pattern.len() <= MAX_PATTERN_LENGTH).then_some(pattern)
+}
+
+/// `substr`, whose first character has the number 1. It counts from the end if
+/// the start is negative, and takes the characters before the start if the
+/// length is. Older versions of SQLite only use 32 bits of both.
+fn substring(text: &SqlExpression, start: &SqlExpression, length: Option<&SqlExpression>) -> SqlExpression {
+    let integer = |sql: &SqlExpression| Some(sql.as_parameter()?.as_integer()? as i64);
+    let number = |n: i64| SqlExpression::parameter(DbValue::Int64(n));
+    let maximum = |sql: SqlExpression| SqlExpression::function("max", [sql, SqlExpression::raw("0")]);
+    let mut arguments = vec![text.clone()];
+    match integer(start) {
+        Some(value) => arguments.push(number(value.max(0).saturating_add(1).min(i32::MAX.into()))),
+        None => {
+            let last = SqlExpression::function("min", [start.clone(), SqlExpression::raw("2147483646")]);
+            arguments.push(maximum(last).binary("+", SqlExpression::raw("1"), Precedence::Additive));
+        }
+    }
+    if let Some(length) = length {
+        arguments.push(match (integer(start), integer(length)) {
+            // The characters before the start count, but don't exist.
+            (Some(start), Some(length)) => number((length + start.min(0)).max(0)),
+            (Some(0..), None) => maximum(length.clone()),
+            _ => {
+                let before = SqlExpression::function("min", [start.clone(), SqlExpression::raw("0")]);
+                maximum(length.clone().binary("+", before, Precedence::Additive))
+            }
+        });
+    }
+    SqlExpression::function("substr", arguments)
 }

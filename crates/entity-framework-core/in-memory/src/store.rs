@@ -1,14 +1,14 @@
 //! The tables.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
 use parking_lot::Mutex;
 use rustnet_entity_framework_core::metadata::{EntityType, Property};
 use rustnet_entity_framework_core::storage::{
-    GeneratedValues, KeyPropagator, Query, SaveResult, UpdateEntry, db_update_concurrency_exception,
-    db_update_exception, format_properties, format_values,
+    ExecuteTarget, GeneratedValues, KeyPropagator, PropertySetter, Query, QuerySource, SaveResult, UpdateEntry,
+    db_update_concurrency_exception, db_update_exception, format_properties, format_values,
 };
 use rustnet_entity_framework_core::{DbType, DbValue, EntityState};
 use rustnet_system::{Exception, Guid, Result};
@@ -95,13 +95,13 @@ impl Store {
     }
 
     pub(crate) fn query(&self, query: &Query) -> Result<Vec<Row>> {
-        let table = self.tables.get(query.entity_type.full_name());
-        match &query.key {
-            Some(key) => {
+        match (&query.key, &query.source) {
+            (Some(key), QuerySource::Table(entity_type)) => {
+                let table = self.tables.get(entity_type.full_name());
                 let row = table.and_then(|t| Some(t.rows[t.by_key.get(key)?].clone()));
                 Ok(row.into_iter().collect())
             }
-            None => query::run(query, self),
+            _ => query::run(query, self),
         }
     }
 
@@ -164,6 +164,100 @@ impl Store {
         Ok(SaveResult { rows_affected: entries.len(), generated_values })
     }
 
+    /// `ExecuteDelete`
+    pub(crate) fn execute_delete(&mut self, query: &Query, target: &ExecuteTarget) -> Result<usize> {
+        // Only a table without rows has no key.
+        let Some(key) = &target.key else { return Ok(0) };
+        let rows = query::run_update(query, key, &[], self)?;
+        let table = self.table(&target.entity_type);
+        for (key, _) in &rows {
+            if let Some(id) = table.by_key.remove(key) {
+                table.rows.remove(&id);
+            }
+        }
+        Ok(rows.len())
+    }
+
+    /// `ExecuteUpdate`: changes all rows, or none.
+    pub(crate) fn execute_update(
+        &mut self,
+        query: &Query,
+        target: &ExecuteTarget,
+        setters: &[PropertySetter],
+        options: SaveOptions,
+    ) -> Result<usize> {
+        let Some(key) = &target.key else { return Ok(0) };
+        let entity_type = &target.entity_type;
+        let properties = entity_type.properties();
+        let updates = query::run_update(query, key, setters, self)?;
+        let versions = properties.iter().filter(|p| {
+            p.value_generated().for_update()
+                && p.is_concurrency_token()
+                && setters.iter().all(|s| s.property != p.index())
+        });
+        let versions: Vec<_> = versions.collect();
+        let mut rows = Vec::with_capacity(updates.len());
+        let mut keys = HashMap::with_capacity(updates.len());
+        for (key, values) in updates {
+            let table = self.table(entity_type);
+            let id = table.by_key[&key];
+            let mut row = table.rows[&id].clone();
+            for (setter, value) in setters.iter().zip(values) {
+                row[setter.property] = query::convert(value, properties[setter.property].db_type())?;
+            }
+            for property in &versions {
+                if let Some(version) = self.next_generated(entity_type, property)? {
+                    row[property.index()] = version;
+                }
+            }
+            let missing = properties.iter().filter(|p| !p.is_nullable() && row[p.index()].is_null());
+            let missing: Vec<_> = missing.collect();
+            if options.null_checks && !missing.is_empty() {
+                return Err(Exception::invalid_operation(format!(
+                    "Required properties '{}' are missing for the instance of entity type '{}'.",
+                    format_properties(missing),
+                    entity_type.name()
+                )));
+            }
+            if keys.insert(entity_type.key_values(&row), id).is_some() {
+                return Err(duplicate_key(entity_type, &row, options));
+            }
+            rows.push((id, key, row));
+        }
+        let table = self.table(entity_type);
+        let changed: HashSet<u64> = rows.iter().map(|(id, ..)| *id).collect();
+        for (_, _, row) in &rows {
+            let other = table.by_key.get(&entity_type.key_values(row));
+            if other.is_some_and(|id| !changed.contains(id)) {
+                return Err(duplicate_key(entity_type, row, options));
+            }
+        }
+        // Nothing fails from here on.
+        for (_, key, _) in &rows {
+            table.by_key.remove(key);
+        }
+        table.by_key.extend(keys);
+        let count = rows.len();
+        for (id, _, row) in rows {
+            table.bump(&row);
+            table.rows.insert(id, row);
+        }
+        Ok(count)
+    }
+
+    /// A new value for a column that the database generates, or `None` if the type isn't one of which there are new values.
+    fn next_generated(&mut self, entity_type: &EntityType, property: &Property) -> Result<Option<DbValue>> {
+        Ok(match property.db_type() {
+            DbType::Binary => {
+                self.row_version += 1;
+                Some(DbValue::Binary(self.row_version.to_be_bytes().to_vec()))
+            }
+            DbType::Guid => Some(DbValue::Guid(Guid::create_version7())),
+            db_type if db_type.is_integer() => Some(self.next_integer(entity_type, property)?),
+            _ => None,
+        })
+    }
+
     /// The values that a database would generate for an entry: numbers and
     /// `Guid`s for identity columns, and new versions for concurrency tokens.
     /// There are no expressions to compute other values, so the entity's stay.
@@ -174,16 +268,12 @@ impl Store {
             if is_version && !property.is_concurrency_token() {
                 continue;
             }
-            let value = match property.db_type() {
-                DbType::Binary if is_version => {
-                    self.row_version += 1;
-                    DbValue::Binary(self.row_version.to_be_bytes().to_vec())
-                }
-                DbType::Guid => DbValue::Guid(Guid::create_version7()),
-                db_type if db_type.is_integer() => self.next_integer(entry.entity_type(), property)?,
-                _ => continue,
-            };
-            values.push((property.index(), value));
+            if property.db_type() == DbType::Binary && !is_version {
+                continue;
+            }
+            if let Some(value) = self.next_generated(entry.entity_type(), property)? {
+                values.push((property.index(), value));
+            }
         }
         Ok(values)
     }
@@ -196,6 +286,15 @@ impl Table {
         *self.last_integers.entry(property).or_insert_with(|| {
             self.rows.values().filter_map(|row| row[property].as_integer()).max().unwrap_or(0).max(0)
         })
+    }
+
+    /// `Bump`: generated keys continue after explicit ones.
+    fn bump(&mut self, row: &Row) {
+        for (property, last) in &mut self.last_integers {
+            if let Some(value) = row[*property].as_integer() {
+                *last = (*last).max(value);
+            }
+        }
     }
 
     fn apply(
@@ -258,25 +357,11 @@ impl Table {
                 "An error occurred while saving the entity changes. See the inner exception for details.",
                 &[entry],
             )
-            // Dictionary.Add's message.
-            .with_inner(Exception::argument(
-                "key",
-                if options.sensitive {
-                    let key = format_values(entry.entity_type().key_properties().zip(&key));
-                    format!("An item with the same key has already been added. Key: {key}")
-                } else {
-                    "An item with the same key has already been added.".to_owned()
-                },
-            )));
+            .with_inner(duplicate_key(entry.entity_type(), &row, options)));
         }
         let id = self.next_row;
         self.next_row += 1;
-        // `Bump`: generated keys continue after explicit ones.
-        for (property, last) in &mut self.last_integers {
-            if let Some(value) = row[*property].as_integer() {
-                *last = (*last).max(value);
-            }
-        }
+        self.bump(&row);
         self.by_key.insert(key, id);
         self.rows.insert(id, row);
         Ok(id)
@@ -346,6 +431,16 @@ impl Table {
         };
         Err(db_update_concurrency_exception(message, &[entry]))
     }
+}
+
+/// `Dictionary.Add`'s error.
+fn duplicate_key(entity_type: &EntityType, row: &Row, options: SaveOptions) -> Exception {
+    let mut message = "An item with the same key has already been added.".to_owned();
+    if options.sensitive {
+        let key = entity_type.key_values(row);
+        message += &format!(" Key: {}", format_values(entity_type.key_properties().zip(&key)));
+    }
+    Exception::argument("key", message)
 }
 
 fn set_values(row: &mut Row, values: &[(usize, DbValue)]) {

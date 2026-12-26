@@ -5,7 +5,8 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use rustnet_entity_framework_core::metadata::{EntityType, Model, Property};
 use rustnet_entity_framework_core::storage::{
-    DatabaseFuture, IDatabase, IDatabaseProvider, IDbContextTransaction, Query, SaveResult, UpdateEntry,
+    DatabaseFuture, ExecuteTarget, IDatabase, IDatabaseProvider, IDbContextTransaction, PropertySetter, Query,
+    SaveResult, UpdateEntry,
 };
 use rustnet_entity_framework_core::{CoreOptions, DbValue};
 use rustnet_system::{Exception, Result};
@@ -39,6 +40,25 @@ struct InMemoryDatabase {
 impl IDatabase for InMemoryDatabase {
     fn query<'a>(&'a self, query: &'a Query, _token: &'a CancellationToken) -> DatabaseFuture<'a, Vec<Vec<DbValue>>> {
         Box::pin(async move { self.store.lock().query(query) })
+    }
+
+    fn execute_delete<'a>(
+        &'a self,
+        query: &'a Query,
+        target: &'a ExecuteTarget,
+        _token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, usize> {
+        Box::pin(async move { self.store.lock().execute_delete(query, target) })
+    }
+
+    fn execute_update<'a>(
+        &'a self,
+        query: &'a Query,
+        target: &'a ExecuteTarget,
+        setters: &'a [PropertySetter],
+        _token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, usize> {
+        Box::pin(async move { self.store.lock().execute_update(query, target, setters, self.options) })
     }
 
     fn query_string(&self, _query: &Query) -> Result<String> {

@@ -15,7 +15,8 @@ use crate::entity::{Entity, Tracked};
 use crate::errors::check_has_key;
 use crate::metadata::EntityType;
 use crate::query::{Queryable, TrackAll};
-use crate::storage::Query;
+use crate::raw_sql::FormattableSql;
+use crate::storage::{Query, QuerySource};
 use crate::value::{DbType, DbValue, KeyValues, convert_key};
 
 /// `DbSet<TEntity>`: the entities of one type in a context, usually a field
@@ -136,6 +137,12 @@ impl<T: Entity> DbSet<T> {
         let query = Query::by_key(self.entity_type.clone(), key);
         let entities = self.context.inner.read::<T, TrackAll>(&query, &[], token).await?;
         Ok(entities.into_iter().next())
+    }
+
+    /// For providers: the query of `FromSql`.
+    #[doc(hidden)]
+    pub fn __from_sql(&self, sql: FormattableSql) -> Queryable<T> {
+        Queryable::from_source(self.context.inner.clone(), QuerySource::EntitySql(self.entity_type.clone(), sql))
     }
 
     fn convert_key(&self, key: Vec<DbValue>) -> Result<Option<Vec<DbValue>>> {

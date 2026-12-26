@@ -15,10 +15,12 @@ use crate::metadata::{EntityType, Model, Property};
 use crate::options::CoreOptions;
 use crate::property_set::PropertySet;
 use crate::query::{Aggregation, ExpressionNode, NodeRef};
-use crate::value::{DbType, DbValue};
+use crate::raw_sql::FormattableSql;
+use crate::value::{DbType, DbValue, PropertyValue};
 
 pub use crate::context::OperationGuard;
 pub use crate::errors::{db_update_concurrency_exception, db_update_exception, format_properties, format_values};
+pub use crate::raw_sql::SqlPart;
 
 /// The future that the methods of [`IDatabase`] return.
 pub type DatabaseFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
@@ -42,6 +44,46 @@ pub trait IDatabase: Send + Sync {
     /// The rows of `query`, with the values of all [columns](Query::columns). Integers can have another
     /// size than their column.
     fn query<'a>(&'a self, query: &'a Query, token: &'a CancellationToken) -> DatabaseFuture<'a, Vec<Vec<DbValue>>>;
+
+    /// Like [`query`](Self::query), for rows that are read one after the other
+    /// while the application uses them. By default, all of them are read
+    /// first.
+    fn read<'a>(&'a self, query: &'a Query, token: &'a CancellationToken) -> DatabaseFuture<'a, Box<dyn IRowReader>> {
+        Box::pin(async move {
+            let rows = self.query(query, token).await?;
+            Ok(Box::new(BufferedRows::new(rows)) as Box<dyn IRowReader>)
+        })
+    }
+
+    /// `ExecuteDelete()`: deletes the rows of `target` that the rows of `query`
+    /// come from, and returns how many there were. All of them, or none if it
+    /// fails.
+    fn execute_delete<'a>(
+        &'a self,
+        query: &'a Query,
+        target: &'a ExecuteTarget,
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, usize> {
+        let _ = (query, target, token);
+        execute_not_supported()
+    }
+
+    /// `ExecuteUpdate(setters)`: changes the rows of `target` that the rows of
+    /// `query` come from, and returns how many there were. All of them, or none
+    /// if it fails.
+    ///
+    /// The values of the setters are for the rows of `query`. If several of
+    /// them come from the same row of `target`, any of them can be used.
+    fn execute_update<'a>(
+        &'a self,
+        query: &'a Query,
+        target: &'a ExecuteTarget,
+        setters: &'a [PropertySetter],
+        token: &'a CancellationToken,
+    ) -> DatabaseFuture<'a, usize> {
+        let _ = (query, target, setters, token);
+        execute_not_supported()
+    }
 
     /// `ToQueryString()`: the text that is sent to the database.
     fn query_string(&self, query: &Query) -> Result<String> {
@@ -110,6 +152,42 @@ pub trait IDatabase: Send + Sync {
     }
 }
 
+fn execute_not_supported<'a>() -> DatabaseFuture<'a, usize> {
+    // CoreStrings.ExecuteQueriesNotSupported
+    Box::pin(async {
+        Err(Exception::invalid_operation(
+            "The methods 'execute_delete_async' and 'execute_update_async' are not supported by the current database \
+             provider. Please contact the publisher of the database provider for more information.",
+        ))
+    })
+}
+
+/// `DbDataReader`: the rows of a query, a part at a time. Dropping it stops
+/// the query.
+pub trait IRowReader: Send {
+    /// `ReadAsync()`: the next rows, or `None` after the last ones. There is at
+    /// least one row otherwise.
+    fn read(&mut self) -> DatabaseFuture<'_, Option<Vec<Vec<DbValue>>>>;
+}
+
+/// An [`IRowReader`] for rows that have been read.
+#[derive(Debug)]
+pub struct BufferedRows(Option<Vec<Vec<DbValue>>>);
+
+impl BufferedRows {
+    /// Returns all rows at once.
+    pub fn new(rows: Vec<Vec<DbValue>>) -> Self {
+        Self(Some(rows).filter(|rows| !rows.is_empty()))
+    }
+}
+
+impl IRowReader for BufferedRows {
+    fn read(&mut self) -> DatabaseFuture<'_, Option<Vec<Vec<DbValue>>>> {
+        let rows = self.0.take();
+        Box::pin(async { Ok(rows) })
+    }
+}
+
 /// `IDbContextTransaction`: a transaction of a provider. Applications use it
 /// through [`DbContextTransaction`](crate::DbContextTransaction).
 ///
@@ -155,23 +233,103 @@ fn savepoints_not_supported<'a>() -> DatabaseFuture<'a, ()> {
 
 /// The rows to read.
 ///
-/// The rows start with the columns of a table, and each operator says which
+/// The rows start with the columns of the source, and each operator says which
 /// ones they have after it. An [`ExpressionNode::Property`] is the number of a
 /// column of the rows that the operator gets.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Query {
-    /// The table. Its columns are the properties of the type.
-    pub entity_type: Arc<EntityType>,
+    /// Where the rows come from.
+    pub source: QuerySource,
     /// The primary key of the row to read, in the order of the key's
-    /// properties, or `None` for all rows. With a key, there are no operators
-    /// and the result is the row.
+    /// properties, or `None` for all rows. With a key, the source is a table,
+    /// there are no operators and the result is the row.
     pub key: Option<Vec<DbValue>>,
     /// What to do with the rows, step by step. Each operator gets the rows
     /// that the one before it returns.
     pub operators: Vec<QueryOperator>,
     /// What to return.
     pub result: QueryResultKind,
+}
+
+/// `QueryRootExpression`: where the rows of a [`Query`] come from.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum QuerySource {
+    /// The table of an entity type. The columns are its properties.
+    Table(Arc<EntityType>),
+    /// `FromSql`: SQL of the application that returns the columns of an entity
+    /// type, in any order. The columns are its properties.
+    EntitySql(Arc<EntityType>, FormattableSql),
+    /// `SqlQuery`: SQL of the application that returns columns with these
+    /// names, in any order.
+    ColumnSql(Arc<[SqlColumn]>, FormattableSql),
+}
+
+/// A column of [`QuerySource::ColumnSql`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SqlColumn {
+    /// The name. Upper and lower case are the same.
+    pub name: &'static str,
+    /// The type of the values.
+    pub db_type: DbType,
+    /// Whether they can be null.
+    pub is_nullable: bool,
+}
+
+impl SqlColumn {
+    /// A column for the values of a type.
+    pub fn new<T: PropertyValue>(name: &'static str) -> Self {
+        Self { name, db_type: T::DB_TYPE, is_nullable: T::IS_NULLABLE }
+    }
+}
+
+impl QuerySource {
+    /// The type whose properties are the columns.
+    pub fn entity_type(&self) -> Option<&Arc<EntityType>> {
+        match self {
+            Self::Table(entity_type) | Self::EntitySql(entity_type, _) => Some(entity_type),
+            Self::ColumnSql(..) => None,
+        }
+    }
+
+    /// The columns of the rows.
+    pub fn columns(&self) -> Vec<QueryColumn> {
+        match self {
+            Self::Table(entity_type) | Self::EntitySql(entity_type, _) => QueryColumn::of_entity(entity_type),
+            Self::ColumnSql(columns, _) => {
+                let column =
+                    |c: &SqlColumn| QueryColumn { db_type: c.db_type, is_nullable: c.is_nullable, property: None };
+                columns.iter().map(column).collect()
+            }
+        }
+    }
+}
+
+/// The table that `ExecuteUpdate` and `ExecuteDelete` change, and how to find
+/// its rows.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ExecuteTarget {
+    /// The type of the table. It isn't a view.
+    pub entity_type: Arc<EntityType>,
+    /// A column of the rows of the query that is a property of the row to
+    /// change.
+    pub column: usize,
+    /// The columns of the rows of the query that are the primary key of the
+    /// row to change, or `None` if the type has none.
+    pub key: Option<Vec<usize>>,
+}
+
+/// `ExecuteUpdateSetter`: a property that `ExecuteUpdate` changes.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct PropertySetter {
+    /// The index of the property.
+    pub property: usize,
+    /// The new value, for the rows of the query.
+    pub value: ExpressionNode,
 }
 
 /// A step of a [`Query`].
@@ -354,7 +512,7 @@ impl QueryOperator {
 /// More are an error, because providers recurse into them.
 const MAX_NESTED_QUERIES: usize = 64;
 
-fn balance(node: &mut ExpressionNode) -> Result<()> {
+pub(crate) fn balance(node: &mut ExpressionNode) -> Result<()> {
     *node = node.balance().ok_or_else(|| {
         Exception::invalid_operation(
             "The query contains an expression with too many nested operations. Compute a part of it before the query, \
@@ -412,7 +570,11 @@ pub enum Aggregate {
 
 impl Query {
     pub(crate) fn all(entity_type: Arc<EntityType>) -> Self {
-        Self { entity_type, key: None, operators: Vec::new(), result: QueryResultKind::Rows }
+        Self::from_source(QuerySource::Table(entity_type))
+    }
+
+    pub(crate) fn from_source(source: QuerySource) -> Self {
+        Self { source, key: None, operators: Vec::new(), result: QueryResultKind::Rows }
     }
 
     pub(crate) fn by_key(entity_type: Arc<EntityType>, key: Vec<DbValue>) -> Self {
@@ -421,8 +583,9 @@ impl Query {
 
     /// The columns of the rows after all operators.
     pub fn columns(&self) -> Vec<QueryColumn> {
-        let table = QueryColumn::of_entity(&self.entity_type);
-        self.operators.iter().fold(table, |columns, operator| operator.columns(&columns).unwrap_or(columns))
+        self.operators
+            .iter()
+            .fold(self.source.columns(), |columns, operator| operator.columns(&columns).unwrap_or(columns))
     }
 
     /// The same query, with expressions that providers can recurse into.

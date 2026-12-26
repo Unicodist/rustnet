@@ -30,6 +30,8 @@ use crate::value::PropertyValue;
 /// | `(double)b.Rating` | `b.rating.cast::<f64>()` |
 /// | `ids.Contains(b.BlogId)` | `b.blog_id.is_in(ids)` |
 /// | `b.Url.Contains("dotnet")` | `b.url.contains("dotnet")` |
+/// | `b.Url.Substring(8)`, `b.Url.Substring(0, 5)` | `b.url.substring_from(8)`, `b.url.substring(0, 5)` |
+/// | `b.Url.Replace("http:", "https:")`, `b.Url.IndexOf(":")` | `b.url.replace("http:", "https:")`, `b.url.index_of(":")` |
 /// | `b.Created.Year` | `b.created.year()` |
 ///
 /// Null works as in C#, not as in SQL: a comparison with null is `false`,
@@ -305,6 +307,56 @@ impl<E, T: TextValue, N: Into<ExpressionNode>> Expression<E, T, N> {
     /// stays, as in SQL.
     pub fn trim(self) -> Expression<E, T> {
         Expression::call(Method::Trim, [self.node.into()])
+    }
+
+    /// `a.TrimStart()`: like [`trim`](Self::trim), only at the start.
+    pub fn trim_start(self) -> Expression<E, T> {
+        Expression::call(Method::TrimStart, [self.node.into()])
+    }
+
+    /// `a.TrimEnd()`: like [`trim`](Self::trim), only at the end.
+    pub fn trim_end(self) -> Expression<E, T> {
+        Expression::call(Method::TrimEnd, [self.node.into()])
+    }
+
+    /// `string.IsNullOrWhiteSpace(a)`. What counts as white space is the same
+    /// as for [`trim`](Self::trim).
+    pub fn is_null_or_white_space(self) -> Expression<E, bool> {
+        self.trim().is_null_or_empty()
+    }
+
+    /// `a.Replace(oldValue, newValue)`: replaces every occurrence. An
+    /// `old_value` that is empty changes nothing; .NET fails then.
+    pub fn replace(self, old_value: impl Operand<E, String>, new_value: impl Operand<E, String>) -> Expression<E, T> {
+        Expression::call(Method::Replace, [self.node.into(), old_value.into_node(), new_value.into_node()])
+    }
+
+    /// `a.Substring(startIndex, length)`, in characters. The first one has the
+    /// index 0. .NET fails if the text is too short; here, the result is
+    /// shorter then, as in SQL.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # #[derive(Entity)]
+    /// # struct Blog { blog_id: i32, url: String }
+    /// # fn example(blogs: &DbSet<Blog>) {
+    /// let schemes: Queryable<String> = blogs.select(|b| b.url.substring(0, b.url.index_of(":")));
+    /// # }
+    /// ```
+    pub fn substring(self, start_index: impl Operand<E, i32>, length: impl Operand<E, i32>) -> Expression<E, T> {
+        Expression::call(Method::Substring, [self.node.into(), start_index.into_node(), length.into_node()])
+    }
+
+    /// `a.Substring(startIndex)`: the text from this character on. Empty if the
+    /// text is too short.
+    pub fn substring_from(self, start_index: impl Operand<E, i32>) -> Expression<E, T> {
+        Expression::call(Method::Substring, [self.node.into(), start_index.into_node()])
+    }
+
+    /// `a.IndexOf(value)`: the index of the first character of `value`, or -1 if
+    /// the text doesn't contain it.
+    pub fn index_of(self, value: impl Operand<E, String>) -> Expression<E, T::With<i32>> {
+        Expression::call(Method::IndexOf, [self.node.into(), value.into_node()])
     }
 }
 
