@@ -5,6 +5,8 @@
 //! await context.Database.MigrateAsync();
 //! ```
 //!
+//! `rustnet ef migrations add <name>` writes such migrations from the model.
+//!
 //! Run with `cargo run --example entity_framework_core_migrations --features efcore-sqlite,logging-console`.
 
 use rustnet::microsoft::entity_framework_core::migrations::{Migration, MigrationBuilder, ReferentialAction};

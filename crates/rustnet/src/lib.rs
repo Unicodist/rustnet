@@ -532,6 +532,7 @@ pub mod microsoft {
     /// `use_*` methods are re-exported here, as .NET puts
     /// `UseInMemoryDatabase` in this namespace. With a SQL database, there is
     /// also the module `migrations`, `Microsoft.EntityFrameworkCore.Migrations`.
+    /// The feature `efcore-design` is for `rustnet ef`, which turns it on itself.
     #[cfg(feature = "efcore")]
     pub mod entity_framework_core {
         pub use rustnet_entity_framework_core::*;

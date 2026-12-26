@@ -59,6 +59,7 @@ jobs:
           cargo clippy -p rustnet --no-default-features --features efcore-in-memory -- -D warnings
           cargo clippy -p rustnet --no-default-features --features efcore-sqlite -- -D warnings
           cargo clippy -p rustnet --no-default-features --features efcore-postgresql -- -D warnings
+          cargo clippy -p rustnet --no-default-features --features efcore-design -- -D warnings
           cargo clippy -p rustnet --no-default-features --features dependency-injection -- -D warnings
           cargo clippy -p rustnet --no-default-features --features primitives -- -D warnings
           cargo clippy -p rustnet --no-default-features --features options -- -D warnings
@@ -120,6 +121,7 @@ jobs:
         run: |
           cargo test -p rustnet-entity-framework-core-postgresql
           cargo test -p rustnet-entity-framework-core-sqlite --test relationships --test projections --test bulk_updates --test raw_sql --test streaming --test migrations
+          cargo test -p rustnet-entity-framework-core-sqlite --features design --test design
         env:
           RUSTNET_TEST_POSTGRES: Host=localhost;Username=postgres;Password=postgres
           RUSTNET_TEST_POSTGRES_CERTIFICATES: ${{ runner.temp }}/certificates

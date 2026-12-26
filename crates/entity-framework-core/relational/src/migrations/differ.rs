@@ -202,12 +202,7 @@ impl<'a> Differences<'a> {
 
     /// `DiffCollection`: takes the pairs that a rule finds out of the lists, in
     /// the order of the rules.
-    fn pairs<T>(
-        &self,
-        old: &mut Vec<T>,
-        new: &mut Vec<T>,
-        rules: &[PairRule<'a, T>],
-    ) -> Result<Vec<(T, T)>> {
+    fn pairs<T>(&self, old: &mut Vec<T>, new: &mut Vec<T>, rules: &[PairRule<'a, T>]) -> Result<Vec<(T, T)>> {
         let mut pairs = Vec::new();
         for is_pair in rules {
             let mut position = 0;

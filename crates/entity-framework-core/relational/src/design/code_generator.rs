@@ -411,7 +411,9 @@ impl MigrationsCodeGenerator {
             DbType::Date => system("DateOnly"),
             DbType::Time => system("TimeOnly"),
             DbType::TimeSpan => system("TimeSpan"),
-            other => return Err(Exception::not_supported(format!("A migration can't have a column of type {other:?}."))),
+            other => {
+                return Err(Exception::not_supported(format!("A migration can't have a column of type {other:?}.")));
+            }
         };
         Ok(if column.is_nullable { format!("Option<{name}>") } else { name.to_owned() })
     }
