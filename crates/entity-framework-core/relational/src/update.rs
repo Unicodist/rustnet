@@ -175,12 +175,21 @@ impl<'a> UpdateSqlGenerator<'a> {
         let mut sql = match shape.kind {
             Kind::Insert if shape.writes.is_empty() => format!("INSERT INTO {name}\nDEFAULT VALUES"),
             Kind::Insert => {
-                let mut sql = format!("INSERT INTO {name} ({})\nVALUES (", names(&shape.writes));
+                // The entity can also have the number already.
+                let numbered = table.numbered_by_owner.filter(|p| shape.reads.contains(*p));
+                let mut sql = format!("INSERT INTO {name} ({}", names(&shape.writes));
+                if let Some(numbered) = numbered {
+                    sql.push_str(&format!(", {}", table.columns[numbered]));
+                }
+                sql.push_str(")\nVALUES (");
                 for position in 0..shape.writes.iter().count() {
                     if position > 0 {
                         sql.push_str(", ");
                     }
                     parameter(&mut sql);
+                }
+                if let Some(numbered) = numbered {
+                    self.append_next_number(&mut sql, table, &shape.writes, numbered);
                 }
                 sql.push(')');
                 sql
@@ -232,6 +241,23 @@ impl<'a> UpdateSqlGenerator<'a> {
         }
         sql.push(';');
         sql
+    }
+
+    /// The number after those that the owner of a new row has. The columns of
+    /// the key of the owner are among those that are written.
+    fn append_next_number(&self, sql: &mut String, table: &Table, writes: &PropertySet, numbered: usize) {
+        let column = &table.columns[numbered];
+        // Numbers from 1, also after others that the application has chosen.
+        sql.push_str(&format!(
+            ", (SELECT COALESCE(MAX({column}), 0) + 1 FROM {} WHERE {column} > 0",
+            table.delimited_name
+        ));
+        let key = table.entity_type().key_properties().map(Property::index);
+        for (parameter, index) in writes.iter().enumerate().filter(|(_, index)| key.clone().any(|k| k == *index)) {
+            sql.push_str(&format!(" AND {} = ", table.columns[index]));
+            self.sql.append_parameter(sql, parameter);
+        }
+        sql.push(')');
     }
 }
 

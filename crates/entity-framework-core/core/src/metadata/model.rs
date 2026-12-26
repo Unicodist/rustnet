@@ -62,7 +62,9 @@ impl fmt::Debug for Model {
 
 impl Model {
     pub(crate) fn new(entity_types: Vec<EntityType>, foreign_keys: Vec<Arc<ForeignKey>>) -> Self {
-        let by_type = entity_types.iter().enumerate().map(|(i, e)| (e.type_id, i)).collect();
+        // An owned type can be there several times.
+        let by_type = entity_types.iter().enumerate().filter(|(_, e)| !e.is_owned());
+        let by_type = by_type.map(|(i, e)| (e.type_id, i)).collect();
         Self {
             entity_types: entity_types.into_iter().map(Arc::new).collect(),
             by_type,
@@ -101,7 +103,9 @@ impl Model {
         &self.foreign_keys
     }
 
-    /// `FindEntityType(typeof(T))`
+    /// `FindEntityType(typeof(T))`. An [owned type](trait@Entity#owned-types) is
+    /// found through its owner: the navigation says the position of its
+    /// [entity type](Navigation::target_entity_type).
     pub fn find_entity_type<T: Entity>(&self) -> Option<&Arc<EntityType>> {
         self.by_type_id(TypeId::of::<T>())
     }
@@ -134,7 +138,7 @@ impl Model {
 #[derive(Debug, Clone)]
 pub struct EntityType {
     pub(crate) name: &'static str,
-    pub(crate) full_name: &'static str,
+    pub(crate) full_name: Cow<'static, str>,
     pub(crate) type_id: TypeId,
     /// The position in the model of the type at the top of the hierarchy, which
     /// has the key and the table.
@@ -171,6 +175,12 @@ pub struct EntityType {
     pub(crate) has_converters: bool,
     /// Whether a type of the hierarchy is part of a relationship.
     pub(crate) has_relationships: bool,
+    /// How many of the properties the Rust type has. The others are those of the
+    /// key of an owned type, whose values only the context has.
+    pub(crate) declared_count: usize,
+    pub(crate) ownership: Option<Arc<ForeignKey>>,
+    /// Whether a type of the hierarchy owns others.
+    pub(crate) has_owned: bool,
 }
 
 impl EntityType {
@@ -179,9 +189,11 @@ impl EntityType {
         self.name
     }
 
-    /// `Name`: the name of the Rust type with its modules.
+    /// `Name`: the name of the Rust type with its modules. For an
+    /// [owned type](trait@Entity#owned-types), it is that of the owner and its
+    /// navigation as well: `shop::Order.lines#OrderLine`.
     pub fn full_name(&self) -> &str {
-        self.full_name
+        &self.full_name
     }
 
     /// The position in [`Model::entity_types`].
@@ -204,7 +216,7 @@ impl EntityType {
     /// `GetRootType().Name`: the [full name](Self::full_name) of the type at the
     /// top of the hierarchy, or of this type.
     pub fn root_type_name(&self) -> &str {
-        self.hierarchy.as_ref().map_or(self.full_name, |h| h.root_name)
+        self.hierarchy.as_ref().map_or(&self.full_name, |h| &h.root_name)
     }
 
     /// `GetDerivedTypes()`: the positions of the types that derive from this
@@ -254,6 +266,27 @@ impl EntityType {
     /// tables: `to_view` was called. They can't be saved.
     pub fn is_view(&self) -> bool {
         self.is_view
+    }
+
+    /// `IsOwned()`: whether the entities are a part of others; see
+    /// [owned types](trait@Entity#owned-types).
+    pub fn is_owned(&self) -> bool {
+        self.ownership.is_some()
+    }
+
+    /// `FindOwnership()`: the relationship between an owned type and its owner.
+    pub fn ownership(&self) -> Option<&Arc<ForeignKey>> {
+        self.ownership.as_ref()
+    }
+
+    /// Whether the Rust type has no field for the property: `IsShadowProperty()`.
+    pub(crate) fn is_shadow(&self, property: usize) -> bool {
+        property >= self.declared_count
+    }
+
+    /// The navigations to entities that are a part of this one.
+    pub(crate) fn owned_navigations(&self) -> impl Iterator<Item = &Navigation> {
+        self.navigations.iter().filter(|n| self.has_owned && n.is_owned())
     }
 
     /// `GetSchema()`
@@ -328,9 +361,21 @@ impl EntityType {
         self.foreign_keys.iter().filter(|fk| fk.has_dependent(self))
     }
 
-    /// The values of an entity, in the order of the properties.
+    /// The value of an entity that isn't tracked. A shadow property isn't set.
+    pub(crate) fn value_of(&self, entity: &dyn EntityCell, property: usize) -> Result<DbValue> {
+        if self.is_shadow(property) { Ok(self.properties[property].unset_value()) } else { entity.value(property) }
+    }
+
+    /// Those of all shadow properties, while they aren't set.
+    pub(crate) fn unset_shadow_values(&self) -> impl Iterator<Item = DbValue> {
+        self.properties[self.declared_count..].iter().map(Property::unset_value)
+    }
+
+    /// The values of an entity, in the order of the properties. Shadow properties
+    /// aren't set.
     pub(crate) fn values_of(&self, entity: &dyn EntityCell) -> Result<Vec<DbValue>> {
-        let mut values = entity.values(self.properties.len())?;
+        let mut values = entity.values(self.declared_count)?;
+        values.extend(self.unset_shadow_values());
         // The one that says of which type it is, if no field has it.
         if let Some(hierarchy) = self.hierarchy.as_ref().filter(|h| !h.is_mapped) {
             if let Some(value) = &hierarchy.types[self.ordinal].value {

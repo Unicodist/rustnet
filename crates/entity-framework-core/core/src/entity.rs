@@ -45,6 +45,7 @@ use crate::value::{DbValue, PropertyValue};
 /// | `[Index("Url", IsUnique = true)]` | `#[index(url, is_unique = true)]` on the struct; also `name = "..."`, `is_descending(true, false)` and `all_descending = true` |
 /// | `[NotMapped]` | `#[not_mapped]`; the field gets its `Default` when an entity is read |
 /// | `[ComplexType]`, `.ComplexProperty(o => o.Address)` | `#[complex_property]` on a field whose type has [`#[derive(ComplexType)]`](trait@crate::ComplexType) |
+/// | `[Owned]` | `#[owned]` on the struct: its values are a part of another entity; see [Owned types](#owned-types) |
 /// | `[DatabaseGenerated(DatabaseGeneratedOption.Identity)]` | `#[database_generated(identity)]`, `(computed)` or `(none)` |
 /// | `[ConcurrencyCheck]` | `#[concurrency_check]` |
 /// | `[Timestamp]` | `#[timestamp]` |
@@ -195,6 +196,107 @@ use crate::value::{DbValue, PropertyValue};
 /// # }
 /// # let _ = example as fn(_, _); // so that the function is compiled to the end
 /// ```
+///
+/// # Owned types
+///
+/// An entity type with `#[owned]` is a part of the entity that has it in a
+/// navigation. It has no `DbSet`; it is read, saved and deleted with its owner:
+///
+/// ```
+/// use rustnet_entity_framework_core::*;
+/// use rustnet_system::Result;
+///
+/// #[derive(Entity, Default)]
+/// #[owned]
+/// struct OrderLine {
+///     product: String,
+///     quantity: i32,
+/// }
+///
+/// #[derive(Entity, Default)]
+/// #[owned]
+/// #[table("shipping_addresses")]
+/// struct Address {
+///     street: String,
+///     city: String,
+/// }
+///
+/// #[derive(Entity, Default)]
+/// struct Order {
+///     id: i32,
+///     shipping: Reference<Address>,
+///     lines: Collection<OrderLine>, // in the table `orders_lines`
+/// }
+///
+/// #[derive(DbContext)]
+/// struct Shop {
+///     context: DbContext,
+///     orders: DbSet<Order>,
+/// }
+///
+/// async fn example(shop: &Shop) -> Result<()> {
+///     let mut order = Order::default();
+///     order.shipping.set(Address { street: "Main Road 1".into(), city: "Pokhara".into() });
+///     order.lines.add(OrderLine { product: "Tea".into(), quantity: 2 });
+///     shop.orders.add(order)?;
+///     shop.save_changes_async().await?;
+///
+///     // Without `include`: an order always comes with all of its parts.
+///     let order = shop.orders.first_async().await?;
+///     println!("{} lines", order.read().lines.len());
+///     order.write().lines.clear();
+///     shop.save_changes_async().await?; // deletes their rows
+///
+///     // Values of the parts, for all orders.
+///     let sold = shop.orders.select_many(|o| o.lines).sum_async(|l| l.quantity).await?;
+///     # let _ = sold;
+///     Ok(())
+/// }
+/// ```
+///
+/// | .NET | rustnet |
+/// |---|---|
+/// | `[Owned]` | `#[owned]`, which is always needed |
+/// | `.OwnsMany(o => o.Lines, l => ...)` | [`.owns_many_with(\|o\| o.lines, \|l\| ...)`](crate::metadata::EntityTypeBuilder::owns_many_with), only for what isn't found by convention |
+/// | `.OwnsOne(o => o.Shipping, s => s.ToTable("addresses"))` | [`.owns_one(\|o\| o.shipping).to_table("addresses")`](crate::metadata::EntityTypeBuilder::owns_one), or `#[table]` on the type |
+/// | `.OwnsOne(o => o.Shipping)`, in the table of the owner | a [`#[complex_property]`](trait@crate::ComplexType), and no owned type |
+/// | `l.WithOwner().HasForeignKey("OrderId")` | [`l.with_owner().has_foreign_key_names(["order_id"])`](crate::metadata::OwnershipBuilder::has_foreign_key_names) |
+/// | `l.WithOwner(l => l.Order)` | a field `order: Reference<Order>` is found by itself |
+///
+/// The struct doesn't need a key. The table has the key of the owner in the
+/// columns `{owner}_{key}`, such as `order_id`, and for a collection also a number
+/// `id`, which the database counts. If the struct has fields with these names,
+/// they are used. The same struct can be a part of several types, or of one type
+/// more than once; each navigation has a table of its own then.
+///
+/// Good to know:
+///
+/// - Parts can have parts, and relationships with other entities. Other entities
+///   can't refer to a part, and an entity can't be a part of itself.
+/// - A part stays with its owner. To move it, add a copy to the other owner.
+/// - Without an `id` in the struct, `update` takes the elements of a collection
+///   for new ones, because nothing says that they are stored. Give the struct an
+///   `id` if owners come back from somewhere else, such as a web page.
+/// - A query for parts alone, with `select_many`, returns values, or entities
+///   with `as_no_tracking()`: the context tracks a part only with its owner. .NET
+///   has the same rule.
+/// - The conditions of a query can't use the parts directly, as with other
+///   navigations; use `select_many_with`.
+/// - SQLite can't count the rows of such a table, so the `INSERT` does it: the
+///   parts of each owner are numbered from 1.
+///
+/// ```compile_fail
+/// # use rustnet_entity_framework_core::*;
+/// # #[derive(Entity)]
+/// # #[owned]
+/// # struct Address { city: String }
+/// #[derive(DbContext)]
+/// struct Shop {
+///     context: DbContext,
+///     addresses: DbSet<Address>, // error: an owned type is a part of its owner
+/// }
+/// # let _ = Shop::new();
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an entity type",
     note = "add `#[derive(Entity)]` to `{Self}`"
@@ -232,6 +334,10 @@ pub trait Entity:
     /// The whole hierarchy, with the discriminator.
     #[doc(hidden)]
     const TOTAL: Shape = <Self::Root as Entity>::SUBTREE.with_discriminator();
+
+    /// Whether the type has `#[owned]`.
+    #[doc(hidden)]
+    const IS_OWNED: bool = false;
 
     /// The members of the type.
     fn properties() -> Self::Properties;
@@ -342,6 +448,11 @@ pub trait DerivedEntity: Entity {
 pub trait HasDerived<D>: Entity {
     const START: Shape;
 }
+
+/// A type with `#[owned]`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(message = "`{Self}` is not an owned type", note = "add `#[owned]` to `{Self}`")]
+pub trait OwnedEntity: Entity {}
 
 /// The value of a property that the type doesn't have, but another one of its
 /// hierarchy.

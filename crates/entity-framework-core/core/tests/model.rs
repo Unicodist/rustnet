@@ -683,3 +683,186 @@ fn mistakes_in_complex_types() {
     let message = build_with::<Place>().unwrap_err();
     assert!(message.message().contains("'Shop' cannot have 'Place' as the base type"), "{message}");
 }
+
+#[derive(Entity, Debug, Default)]
+#[owned]
+struct Tag {
+    #[max_length(30)]
+    text: String,
+}
+
+#[derive(Entity, Debug, Default)]
+#[owned]
+struct Chapter {
+    title: String,
+    tags: Collection<Tag>,
+    book: Reference<Book>,
+}
+
+#[derive(Entity, Debug, Default)]
+#[table("books", schema = "library")]
+struct Book {
+    #[key]
+    country: Guid,
+    #[key]
+    number: i64,
+    chapters: Collection<Chapter>,
+    #[inverse_property(book)]
+    appendix: Reference<Chapter>,
+}
+
+fn describe_keys(model: &metadata::Model) -> Vec<String> {
+    let describe = |e: &std::sync::Arc<metadata::EntityType>| {
+        let names = |properties: Vec<usize>| {
+            properties.iter().map(|p| e.properties()[*p].name().to_owned()).collect::<Vec<_>>().join(",")
+        };
+        let owner = e.ownership().map_or(String::new(), |o| format!(" -> {}", names(o.properties().to_vec())));
+        let key = names(e.key_properties().map(|p| p.index()).collect());
+        format!("{} {}.{} ({key}){owner}", e.name(), e.schema().unwrap_or("-"), e.table_name())
+    };
+    model.entity_types().iter().map(describe).collect()
+}
+
+#[test]
+fn owned_types() -> Result<()> {
+    let model = build(|m| {
+        m.entity_with::<Book>(|book| {
+            book.owns_one_with(
+                |b| b.appendix,
+                |appendix| {
+                    appendix.to_table_with_schema("appendices", "other");
+                    appendix.property(|c| c.title).has_column_name("heading");
+                    appendix.owns_many(|c| c.tags).to_table("appendix_tags").has_key(|t| t.text);
+                },
+            );
+        });
+    })?;
+    assert_eq!(
+        describe_keys(&model),
+        [
+            "Book library.books (country,number)",
+            "Chapter library.books_chapters (book_country,book_number,id) -> book_country,book_number",
+            "Tag library.books_chapters_tags (chapter_book_country,chapter_book_number,chapter_id,id) -> \
+             chapter_book_country,chapter_book_number,chapter_id",
+            "Chapter other.appendices (book_country,book_number) -> book_country,book_number",
+            "Tag other.appendix_tags (text) -> chapter_book_country,chapter_book_number",
+        ]
+    );
+    let types = model.entity_types();
+    assert!(types[1].is_owned() && !types[0].is_owned());
+    assert_eq!((types[1].properties()[0].column_name(), types[3].properties()[0].column_name()), ("title", "heading"));
+    assert_eq!(types[1].properties()[1].db_type(), DbType::Guid);
+    // The database only counts.
+    let generated = |t: usize| types[t].properties().iter().filter(|p| p.value_generated() == ValueGenerated::OnAdd);
+    assert_eq!(generated(2).map(|p| p.name().to_owned()).collect::<Vec<_>>(), ["id"]);
+    assert_eq!((generated(3).count(), generated(4).count()), (0, 0));
+    assert!(model.find_entity_type::<Chapter>().is_none());
+    let foreign_key = types[1].ownership().unwrap();
+    assert!(foreign_key.is_ownership() && foreign_key.is_required() && !foreign_key.is_unique());
+    assert_eq!(foreign_key.delete_behavior(), metadata::DeleteBehavior::Cascade);
+    assert!(types[0].navigations()[0].is_owned());
+    assert_eq!(types[0].navigations()[0].inverse(), Some(1));
+    Ok(())
+}
+
+/// Fields of the owned type take the place of the hidden properties.
+#[test]
+fn declared_keys_of_owned_types() -> Result<()> {
+    #[derive(Entity)]
+    struct Shop {
+        shop_id: i32,
+        rooms: Collection<Room>,
+        office: Reference<Office>,
+        doors: Collection<Door>,
+    }
+    #[derive(Entity)]
+    #[owned]
+    struct Room {
+        id: Guid,
+        shop_id: i32,
+    }
+    #[derive(Entity)]
+    #[owned]
+    #[table("offices")]
+    struct Office {
+        id: i32,
+    }
+    #[derive(Entity)]
+    #[owned]
+    struct Door {
+        id1: String,
+        place: i32,
+    }
+    let model = build(|m| {
+        m.entity::<Shop>().owns_many(|s| s.doors).with_owner().has_foreign_key(|d| d.place);
+    })?;
+    assert_eq!(
+        describe_keys(&model),
+        [
+            "Shop -.Shop (shop_id)",
+            "Room -.Shop_rooms (shop_id,id) -> shop_id",
+            "Office -.offices (shop_id) -> shop_id",
+            "Door -.Shop_doors (place,id) -> place",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn mistakes_in_owned_types() {
+    #[derive(Entity)]
+    #[owned]
+    struct Address {
+        city: String,
+    }
+    #[derive(Entity)]
+    struct Person {
+        id: i32,
+        home: Reference<Address>,
+    }
+    let message = build_with::<Person>().unwrap_err();
+    assert!(message.message().starts_with("The owned type 'Address' of the navigation 'Person.home' has no table"));
+
+    #[derive(Entity)]
+    #[owned]
+    struct Folder {
+        name: String,
+        folders: Collection<Folder>,
+    }
+    #[derive(Entity)]
+    struct Drive {
+        id: i32,
+        folders: Collection<Folder>,
+    }
+    let message = build_with::<Drive>().unwrap_err();
+    assert!(message.message().contains("an owned entity cannot be a part of itself"), "{message}");
+
+    #[derive(Entity)]
+    #[owned]
+    struct Item {
+        text: String,
+    }
+    #[derive(Entity)]
+    struct List {
+        id: i32,
+        #[delete_behavior(Restrict)]
+        items: Collection<Item>,
+    }
+    let message = build_with::<List>().unwrap_err();
+    assert!(message.message().contains("owned entities are always deleted with their owner"), "{message}");
+    let error = |configure: fn(&mut ModelBuilder)| build(configure).unwrap_err().message().to_owned();
+    let message = error(|m| {
+        m.entity::<Drive2>().owns_many(|d| d.items).has_no_key();
+    });
+    assert!(message.contains("cannot be keyless, because it is owned"), "{message}");
+    let message = error(|m| {
+        m.entity::<Drive2>().owns_many(|d| d.items).with_owner().has_foreign_key_names(["a", "b"]);
+    });
+    assert!(message.contains("The number of properties specified for the foreign key {'a', 'b'}"), "{message}");
+
+    #[derive(Entity)]
+    struct Drive2 {
+        id: i32,
+        items: Collection<Item>,
+    }
+}

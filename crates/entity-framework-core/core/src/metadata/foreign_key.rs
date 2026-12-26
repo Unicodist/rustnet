@@ -65,6 +65,7 @@ pub struct ForeignKey {
     pub(crate) principal_properties: Vec<usize>,
     pub(crate) is_unique: bool,
     pub(crate) is_required: bool,
+    pub(crate) is_ownership: bool,
     pub(crate) delete_behavior: DeleteBehavior,
     pub(crate) dependent_navigation: Option<usize>,
     pub(crate) principal_navigation: Option<usize>,
@@ -115,6 +116,12 @@ impl ForeignKey {
     /// `IsRequired`: whether the foreign key can't be null.
     pub fn is_required(&self) -> bool {
         self.is_required
+    }
+
+    /// `IsOwnership`: whether the dependent type is
+    /// [owned](trait@crate::Entity#owned-types) by the principal type.
+    pub fn is_ownership(&self) -> bool {
+        self.is_ownership
     }
 
     /// `DeleteBehavior`
@@ -169,6 +176,12 @@ impl Navigation {
     /// `IsCollection`
     pub fn is_collection(&self) -> bool {
         self.is_collection
+    }
+
+    /// Whether the entities on the other side are owned by the ones that have the
+    /// navigation.
+    pub fn is_owned(&self) -> bool {
+        self.foreign_key.is_ownership && !self.is_on_dependent
     }
 
     /// `IsOnDependent`: whether the type of the navigation has the foreign key.

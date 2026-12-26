@@ -299,15 +299,17 @@
 //!   entities share one, and `original_value()` returns a copy.
 //!   `OwnsOne(...)` in the table of the owner is a
 //!   [`#[complex_property]`](trait@ComplexType) too: it has the same columns.
+//! - [Owned types](trait@Entity#owned-types) have a table of their own, and
+//!   `#[owned]` is always needed. .NET also takes a type for an owned one because
+//!   of a call of `OwnsMany`.
 //! - `ConfigureConventions` is the part of `on_model_creating` that calls
 //!   [`ModelBuilder::properties`]; its place there makes no difference.
 //! - Not implemented yet: groups with all their elements, navigations in the
 //!   expressions of a query (`p.blog.url`; use a join), `union` and other set
 //!   operations, many-to-many relationships without an entity for the join
 //!   table, filters in `include`, alternate keys, shadow properties, tables
-//!   per type or per concrete type (TPT and TPC), owned types in a table of their
-//!   own (`OwnsOne` with `ToTable`, `OwnsMany`; use an entity with a relationship),
-//!   lists of complex types, JSON columns and interceptors. See `ROADMAP.md`.
+//!   per type or per concrete type (TPT and TPC), lists of complex types, JSON
+//!   columns and interceptors. See `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -404,8 +406,8 @@ pub mod __private {
     pub use crate::complex_type::{first_required, position_in, read_complex};
     pub use crate::context::{__add_set, DbContextDefaults};
     pub use crate::entity::{
-        DerivedEntity, HasDerived, Shape, convert_property, no_complex_property, no_navigation, no_navigation_mut,
-        no_property, property_index, read_property, set_complex_value,
+        DerivedEntity, HasDerived, OwnedEntity, Shape, convert_property, no_complex_property, no_navigation,
+        no_navigation_mut, no_property, property_index, read_property, set_complex_value,
     };
     pub use crate::navigation::NavigationValue;
     pub use crate::query::SqlQueryResult;

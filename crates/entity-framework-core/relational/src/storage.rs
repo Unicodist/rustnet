@@ -543,6 +543,15 @@ pub trait IRelationalProvider: Send + Sync {
     /// property.
     fn is_identity(&self, entity_type: &EntityType, property: &Property) -> bool;
 
+    /// Whether an `INSERT` has to find the next number for a property itself,
+    /// because the database can't generate one: it is a part of the key of an
+    /// owned type, whose other parts are those of the owner. The entities of
+    /// every owner are then numbered from 1.
+    fn is_numbered_by_owner(&self, entity_type: &EntityType, property: &Property) -> bool {
+        let _ = (entity_type, property);
+        false
+    }
+
     /// What follows the definition of a column that numbers the rows.
     fn identity_clause(&self, column: &DatabaseColumn) -> &'static str {
         let _ = column;

@@ -116,6 +116,12 @@ impl<S: Entity, T: Entity> CollectionSelector<Outer<S>> for NavigationExpression
     type Element = T;
 
     fn into_join(self, JoinContext(context, outer): JoinContext<'_>) -> JoinSource {
+        const {
+            assert!(
+                !S::IS_OWNED,
+                "a query for an owned type doesn't have the key of its owner, which its own collections need"
+            )
+        };
         let entity_types = context.model().entity_types();
         let Some(entity_type) = context.model().find_entity_type::<S>() else {
             // The entity is from a query of another context, which is an error

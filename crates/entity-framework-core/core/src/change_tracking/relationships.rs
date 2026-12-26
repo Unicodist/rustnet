@@ -451,10 +451,18 @@ impl StateManager {
         inherited: &Inherited,
     ) -> Result<EntityState> {
         let mut is_generated = false;
+        // A part of a stored entity is stored, unless its own key isn't set.
+        let is_of_owner = |index: usize| {
+            entity_type.ownership().is_some_and(|fk| fk.properties.contains(&index))
+                && inherited.iter().any(|(i, _, is_temporary)| *i == index && !is_temporary)
+        };
         for property in entity_type.key_properties() {
             let index = property.index;
+            if is_of_owner(index) {
+                continue;
+            }
             if property.value_generated.for_add() || property.is_foreign_key {
-                let value = entity.value(index)?;
+                let value = entity_type.value_of(&**entity, index)?;
                 let gets_another = || inherited.iter().any(|(i, new, _)| *i == index && *new != value);
                 if property.is_unset(&value) && (gets_another() || self.generated_key(entity_type, index).is_some()) {
                     return Ok(EntityState::Added);
@@ -681,7 +689,11 @@ impl StateManager {
             if [dependent, principal].iter().any(|id| !self.entries.contains_key(*id)) {
                 continue;
             }
-            if let Err(error) = self.assign(*dependent, foreign_key, *principal, new.contains(dependent)) {
+            let is_moving = |other| assigned.contains_key(&(other, *position));
+            let is_free = self.release_key(*dependent, foreign_key, *principal, is_moving);
+            if let Err(error) =
+                is_free.and_then(|()| self.assign(*dependent, foreign_key, *principal, new.contains(dependent)))
+            {
                 failed.insert((*dependent, *position));
                 outcome = Err(error);
             }
@@ -753,7 +765,9 @@ impl StateManager {
                     }
                 }
                 for entity in &entities {
-                    if self.id_of(entity).is_none() {
+                    if let Some(id) = self.id_of(entity) {
+                        self.check_owner_navigation(id, &entity_type.navigations[navigation])?;
+                    } else {
                         if !removed.is_empty() {
                             self.release_replaced(owner, navigation, entity, &removed)?;
                         }
@@ -766,6 +780,28 @@ impl StateManager {
             }
         }
         Ok(changes)
+    }
+
+    /// An owned entity is a row in the table of one navigation, so it can't be in
+    /// two of them.
+    fn check_owner_navigation(&self, id: u64, navigation: &Navigation) -> Result<()> {
+        let entry = &self.entries[&id];
+        let Some(ownership) = entry.entity_type.ownership().filter(|_| navigation.is_owned()) else { return Ok(()) };
+        if ownership.index == navigation.foreign_key.index {
+            return Ok(());
+        }
+        let describe = |foreign_key: &ForeignKey| {
+            let owner = self.type_of(foreign_key.principal_type);
+            let navigation = foreign_key.principal_navigation.map_or("", |n| owner.navigations[n].name);
+            format!("{}.{navigation}", owner.name)
+        };
+        Err(Exception::invalid_operation(format!(
+            "The same instance of the owned type '{}' cannot be in '{}' and in '{}', because each has a table of its \
+             own. Use a new instance with the same values.",
+            entry.entity_type.name,
+            describe(ownership),
+            describe(&navigation.foreign_key)
+        )))
     }
 
     /// Before a new entity takes the place of another one in a navigation: if
@@ -805,7 +841,7 @@ impl StateManager {
         let entry = self.entries.get_mut(&id).expect("called with ids of entries");
         for index in &foreign_key.properties {
             let property = &entry.entity_type.properties[*index];
-            if entry.temporary_value(*index).is_some() && !property.is_unset(&entry.entity.value(*index)?) {
+            if entry.temporary_value(*index).is_some() && !property.is_unset(&entry.value(*index)?) {
                 entry.temporary.retain(|(i, _)| i != index);
             }
         }
@@ -837,6 +873,36 @@ impl StateManager {
         Ok(())
     }
 
+    /// Before a deleted entity comes back to its principal: another one that has
+    /// taken its place there, and so its key, has to go if it isn't there
+    /// anymore.
+    fn release_key(
+        &mut self,
+        id: u64,
+        foreign_key: &ForeignKey,
+        principal: u64,
+        is_moving: impl Fn(u64) -> bool,
+    ) -> Result<()> {
+        let entry = &self.entries[&id];
+        let Some(other) = entry.shared.filter(|_| entry.state == EntityState::Deleted && entry.links.is_cascaded)
+        else {
+            return Ok(());
+        };
+        let has_principal = |state: &Self| state.principal_of(&state.entries[&other], foreign_key) == Some(principal);
+        if !foreign_key.has_dependent(&self.entries[&other].entity_type) || is_moving(other) {
+            return Ok(());
+        }
+        if foreign_key.is_unique && has_principal(self) {
+            self.end_relationship(other, foreign_key)?;
+        }
+        let entry = &self.entries[&other];
+        let is_severed = entry.links.severed.contains(foreign_key.position);
+        if entry.state == EntityState::Added && is_severed && foreign_key.delete_behavior.is_cascade() {
+            self.detach_with_dependents(other)?;
+        }
+        Ok(())
+    }
+
     /// Makes an entity refer to a principal.
     fn assign(&mut self, id: u64, foreign_key: &ForeignKey, principal: u64, is_new: bool) -> Result<()> {
         let entry = &self.entries[&id];
@@ -859,7 +925,7 @@ impl StateManager {
         if is_stored {
             let entry = self.entries.get_mut(&id).expect("found above");
             for index in &foreign_key.properties {
-                entry.original[*index] = entry.entity.value(*index)?;
+                entry.original[*index] = entry.value(*index)?;
             }
             entry.modified.clear();
             entry.state = EntityState::Unchanged;
@@ -938,19 +1004,26 @@ impl StateManager {
         if let Some((index, ..)) =
             values.iter().find(|(index, value, _)| is_stored && is_key(*index) && entry.original[*index] != *value)
         {
+            if foreign_key.is_ownership {
+                return Err(Exception::invalid_operation(format!(
+                    "The instance of the owned type '{}' cannot get another owner, because it is stored as a part of \
+                     the one that it had. Add a new instance with the same values to the other owner.",
+                    entity_type.name
+                )));
+            }
             return Err(key_read_only(&entity_type, &entity_type.properties[*index]));
         }
         let mut written = Vec::new();
         for (index, value, is_temporary) in &values {
             let shown = if *is_temporary { entity_type.properties[*index].unset_value() } else { value.clone() };
-            if entry.entity.value(*index)? != shown {
+            if entry.value(*index)? != shown {
                 written.push((*index, shown));
             }
         }
-        if !written.is_empty() {
-            entry.entity.set_values(&mut written.iter().map(|(i, v)| (*i, v)))?;
-        }
         let entry = self.entries.get_mut(&id).expect("found above");
+        if !written.is_empty() {
+            entry.set_values(written.iter().map(|(i, v)| (*i, v)))?;
+        }
         for (index, value, is_temporary) in values {
             entry.temporary.retain(|(i, _)| *i != index);
             if is_stored && entry.original[index] != value && entity_type.updatable.contains(index) {
@@ -1047,7 +1120,8 @@ impl StateManager {
         let own: Vec<usize> = nullable.iter().copied().filter(|p| !is_shared(*p)).collect();
         let cleared = if own.is_empty() { nullable } else { own };
         if !cleared.is_empty() {
-            entry.entity.set_values(&mut cleared.iter().map(|i| (*i, &DbValue::Null)))?;
+            let entry = self.entries.get_mut(&id).expect("found above");
+            entry.set_values(cleared.iter().map(|i| (*i, &DbValue::Null)))?;
         }
         if let Some(principal) = self.principal_of(&self.entries[&id], foreign_key) {
             self.change_links(id, foreign_key, principal, false);

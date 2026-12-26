@@ -816,7 +816,9 @@ pub struct NavigationDefinition {
     pub(crate) name: &'static str,
     pub(crate) target: TypeId,
     pub(crate) is_collection: bool,
-    pub(crate) add_target: fn(&mut crate::ModelBuilder),
+    /// Adds the target to the model. Gets the position of the entity type with
+    /// the navigation, and that of the navigation.
+    pub(crate) add_target: fn(&mut crate::ModelBuilder, (usize, usize)),
     pub(crate) foreign_key: Vec<&'static str>,
     pub(crate) inverse: Option<&'static str>,
     pub(crate) delete_behavior: Option<crate::metadata::DeleteBehavior>,
@@ -830,9 +832,7 @@ impl NavigationDefinition {
             name,
             target: TypeId::of::<N::Target>(),
             is_collection: N::IS_COLLECTION,
-            add_target: |model| {
-                model.entity::<N::Target>();
-            },
+            add_target: |model, owner| model.add_navigation_target::<N::Target>(owner),
             foreign_key: Vec::new(),
             inverse: None,
             delete_behavior: None,

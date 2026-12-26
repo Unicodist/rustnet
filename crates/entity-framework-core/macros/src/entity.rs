@@ -150,6 +150,19 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             "no type derives from this one, so there would be no entities: add `#[derived(...)]`, or remove `abstract`",
         ));
     }
+    let owned = input.attrs.iter().find(|a| a.path().is_ident("owned"));
+    if let Some(attr) = owned {
+        attr.meta.require_path_only()?;
+        if !derived.is_empty() {
+            return Err(syn::Error::new_spanned(attr, "no type can derive from an `#[owned]` type"));
+        }
+        if let Some(keyless) = input.attrs.iter().find(|a| a.path().is_ident("keyless")) {
+            return Err(syn::Error::new_spanned(
+                keyless,
+                "an `#[owned]` type can't be keyless: its key has the key of the owner",
+            ));
+        }
+    }
     let table = table(&input.attrs)?;
     let indexes = indexes(&input.attrs, &properties, &complex, base.is_some(), &krate)?;
     if input.attrs.iter().any(|a| a.path().is_ident("keyless")) {
@@ -326,6 +339,16 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         }
     });
+    let is_owned = owned.map(|_| {
+        quote!(
+            const IS_OWNED: bool = true;
+        )
+    });
+    let owned_impl = owned.map(|_| {
+        quote! {
+            impl #impl_generics #krate::__private::OwnedEntity for #name #ty_generics #where_clause {}
+        }
+    });
     let members_doc = format!("The properties of [`{name_text}`].");
 
     Ok(quote! {
@@ -363,6 +386,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
 
             #hierarchy_impls
+            #owned_impl
             #type_tests
             #deref
 
@@ -412,6 +436,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             impl #impl_generics #krate::Entity for #name #ty_generics #where_clause {
                 type Properties = #own_members;
                 #hierarchy
+                #is_owned
 
                 fn properties() -> Self::Properties {
                     <Self as #krate::query::QueryElement>::expressions(&mut 0)
@@ -539,6 +564,10 @@ fn check_derived_type(input: &DeriveInput, fields: &syn::FieldsNamed) -> syn::Re
     let find = |attrs: &[Attribute], name: &str| attrs.iter().find(|a| a.path().is_ident(name)).cloned();
     if let Some(attr) = find(&input.attrs, "keyless") {
         return Err(syn::Error::new_spanned(attr, "`#[keyless]` belongs on the type at the top of the hierarchy"));
+    }
+    if let Some(attr) = find(&input.attrs, "owned") {
+        // CoreStrings.OwnedDerivedType
+        return Err(syn::Error::new_spanned(attr, "an `#[owned]` type can't have a base type"));
     }
     if let Some(attr) = find(&input.attrs, "table") {
         return Err(syn::Error::new_spanned(
@@ -870,6 +899,8 @@ pub(crate) fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> 
             return Err(syn::Error::new_spanned(attr, "`#[table]` belongs on the struct"));
         } else if path.is_ident("complex_type") {
             return Err(syn::Error::new_spanned(attr, "use `#[complex_property]` on the field"));
+        } else if path.is_ident("owned") {
+            return Err(syn::Error::new_spanned(attr, "`#[owned]` belongs on the struct of the owned type"));
         } else if path.is_ident("derived") {
             return Err(syn::Error::new_spanned(attr, "`#[derived(...)]` belongs on the struct"));
         } else if path.is_ident("index") {
@@ -899,6 +930,8 @@ fn navigation<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Resu
         } else if path.is_ident("required") {
             attr.meta.require_path_only()?;
             config.extend(quote!(.required()));
+        } else if path.is_ident("owned") {
+            return Err(syn::Error::new_spanned(attr, "`#[owned]` belongs on the struct of the owned type"));
         } else if let Some(name) = PROPERTY_ATTRIBUTES.iter().find(|name| path.is_ident(name)) {
             return Err(syn::Error::new_spanned(attr, format!("`#[{name}]` can't be used on a navigation")));
         }

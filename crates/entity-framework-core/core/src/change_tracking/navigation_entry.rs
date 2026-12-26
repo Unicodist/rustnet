@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
@@ -9,9 +10,9 @@ use rustnet_threading::CancellationToken;
 use crate::change_tracking::state_manager::Key;
 use crate::change_tracking::{EntityEntry, EntityState};
 use crate::entity::Entity;
-use crate::metadata::Navigation;
+use crate::metadata::{EntityType, Navigation};
 use crate::navigation::{Collection, NavigationExpression, NavigationField, Reference};
-use crate::query::{Queryable, has_key, sides};
+use crate::query::{ExpressionNode, Queryable, has_key, sides};
 
 /// `ReferenceEntry<TEntity, TProperty>` and
 /// `CollectionEntry<TEntity, TRelatedEntity>`: what the context knows about a
@@ -97,7 +98,12 @@ impl<T: Entity, N: NavigationField> NavigationEntry<'_, T, N> {
         if self.is_loaded() {
             return Ok(());
         }
-        if let Some(query) = self.create_query()? {
+        if N::Target::IS_OWNED {
+            // They are tracked together with their owner.
+            if let Some(key) = self.stored_key()? {
+                self.entry.context.load_owned::<N::Target>(self.metadata(), &key, token).await?;
+            }
+        } else if let Some(query) = self.create_query()? {
             query.to_list_async_with_token(token).await?;
         }
         self.set_is_loaded(true);
@@ -111,23 +117,30 @@ impl<T: Entity, N: NavigationField> NavigationEntry<'_, T, N> {
             Some(query) => Ok(query),
             None => {
                 let remote = sides(self.metadata()).1;
-                let query = self.all()?;
-                let none = has_key(&query.entity_type(), &remote[..1], &[]);
-                Ok(query.filter(none))
+                Ok(self.filtered(has_key(self.target(), &remote[..1], &[])))
             }
         }
     }
 
-    fn all(&self) -> Result<Queryable<N::Target>> {
-        let context = &self.entry.context;
-        Ok(Queryable::all(context.clone(), context.entity_type::<N::Target>()?.clone()))
+    fn target(&self) -> &Arc<EntityType> {
+        &self.entry.context.model().entity_types()[self.metadata().target_entity_type()]
+    }
+
+    fn filtered(&self, condition: ExpressionNode) -> Queryable<N::Target> {
+        Queryable::all(self.entry.context.clone(), self.target().clone()).filter(condition).without_shadow_properties()
     }
 
     /// The query, or `None` if the entity can't have related ones in the
     /// database.
     fn create_query(&self) -> Result<Option<Queryable<N::Target>>> {
-        let query = self.all()?;
-        let (local, remote) = sides(self.metadata());
+        let remote = sides(self.metadata()).1;
+        Ok(self.stored_key()?.map(|key| self.filtered(has_key(self.target(), remote, &[&key]))))
+    }
+
+    /// The key that the navigation follows, or `None` if the entity can't have
+    /// related ones in the database.
+    fn stored_key(&self) -> Result<Option<Key>> {
+        let local = sides(self.metadata()).0;
         let mut state = self.entry.context.state.lock();
         let address = self.entry.entity.address();
         state.detect_changes_of(address)?;
@@ -143,13 +156,11 @@ impl<T: Entity, N: NavigationField> NavigationEntry<'_, T, N> {
         if local.iter().any(|p| entry.temporary_value(*p).is_some()) {
             return Ok(None);
         }
-        let entity = self.entry.entity.as_cell();
-        let values = local.iter().map(|p| entity.value(*p)).collect::<Result<Vec<_>>>()?;
+        let values = local.iter().map(|p| entry.value(*p)).collect::<Result<Vec<_>>>()?;
         if values.iter().any(|v| v.is_null()) {
             return Ok(None);
         }
-        let condition = has_key(&query.entity_type(), remote, &[&Key::new(values)]);
-        Ok(Some(query.filter(condition)))
+        Ok(Some(Key::new(values)))
     }
 }
 

@@ -1,6 +1,7 @@
 //! `SqliteMigrationsSqlGenerator` and `SqliteHistoryRepository`: SQLite can only
 //! change a few things about a table, so the others need a new one.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use rustnet_entity_framework_core::{DbType, DbValue};
@@ -214,12 +215,13 @@ impl Generator<'_> {
     /// Creates and rebuilds the tables that wait for it.
     fn flush(&mut self, model: &DatabaseModel) -> Result<()> {
         let pending = std::mem::take(&mut self.pending);
-        let tables = pending.iter().filter_map(|p| Some((model.find_table(&p.name)?, &p.before)));
+        let tables = pending.iter().filter_map(|p| Some((model.find_table(&p.name)?, p.before.as_ref())));
         for (table, before) in tables.clone() {
-            check_identity(table, &self.sql)?;
+            let table = without_numbers_by_owner(table);
+            check_identity(&table, &self.sql)?;
             match before {
-                None => self.sql.create_table(table)?,
-                Some(before) => self.rebuild_table(before, table)?,
+                None => self.sql.create_table(&table)?,
+                Some(before) => self.rebuild_table(&without_numbers_by_owner(before), &table)?,
             }
         }
         for (table, _) in tables {
@@ -275,6 +277,19 @@ impl Generator<'_> {
         self.sql.statement("PRAGMA legacy_alter_table = 0;");
         Ok(())
     }
+}
+
+/// The table as SQLite sees it. In a key with several columns, an `INSERT` finds
+/// the next number itself, which `is_numbered_by_owner` is for.
+fn without_numbers_by_owner(table: &DatabaseTable) -> Cow<'_, DatabaseTable> {
+    let key = table.primary_key.as_ref().map(|k| &k.columns).filter(|k| k.len() > 1);
+    let is_numbered = |c: &DatabaseColumn| c.is_identity && key.is_some_and(|k| k.contains(&c.name));
+    if !table.columns.iter().any(is_numbered) {
+        return Cow::Borrowed(table);
+    }
+    let mut table = table.clone();
+    table.columns.iter_mut().filter(|c| is_numbered(c)).for_each(|c| c.is_identity = false);
+    Cow::Owned(table)
 }
 
 /// Whether the table has an `AUTOINCREMENT` column.

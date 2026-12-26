@@ -97,8 +97,14 @@ impl<T: Entity, M> Queryable<T, M> {
         Self::from_source(context, QuerySource::Table(entity_type))
     }
 
-    pub(crate) fn entity_type(&self) -> Arc<EntityType> {
-        self.context.model().find_entity_type::<T>().expect("the query has elements of this type").clone()
+    /// Leaves out the columns of the shadow properties of an owned type, which
+    /// the elements don't have.
+    pub(crate) fn without_shadow_properties(mut self) -> Self {
+        if T::IS_OWNED {
+            let columns = (0..T::TOTAL.properties).map(ExpressionNode::Property).collect();
+            self.query.operators.push(QueryOperator::Select(columns));
+        }
+        self
     }
 }
 
