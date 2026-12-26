@@ -3,6 +3,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -426,13 +427,16 @@ impl Property {
     /// added: the default of the type, such as `0` or the first variant of an
     /// enum. `None` if it can't be stored, or not be read again.
     ///
-    /// It calls the functions of the converter, so only ask for a column that
-    /// needs it.
+    /// It calls the functions of the converter, which may not expect a value that
+    /// the application doesn't use. So a panic in them means `None`, too.
     pub fn default_for_rows(&self) -> Option<DbValue> {
         let value = (self.unset_value)()?;
         let Some(converter) = &self.converter else { return Some(value) };
-        let stored = converter.convert_to_provider(value).ok()?;
-        converter.convert_from_provider(stored.clone()).is_ok().then_some(stored)
+        let convert = || {
+            let stored = converter.convert_to_provider(value).ok()?;
+            converter.convert_from_provider(stored.clone()).is_ok().then_some(stored)
+        };
+        std::panic::catch_unwind(AssertUnwindSafe(convert)).ok().flatten()
     }
 
     /// The value of a property that isn't set.

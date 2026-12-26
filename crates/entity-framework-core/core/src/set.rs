@@ -134,13 +134,6 @@ impl<T: Entity> DbSet<T> {
         if tracked.is_some() {
             return Ok(tracked);
         }
-        let is_stored = |(index, value): (&usize, &DbValue)| {
-            self.entity_type.properties[*index].converter.is_none()
-                || self.entity_type.convert_to_provider(*index, value.clone()).is_ok()
-        };
-        if !self.entity_type.key.iter().zip(&key).all(is_stored) {
-            return Ok(None);
-        }
         let query = Query::by_key(self.entity_type.clone(), key);
         let entities = self.context.inner.read::<T, TrackAll>(&query, &[], token).await?;
         Ok(entities.into_iter().next())

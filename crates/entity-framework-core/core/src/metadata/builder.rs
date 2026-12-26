@@ -140,7 +140,7 @@ impl ModelBuilder {
     /// configures all properties of a type, also those that are an `Option` of
     /// it, in all entities. What is said about a single property with
     /// [`property`](EntityTypeBuilder::property) wins over it, and it wins over
-    /// attributes. A property with its own conversion, length or precision
+    /// attributes that say the same thing. A property with its own conversion, length or precision
     /// doesn't take the column type.
     ///
     /// ```

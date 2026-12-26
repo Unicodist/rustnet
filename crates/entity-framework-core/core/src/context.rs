@@ -191,6 +191,9 @@ impl ContextInner {
 
     /// Without beginning an operation.
     pub(crate) async fn execute_query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
+        if query.has_impossible_key() {
+            return Ok(Vec::new());
+        }
         let translated = query.translated()?;
         let mut rows = self.database.query(&translated.query, token).await?;
         translated.rows.convert(&mut rows)?;

@@ -6,6 +6,7 @@ use common::{databases, sqlite};
 use rustnet_entity_framework_core::query::NonNullable;
 use rustnet_entity_framework_core::value_conversion::{ConvertTo, ValueConverter};
 use rustnet_entity_framework_core::*;
+use rustnet_entity_framework_core_in_memory::InMemoryDbContextOptionsExtensions;
 use rustnet_entity_framework_core_sqlite::*;
 use rustnet_system::{DateTime, DateTimeOffset, Decimal, Exception, ExceptionKind, Guid, Random, Result, TimeSpan};
 
@@ -670,6 +671,7 @@ async fn generated_values() -> Result<()> {
         status: Status,
         stamp: Option<TimeSpan>,
         small: i32,
+        maybe: Option<i32>,
     }
     #[derive(DbContext)]
     struct Rows {
@@ -682,6 +684,7 @@ async fn generated_values() -> Result<()> {
                 row.property(|r| r.status).has_conversion::<String>().has_default_value_sql("'Published'");
                 row.property(|r| r.stamp).has_conversion::<i64>().value_generated_on_add_or_update();
                 row.property(|r| r.small).has_conversion::<u8>();
+                row.property(|r| r.maybe).has_conversion::<u8>();
             });
             Ok(())
         }
@@ -700,6 +703,10 @@ async fn generated_values() -> Result<()> {
         assert!(!rows.any_async(|r| r.small.eq(1000)).await?);
         assert!(rows.any_async(|r| r.small.ne(-1) & r.small.is_in([3, 1000])).await?);
         assert!(!rows.any_async(|r| r.small.is_in([1000])).await?);
+        let maybe = |value: i32| move |r: <Row as Entity>::Properties| r.maybe.get_value_or_default(value).eq(1000);
+        assert!(!rows.any_async(maybe(0)).await?);
+        // It would be equal.
+        assert!(rows.any_async(maybe(1000)).await.is_err());
         assert!(rows.any_async(|r| r.small.lt(1000)).await.unwrap_err().message().contains("'Row.small'"));
     }
     Ok(())
@@ -752,6 +759,8 @@ async fn converters_that_do_not_know_every_value() -> Result<()> {
         db.save_changes_async().await?;
         assert!(db.smalls.find_async(300).await?.is_none());
         assert!(database.context().smalls.find_async(44).await?.is_some());
+        let impossible = db.context().attach(Small { id: 1000 })?;
+        assert!(impossible.get_database_values_async().await?.is_none());
     }
     Ok(())
 }
@@ -845,6 +854,54 @@ async fn stored_values_that_no_variant_has() -> Result<()> {
     set("UPDATE books SET status_text = 'Draft', status = 5").await?;
     let error = db.books.to_list_async().await.unwrap_err();
     assert!(error.message().contains("'Book.status'"), "{error}");
+    Ok(())
+}
+
+/// They mean a variant, so reading them isn't a change.
+#[tokio::test]
+async fn other_texts_for_a_variant() -> Result<()> {
+    let database = sqlite::<Library>().await?;
+    fill(&database.context()).await?;
+    let db = database.context();
+    let update = "UPDATE books SET color = CASE title WHEN 'a' THEN 'red' WHEN 'b' THEN '1' ELSE '' END";
+    db.context().database().execute_sql_raw_async(update, ()).await?;
+    let books = db.books.order_by(|b| b.title).to_list_async().await?;
+    assert_eq!([0, 1, 2].map(|i| books[i].read().color), [Color::Red, Color::Green, Color::Red]);
+    assert_eq!(db.save_changes_async().await?, 0);
+    books[0].write().color = Color::Blue;
+    assert_eq!(db.save_changes_async().await?, 1);
+    Ok(())
+}
+
+/// The key is generated, also if it is stored in another way.
+#[tokio::test]
+async fn guids_as_bytes_with_a_default() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Row {
+        id: Guid,
+    }
+    #[derive(DbContext)]
+    struct Rows {
+        context: DbContext,
+        rows: DbSet<Row>,
+    }
+    impl Rows {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            let sql = "(randomblob(16))";
+            model.entity::<Row>().property(|r| r.id).has_conversion::<Vec<u8>>().has_default_value_sql(sql);
+            Ok(())
+        }
+    }
+    // Not on PostgreSQL, because of the SQL.
+    for options in [None, Some(sqlite::<Rows>().await?)] {
+        let in_memory = DbContextOptionsBuilder::new().use_in_memory_database("guids_as_bytes").options();
+        let db = options.as_ref().map_or_else(|| Rows::from_options(in_memory), |d| Ok(d.context()))?;
+        let row = db.rows.add(Row::default())?.entity();
+        db.save_changes_async().await?;
+        let id = row.read().id;
+        assert_ne!(id, Guid::default());
+        assert_eq!(db.rows.where_(|r| r.id.eq(id)).count_async().await?, 1);
+    }
     Ok(())
 }
 

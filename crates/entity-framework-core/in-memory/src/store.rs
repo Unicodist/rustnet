@@ -247,7 +247,11 @@ impl Store {
 
     /// A new value for a column that the database generates, or `None` if the type isn't one of which there are new values.
     fn next_generated(&mut self, entity_type: &EntityType, property: &Property) -> Result<Option<DbValue>> {
-        Ok(match property.db_type() {
+        let value = match model_type(property) {
+            db_type if db_type.is_integer() => {
+                // The database counts what is stored.
+                return property.db_type().is_integer().then(|| self.next_integer(entity_type, property)).transpose();
+            }
             DbType::Binary => {
                 self.row_version += 1;
                 Some(DbValue::Binary(self.row_version.to_be_bytes().to_vec()))
@@ -257,9 +261,12 @@ impl Store {
             DbType::String if property.is_primary_key() && property.default_value_sql().is_some() => {
                 Some(DbValue::String(Guid::new_guid().to_string()))
             }
-            db_type if db_type.is_integer() => Some(self.next_integer(entity_type, property)?),
             _ => None,
-        })
+        };
+        match (value, property.value_converter()) {
+            (Some(value), Some(converter)) => converter.convert_to_provider(value).map(Some),
+            (value, _) => Ok(value),
+        }
     }
 
     /// The values that a database would generate for an entry: numbers and
@@ -281,7 +288,7 @@ impl Store {
             if is_version && !property.is_concurrency_token() {
                 continue;
             }
-            if property.db_type() == DbType::Binary && !is_version {
+            if model_type(property) == DbType::Binary && !is_version {
                 continue;
             }
             if let Some(value) = self.next_generated(entry.entity_type(), property)? {
@@ -290,6 +297,11 @@ impl Store {
         }
         Ok(values)
     }
+}
+
+/// The type of the property, and not of what is stored.
+fn model_type(property: &Property) -> DbType {
+    property.value_converter().map_or(property.db_type(), |converter| converter.model_type())
 }
 
 impl Table {

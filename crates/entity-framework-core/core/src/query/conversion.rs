@@ -108,6 +108,17 @@ pub(crate) struct TranslatedQuery<'a> {
 }
 
 impl Query {
+    /// Whether it looks for a key that can't be stored, such as 1000 for an
+    /// `u8`. No row has it.
+    pub(crate) fn has_impossible_key(&self) -> bool {
+        let (Some(key), Some(entity_type)) = (&self.key, self.source.entity_type()) else { return false };
+        entity_type.has_converters
+            && entity_type.key.iter().zip(key).any(|(index, value)| {
+                entity_type.properties[*index].converter.is_some()
+                    && entity_type.convert_to_provider(*index, value.clone()).is_err()
+            })
+    }
+
     /// The query for the provider, and what to do with its rows.
     pub(crate) fn translated(&self) -> Result<TranslatedQuery<'_>> {
         let query = self.balanced()?;
@@ -340,12 +351,12 @@ impl Columns {
     /// Whether `constant` is a value that can't be stored in the column which it
     /// is compared with, such as 1000 for an `u8`. So no row has it.
     fn is_never_stored(&self, constant: &ExpressionNode, other: &ExpressionNode) -> bool {
-        match (constant, other) {
-            (ExpressionNode::Constant(value, _), ExpressionNode::Property(index)) => {
-                self.converted[*index].as_ref().is_some_and(|c| c.store(value.clone()).is_err())
-            }
-            _ => false,
-        }
+        let ExpressionNode::Constant(value, _) = constant else { return false };
+        // Something in `other` can be the reason for an error as well. That one
+        // stays, because the values may be equal then.
+        self.storage(other).converted().is_some_and(|converted| {
+            converted.store(value.clone()).is_err() && self.convert(other, Some(converted)).is_ok()
+        })
     }
 
     /// An operator or a method, whose result isn't stored in any way.

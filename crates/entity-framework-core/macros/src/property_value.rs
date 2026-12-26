@@ -43,7 +43,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let idents: Vec<_> = data.variants.iter().map(|v| &v.ident).collect();
     let names: Vec<_> = idents.iter().map(|i| i.unraw().to_string()).collect();
 
-    let (db_type, to_db_value, sentinel, target) = match &storage {
+    let (db_type, to_db_value, text_methods, target) = match &storage {
         Storage::Text => (
             quote!(String),
             quote! {
@@ -54,6 +54,16 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 fn sentinel() -> ::core::option::Option<#krate::DbValue> {
                     <Self as #krate::value_conversion::EnumValue>::from_number(0)
                         .map(|value| #krate::PropertyValue::to_db_value(&value))
+                }
+
+                // Other texts, such as `red`, are read as the same variant.
+                fn equals_db_value(&self, value: &#krate::DbValue) -> bool {
+                    let #krate::DbValue::String(text) = value else { return false };
+                    text == #krate::value_conversion::EnumValue::name(self)
+                        || <Self as #krate::value_conversion::EnumValue>::parse(text).is_ok_and(|other| {
+                            #krate::value_conversion::EnumValue::number(&other)
+                                == #krate::value_conversion::EnumValue::number(self)
+                        })
                 }
             }),
             None,
@@ -100,7 +110,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #krate::__private::enum_from_db_value(value)
                 }
 
-                #sentinel
+                #text_methods
             }
 
             impl #krate::query::NonNullable for #name {}

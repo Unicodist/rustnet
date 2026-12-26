@@ -197,6 +197,7 @@ struct Item {
     second_color: Option<Color>,
     name: String,
     price: Decimal,
+    code: String,
     #[max_length(9)]
     note: Option<String>,
 }
@@ -266,6 +267,7 @@ fn defaults_for_rows() -> Result<()> {
         m.entity_with::<Item>(|item| {
             item.property(|i| i.status).has_conversion::<String>().has_sentinel(Status::Published);
             item.property(|i| i.price).has_conversion::<String>();
+            item.property(|i| i.code).has_conversion_with(|s| i32::from(s.as_bytes()[0]), |_| Ok(String::new()));
             item.property(|i| i.name).has_conversion_with(|s| s.len() as i32, |_| Err(Exception::format("no")));
         });
     })?;
@@ -274,6 +276,7 @@ fn defaults_for_rows() -> Result<()> {
     let text = |s: &str| Some(DbValue::String(s.into()));
     assert_eq!((default("id"), default("status")), (Some(DbValue::Int32(0)), text("Draft")));
     assert_eq!((default("color"), default("price")), (text("Red"), text("0")));
+    assert_eq!(default("code"), None);
     assert_eq!((default("size"), default("name"), default("second_color")), (None, None, text("Red")));
     Ok(())
 }
