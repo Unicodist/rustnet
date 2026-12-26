@@ -7,7 +7,8 @@ use crate::{
 };
 use bytes::BytesMut;
 use rustnet_aspnetcore_http::{
-    HttpContext, IApplicationBuilder, Method, RequestDelegate, ResponseBodyFilter, StatusCodes, vary_by_accept_encoding,
+    HeaderDictionary, HttpContext, IApplicationBuilder, Method, RequestDelegate, ResponseBodyFilter, StatusCodes,
+    vary_by_accept_encoding,
 };
 use rustnet_extensions_dependency_injection_abstractions::{ServiceCollection, ServiceProviderExt};
 use rustnet_extensions_options::{IOptions, OptionsServiceCollectionExtensions};
@@ -99,13 +100,15 @@ fn start(provider: &dyn IResponseCompressionProvider, context: &HttpContext) -> 
     } else {
         length != Some(0)
     };
-    if status_code == StatusCodes::STATUS_304_NOT_MODIFIED
-        || !has_body
-        || !provider.check_request_accepts_compression(context)
-    {
+    let is_not_modified = status_code == StatusCodes::STATUS_304_NOT_MODIFIED;
+    if !(has_body || is_not_modified) || !provider.check_request_accepts_compression(context) {
         return Ok(());
     }
     let Some(provider) = provider.get_compression_provider(context) else { return Ok(()) };
+    if is_not_modified {
+        // The headers of the response that the client has.
+        return forbid_ranges(&headers);
+    }
     let output = CompressionOutput::default();
     let filter = CompressionFilter {
         stream: Some(provider.create_stream(output.clone())?),
@@ -115,9 +118,13 @@ fn start(provider: &dyn IResponseCompressionProvider, context: &HttpContext) -> 
     response.set_body_filter(filter)?;
     headers.set("Content-Encoding", provider.encoding_name())?;
     headers.remove("Content-MD5")?;
+    forbid_ranges(&headers)
+}
+
+/// Ranges are of the original, so parts of it must not be added to the
+/// compressed one, which a strong tag allows.
+fn forbid_ranges(headers: &HeaderDictionary) -> Result<()> {
     if headers.contains_key("Accept-Ranges") {
-        // Ranges are of the original, so parts of it must not be added to
-        // the compressed one, which a strong tag allows.
         headers.remove("Accept-Ranges")?;
         if let Some(tag) = headers.get("ETag").filter(|tag| !tag.starts_with("W/")) {
             headers.set("ETag", &format!("W/{tag}"))?;

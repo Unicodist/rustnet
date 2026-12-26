@@ -136,6 +136,12 @@ pub(crate) fn range(headers: &HeaderMap, file: &Validators, file_length: u64) ->
     if !headers.get(IF_RANGE).is_none_or(|condition| condition.to_str().is_ok_and(|text| is_current(text, file))) {
         return RangeRequest::Whole;
     }
+    // Then it is the only condition that says which version the client has.
+    let only_date = headers.contains_key(IF_UNMODIFIED_SINCE)
+        && ![IF_RANGE, IF_MATCH].iter().any(|name| headers.contains_key(name));
+    if file.is_date_ambiguous && only_date {
+        return RangeRequest::Whole;
+    }
     let (start, end) = match (first, last) {
         (Some(first), last) => (first, last.unwrap_or(u64::MAX).min(file_length.saturating_sub(1))),
         // The last bytes of the file.

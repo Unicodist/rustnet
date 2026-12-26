@@ -354,7 +354,8 @@ impl IFileProvider for Memory {
         match subpath {
             "/a.txt" => Arc::new(MemoryFile("a.txt", "memory")),
             "/gone.txt" => Arc::new(MemoryFile("gone.txt", "gone")),
-            "/locked.txt" => Arc::new(MemoryFile("locked.txt", "locked")),
+            "/locked.txt" | "/a.txt.br" => Arc::new(MemoryFile("locked.txt", "locked")),
+            "/a.txt.gz" => Arc::new(MemoryFile("gone.txt", "gone")),
             _ => Arc::new(NotFoundFileInfo::new(subpath)),
         }
     }
@@ -375,6 +376,24 @@ async fn files_from_other_providers() {
     let gone = app.get("/gone.txt").await;
     assert_eq!((gone.status, gone.text(), gone.header("etag")), (200, "next", ""));
     assert_eq!(app.get("/locked.txt").await.status, 500);
+}
+
+#[tokio::test]
+async fn the_original_is_sent_if_the_compressed_file_cannot_be() {
+    let app = app(|app| {
+        app.use_static_files_with(StaticFileOptions {
+            file_provider: Some(Arc::new(Memory)),
+            serve_precompressed_files: true,
+            ..Default::default()
+        });
+    });
+    let original = app.get("/a.txt").await;
+    for encoding in ["br", "gzip"] {
+        let answer = app.send("GET", "/a.txt", &[("Accept-Encoding", encoding)]).await;
+        assert_eq!((answer.status, answer.text(), answer.header("content-encoding")), (200, "memory", ""));
+        assert_eq!((answer.header("etag"), answer.header("vary")), (original.header("etag"), "Accept-Encoding"));
+        assert_eq!(answer.header("content-length"), "6");
+    }
 }
 
 /// Replaces the file after the first time it is looked up.
@@ -480,6 +499,10 @@ async fn precompressed_files() {
         ("gzip", "gzip", "gzip!"),
         ("zstd", "", "original"),
         ("identity;q=1, *;q=0", "", "original"),
+        // Any but the ones it names: there is no zstd file.
+        ("br;q=0, gzip;q=0, *", "", "original"),
+        ("br;q=0, *", "gzip", "gzip!"),
+        (",", "", "original"),
     ] {
         let answer = get("/app.js", accept).await;
         assert_eq!((answer.header("content-encoding"), answer.text()), (encoding, body), "{accept}");
@@ -509,6 +532,12 @@ async fn precompressed_files() {
         let answer = app.send("GET", "/app.js", &headers).await;
         assert_eq!((answer.status, answer.text(), answer.header("content-encoding")), (status, body, "br"));
     }
+
+    let unmodified = [("Accept-Encoding", "br"), ("Range", "bytes=1-2"), ("If-Unmodified-Since", &date)];
+    let answer = app.send("GET", "/app.js", &unmodified).await;
+    assert_eq!((answer.status, answer.text()), (200, "brotli"));
+    let answer = app.send("GET", "/app.js", &[unmodified[0], unmodified[1], unmodified[2], ("If-Match", br)]).await;
+    assert_eq!((answer.status, answer.text()), (206, "ro"));
 
     let stale = get("/old.js", "br").await;
     assert_eq!((stale.text(), stale.header("vary")), ("new", ""));

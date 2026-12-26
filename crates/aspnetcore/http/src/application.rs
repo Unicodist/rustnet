@@ -126,6 +126,7 @@ impl HostingApplication {
             context,
             head,
             server: self.server.clone(),
+            rethrow,
             tracker: self.tracker.clone(),
         }))
     }
@@ -197,15 +198,15 @@ impl Run {
             result = CatchUnwind(Ok(start), self.context.clone()).await;
         }
         if result.is_ok() {
+            // A large write that nobody waited for.
+            result = response.filter_written().await;
+        }
+        if result.is_ok() {
             let mut response = self.context.lock_response();
             result = response.check_length().and_then(|()| response.finish_filter());
         }
         if let Err(exception) = result {
-            if self.rethrow {
-                self.fail(exception);
-            } else {
-                self.handle(&exception);
-            }
+            end_with(&self.context, &*self.server, self.rethrow, exception);
         }
 
         if let Some(started) = started {
@@ -235,58 +236,68 @@ impl Run {
             request.query_string()
         )
     }
+}
 
-    /// Ends the response with `exception`, for the server to report.
-    fn fail(&self, exception: Exception) {
-        let mut response = self.context.lock_response();
-        // Dropped after the lock is released, as in `handle`.
-        let _callbacks = response.take_on_starting();
-        let mut response = response;
-        response.exception = Some(exception);
-        response.failed = true;
-        response.started = true;
+/// Ends the response with `exception`, which nobody caught. With `rethrow`
+/// it is left to the server.
+fn end_with(context: &HttpContext, server: &dyn ILogger, rethrow: bool, exception: Exception) {
+    if rethrow {
+        fail(context, exception);
+    } else {
+        handle(context, server, &exception);
     }
+}
 
-    /// What Kestrel does with an exception nobody caught: a 500 response
-    /// (or a bad request's own status), or a broken connection if part of a
-    /// response has been sent.
-    fn handle(&self, exception: &Exception) {
-        let bad_request = exception.bad_request_status_code();
-        let client_left = self.context.is_aborted()
-            && (exception.is(&ExceptionKind::OperationCanceledException) || exception.is(&ExceptionKind::IOException));
-        if bad_request.is_some() || client_left {
-            log_debug!(
-                self.server,
-                exception = exception,
-                event_id = 17,
-                "Connection id \"{ConnectionId}\" bad request data: \"{message}\"",
-                self.context.connection().id.as_str(),
-                exception.message()
-            );
-        } else {
-            log_error!(
-                self.server,
-                exception = exception,
-                event_id = 13,
-                "Connection id \"{ConnectionId}\", Request id \"{TraceIdentifier}\": An unhandled exception was thrown by the application.",
-                self.context.connection().id.as_str(),
-                self.context.trace_identifier()
-            );
-        }
-        let mut response = self.context.lock_response();
-        // They won't run, and usually hold the context that holds them.
-        // Dropped after the lock is released, as they are the user's.
-        let _callbacks = response.take_on_starting();
-        let mut response = response;
-        if response.started {
-            response.failed = true;
-        } else {
-            response.reset(bad_request.unwrap_or(StatusCodes::STATUS_500_INTERNAL_SERVER_ERROR));
-            response.started = true;
-            if bad_request.is_some() {
-                // What is left of the request can't be trusted.
-                response.headers.insert(CONNECTION, HeaderValue::from_static("close"));
-            }
+/// Ends the response with `exception`, for the server to report.
+fn fail(context: &HttpContext, exception: Exception) {
+    let mut response = context.lock_response();
+    // Dropped after the lock is released, as in `handle`.
+    let _callbacks = response.take_on_starting();
+    let mut response = response;
+    response.exception = Some(exception);
+    response.failed = true;
+    response.started = true;
+}
+
+/// What Kestrel does with an exception nobody caught: a 500 response
+/// (or a bad request's own status), or a broken connection if part of a
+/// response has been sent.
+fn handle(context: &HttpContext, server: &dyn ILogger, exception: &Exception) {
+    let bad_request = exception.bad_request_status_code();
+    let client_left = context.is_aborted()
+        && (exception.is(&ExceptionKind::OperationCanceledException) || exception.is(&ExceptionKind::IOException));
+    if bad_request.is_some() || client_left {
+        log_debug!(
+            server,
+            exception = exception,
+            event_id = 17,
+            "Connection id \"{ConnectionId}\" bad request data: \"{message}\"",
+            context.connection().id.as_str(),
+            exception.message()
+        );
+    } else {
+        log_error!(
+            server,
+            exception = exception,
+            event_id = 13,
+            "Connection id \"{ConnectionId}\", Request id \"{TraceIdentifier}\": An unhandled exception was thrown by the application.",
+            context.connection().id.as_str(),
+            context.trace_identifier()
+        );
+    }
+    let mut response = context.lock_response();
+    // They won't run, and usually hold the context that holds them.
+    // Dropped after the lock is released, as they are the user's.
+    let _callbacks = response.take_on_starting();
+    let mut response = response;
+    if response.started {
+        response.failed = true;
+    } else {
+        response.reset(bad_request.unwrap_or(StatusCodes::STATUS_500_INTERNAL_SERVER_ERROR));
+        response.started = true;
+        if bad_request.is_some() {
+            // What is left of the request can't be trusted.
+            response.headers.insert(CONNECTION, HeaderValue::from_static("close"));
         }
     }
 }
@@ -336,7 +347,7 @@ pub async fn catch_panics<T>(mut future: Pin<Box<dyn Future<Output = Result<T>> 
     .await
 }
 
-fn panic_exception(payload: &(dyn Any + Send)) -> Exception {
+pub(crate) fn panic_exception(payload: &(dyn Any + Send)) -> Exception {
     let message = payload
         .downcast_ref::<&str>()
         .copied()
@@ -351,6 +362,7 @@ struct Execution {
     context: HttpContext,
     head: bool,
     server: Arc<dyn ILogger>,
+    rethrow: bool,
     tracker: TaskTracker,
 }
 
@@ -377,6 +389,13 @@ impl Execution {
                 }
             }
         });
+    }
+
+    /// The response can't go on because of `exception`, but the pipeline
+    /// does.
+    fn abort(self, exception: Exception) {
+        end_with(&self.context, &*self.server, self.rethrow, exception);
+        self.detach();
     }
 
     /// The server stopped polling: finish the pipeline on its own task.
@@ -438,13 +457,18 @@ impl Future for ProcessRequest {
             state.server = Some(cx.waker().clone());
             return Poll::Pending;
         }
-        if !finished && state.flush_small().is_err() {
-            state.failed = true;
+        let flushed = if finished { Ok(()) } else { state.flush_small() };
+        if let Err(exception) = flushed {
+            drop(state);
+            if let Some(execution) = self.0.take() {
+                execution.abort(exception);
+            }
+            return Poll::Ready(Err(ResponseAborted));
         }
-        if state.failed && (state.exception.is_none() || state.written == 0 || head) {
+        if finished && state.failed && (state.exception.is_none() || state.written == 0 || head) {
             state.discard_buffer();
             drop(state);
-            if let Some(execution) = self.0.take().filter(|_| finished) {
+            if let Some(execution) = self.0.take() {
                 execution.completed();
             }
             return Poll::Ready(Err(ResponseAborted));
@@ -526,10 +550,17 @@ impl Body for ResponseBody {
                 continue;
             }
             let mut state = context.lock_response();
-            if state.flush_small().is_err() {
-                return Poll::Ready(Some(Err(ResponseAborted)));
+            if let Err(exception) = state.flush_small() {
+                drop(state);
+                if let Some(execution) = this.execution.take() {
+                    execution.abort(exception);
+                }
+                continue;
             }
             if state.buffered() == 0 {
+                if state.is_filtering() {
+                    cx.waker().wake_by_ref();
+                }
                 state.server = Some(cx.waker().clone());
                 return Poll::Pending;
             }

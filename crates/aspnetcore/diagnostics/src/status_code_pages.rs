@@ -4,6 +4,7 @@ use crate::{options, routing_branch};
 use rustnet_aspnetcore_http::{
     ApplicationBuilder, Endpoint, HttpContext, HttpTask, IApplicationBuilder, IProblemDetailsService, PathString,
     ProblemDetails, ProblemDetailsContext, QueryString, ReasonPhrases, RequestDelegate, RouteValueDictionary,
+    forget_https_compression,
 };
 use rustnet_extensions_dependency_injection_abstractions::ServiceProviderExt;
 use rustnet_system::{Result, string_format};
@@ -337,6 +338,7 @@ fn middleware(next: RequestDelegate, again: RequestDelegate, options: StatusCode
             if endpoint.is_none() && skips(context.get_endpoint().as_ref()) {
                 return Ok(());
             }
+            forget_https_compression(&context);
             let _services = options.create_scope_for_status_code_pages.then(|| context.use_new_request_services());
             let handler = options.handle_async.clone();
             handler(StatusCodeContext { http_context: context, options, next: again }).await

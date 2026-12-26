@@ -70,7 +70,7 @@ pub use builder::{ApplicationBuilder, HttpTask, IApplicationBuilder, IMiddleware
 pub use collections::{QueryCollection, RouteValueDictionary};
 pub use compression::{HttpsCompressionMode, ResponseBodyFilter};
 #[doc(hidden)]
-pub use compression::{select_encoding, vary_by_accept_encoding};
+pub use compression::{forget_https_compression, select_encoding, vary_by_accept_encoding};
 pub use context::{
     ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary, RequestServicesScope,
 };

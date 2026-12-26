@@ -284,21 +284,24 @@ impl StaticFiles {
     /// accepts, if there is one.
     fn find_precompressed(&self, context: &HttpContext, file: &mut StaticFile) {
         let last_modified = file.info.last_modified().to_unix_time_seconds();
-        let mut found = PRECOMPRESSED.map(|(encoding, extension)| {
+        let mut found = Vec::new();
+        for (encoding, extension) in PRECOMPRESSED {
             let compressed = self.provider.get_file_info(&format!("{}{extension}", &*file.subpath));
-            let is_usable = compressed.exists()
+            if compressed.exists()
                 && !compressed.is_directory()
-                && compressed.last_modified().to_unix_time_seconds() >= last_modified;
-            (encoding, is_usable.then_some(compressed))
-        });
-        file.has_encodings = found.iter().any(|(_, compressed)| compressed.is_some());
-        if !file.has_encodings {
+                && compressed.last_modified().to_unix_time_seconds() >= last_modified
+            {
+                found.push((encoding, compressed));
+            }
+        }
+        if found.is_empty() {
             return;
         }
-        // An empty name matches nothing.
-        let names = found.each_ref().map(|(encoding, compressed)| if compressed.is_some() { *encoding } else { "" });
+        file.has_encodings = true;
+        let names = found.iter().map(|(encoding, _)| *encoding);
         let selected = context.request().headers().with_map(|headers| select_encoding(headers, names));
-        if let Some((encoding, Some(compressed))) = selected.map(|index| (found[index].0, found[index].1.take())) {
+        if let Some(index) = selected {
+            let (encoding, compressed) = found.swap_remove(index);
             file.content = compressed;
             file.encoding = Some(encoding);
         }
@@ -382,6 +385,18 @@ impl StaticFile {
                     return self.start(&files, &context, &validators, status_code).await;
                 }
                 let content = match FileContent::open(self.content.clone(), start, count).await {
+                    // The original can still be sent.
+                    Err(error) if self.encoding.is_some() => {
+                        log_warning!(
+                            files.logger,
+                            exception = &error,
+                            "The {Encoding} file for {Path} can't be read",
+                            self.encoding.unwrap_or_default(),
+                            &*self.subpath
+                        );
+                        let original = Self { content: self.info.clone(), encoding: None, ..self };
+                        return original.respond(files, context, next, retry).await;
+                    }
                     // It was deleted since it was found.
                     Err(error) if error.is(&ExceptionKind::FileNotFoundException) => return next.invoke(context).await,
                     content => content?,
@@ -426,7 +441,7 @@ impl StaticFile {
         validators: &Validators,
         status_code: u16,
     ) -> Result<()> {
-        if context.request().is_https() {
+        if status_code < 400 && context.request().is_https() {
             context.features().set(files.options.https_compression);
         }
         let response = context.response();
@@ -448,7 +463,11 @@ impl StaticFile {
             if !is_error_page {
                 headers.set("Last-Modified", &validators.last_modified())?;
                 headers.set("ETag", &validators.etag)?;
-                headers.set("Accept-Ranges", "bytes")?;
+                // Without it, response compression knows that the tag of a
+                // 304 is already that of a compressed file.
+                if self.encoding.is_none() || status_code < 300 {
+                    headers.set("Accept-Ranges", "bytes")?;
+                }
             }
         }
         let (prepare, prepare_async) = (&files.options.on_prepare_response, &files.options.on_prepare_response_async);

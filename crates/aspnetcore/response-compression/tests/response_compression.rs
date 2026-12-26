@@ -454,6 +454,9 @@ async fn static_files() {
         let tag = answer.header("etag");
         let same = app.send("GET", uri, &[("Accept-Encoding", "gzip"), ("If-None-Match", &tag)]).await;
         assert_eq!((same.status, &*same.header("vary"), same.body.len()), (304, "Accept-Encoding", 0));
+        assert_eq!((same.header("etag"), same.header("accept-ranges")), (tag.clone(), String::new()));
+        let plain = app.send("GET", uri, &[("If-None-Match", &tag)]).await;
+        assert_eq!((plain.status, plain.header("etag")), (304, original.header("etag")));
         let resume = [("Accept-Encoding", "gzip"), ("Range", "bytes=5-"), ("If-Range", &tag)];
         let whole = app.send("GET", uri, &resume).await;
         assert_eq!((whole.status, &*whole.encoding(), whole.text() == script), (200, "gzip", true));
@@ -464,6 +467,9 @@ async fn static_files() {
     let ready = app.get("/ready.js", "gzip, br").await;
     assert_eq!((&*ready.encoding(), &*ready.body, &*ready.header("vary")), ("br", &b"ready"[..], "Accept-Encoding"));
     assert_eq!(ready.header("accept-ranges"), "bytes");
+    let tag = ready.header("etag");
+    let same = app.send("GET", "/ready.js", &[("Accept-Encoding", "gzip, br"), ("If-None-Match", &tag)]).await;
+    assert_eq!((same.status, same.header("etag")), (304, tag));
     let other = app.get("/ready.js", "gzip").await;
     assert_eq!((&*other.encoding(), other.text() == script, &*other.header("vary")), ("gzip", true, "Accept-Encoding"));
 }

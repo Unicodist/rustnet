@@ -1,6 +1,6 @@
 //! What compressing middleware and precompressed files share.
 
-use crate::HttpResponse;
+use crate::{HttpContext, HttpResponse};
 use bytes::BytesMut;
 use http::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue, VARY};
 use rustnet_system::Result;
@@ -18,6 +18,8 @@ pub trait ResponseBodyFilter: Send {
 
     /// Everything written so far has to reach the client: the application
     /// flushed, or waits for something.
+    ///
+    /// The response breaks off if this or another method fails.
     fn flush(&mut self, output: &mut BytesMut) -> Result<()>;
 
     /// The body is complete. Not called for a response that fails.
@@ -31,6 +33,7 @@ pub trait ResponseBodyFilter: Send {
 /// Compressing a response that holds both a secret and something the
 /// client's request chose can reveal the secret (the CRIME and BREACH
 /// attacks), so it is off for HTTPS unless the application turns it on.
+/// `Compress` is not kept for the error page that replaces a response.
 ///
 /// ```
 /// use rustnet_aspnetcore_http::{HttpContext, HttpsCompressionMode};
@@ -65,6 +68,16 @@ pub fn select_encoding<'a>(headers: &HeaderMap, offered: impl IntoIterator<Item 
         }
     }
     best.0
+}
+
+/// Before another response replaces the request's own, such as an error page:
+/// that this one had no secrets says nothing about the other.
+#[doc(hidden)]
+pub fn forget_https_compression(context: &HttpContext) {
+    let features = context.features();
+    if features.get::<HttpsCompressionMode>().is_some_and(|mode| *mode == HttpsCompressionMode::Compress) {
+        features.remove::<HttpsCompressionMode>();
+    }
 }
 
 /// How much the client wants `encoding`, from 0 (not acceptable) to 1. With
