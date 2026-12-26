@@ -1,5 +1,5 @@
-//! `#[derive(Entity)]`, `#[derive(Projection)]`, `#[derive(DbContext)]` and
-//! `sql!`.
+//! `#[derive(Entity)]`, `#[derive(PropertyValue)]`, `#[derive(Projection)]`,
+//! `#[derive(DbContext)]` and `sql!`.
 //!
 //! Use them through `rustnet-entity-framework-core` or `rustnet`, which
 //! re-export them.
@@ -12,6 +12,7 @@ use syn::{Data, DeriveInput, Fields, FieldsNamed, Path, Type, parse_macro_input}
 mod context;
 mod entity;
 mod projection;
+mod property_value;
 mod sql;
 
 /// Implements `Entity` for a struct, which maps it to a table. The attributes
@@ -56,6 +57,18 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 pub fn derive_projection(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     projection::expand(input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Implements `PropertyValue` for an enum without fields, so that properties of
+/// entities can have the type. The number of the variant is stored, or its name
+/// with `#[has_conversion(String)]`. The `PropertyValue` trait describes it.
+///
+/// `#[property_value(crate = path)]` sets the path to
+/// `rustnet-entity-framework-core` when it isn't a direct dependency.
+#[proc_macro_derive(PropertyValue, attributes(property_value, has_conversion))]
+pub fn derive_property_value(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    property_value::expand(input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Makes a struct a database context, like a class that derives from

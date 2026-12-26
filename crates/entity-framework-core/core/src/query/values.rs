@@ -4,7 +4,8 @@ use rustnet_system::{DateOnly, DateTime, DateTimeOffset, Decimal, Guid, TimeOnly
 
 use crate::value::PropertyValue;
 
-/// A property type that isn't an `Option`.
+/// A property type that isn't an `Option`. Implement it for a
+/// [`PropertyValue`] of your own.
 pub trait NonNullable: PropertyValue {}
 
 /// How the type of an expression follows from its operand: `length()` of a
@@ -83,8 +84,6 @@ macro_rules! implement {
     )*)*};
 }
 implement! {
-    OrderedValue: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, Decimal, String, Guid;
-    OrderedValue: DateTime, DateTimeOffset, DateOnly, TimeOnly, TimeSpan;
     NumericValue: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, Decimal;
     IntegerValue: i8, u8, i16, u16, i32, u32, i64, u64;
     AddableValue: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, Decimal;
@@ -93,6 +92,13 @@ implement! {
     TimeValue: DateTime, DateTimeOffset, TimeOnly;
 }
 impl AddableValue for String {}
+
+macro_rules! ordered {
+    ($($ty:ty),*) => {$(impl OrderedValue for $ty {})*};
+}
+ordered!(i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, Decimal, String, Guid);
+ordered!(DateTime, DateTimeOffset, DateOnly, TimeOnly, TimeSpan);
+impl<T: OrderedValue + NonNullable> OrderedValue for Option<T> {}
 
 macro_rules! non_nullable {
     ($($ty:ty),*) => {$(impl NonNullable for $ty {})*};

@@ -191,7 +191,10 @@ impl ContextInner {
 
     /// Without beginning an operation.
     pub(crate) async fn execute_query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
-        self.database.query(&*query.balanced()?, token).await
+        let translated = query.translated()?;
+        let mut rows = self.database.query(&translated.query, token).await?;
+        translated.rows.convert(&mut rows)?;
+        Ok(rows)
     }
 
     /// The state after looking for changes, unless that is turned off.

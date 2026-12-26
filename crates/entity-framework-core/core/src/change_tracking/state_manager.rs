@@ -539,25 +539,26 @@ impl StateManager {
     /// The value for a key property that isn't set, and whether it is
     /// temporary.
     fn generate(&mut self, entity_type: &EntityType, property: &Property) -> Result<(DbValue, bool)> {
-        if let Some(value) = self.database.generate_value(entity_type, property)? {
+        if let Some(mut value) = self.database.generate_value(entity_type, property)? {
+            entity_type.convert_from_provider(property.index, &mut value)?;
             return Ok((value, false));
         }
         // The database generates the value if the column has a default, and it
         // needs only a placeholder.
         let has_default = property.has_default_value();
-        if property.db_type == DbType::Guid {
+        if property.model_type == DbType::Guid {
             return Ok((DbValue::Guid(Guid::create_version7()), has_default));
         }
-        if has_default && property.db_type == DbType::String {
+        if has_default && property.model_type == DbType::String {
             return Ok((DbValue::String(Guid::new_guid().to_string()), true));
         }
-        if !property.db_type.is_integer() {
+        if !property.model_type.is_integer() {
             return Err(Exception::not_supported(format!(
                 "The property '{}.{}' does not have a value set and no value generator is available for properties of \
                  type '{}'. Set a value for the property before adding the entity.",
                 entity_type.name,
                 property.name,
-                property.db_type.type_name()
+                property.model_type.type_name()
             )));
         }
         Ok((self.temporary_value(entity_type, property, (entity_type.index, property.index))?, true))
@@ -576,9 +577,9 @@ impl StateManager {
             return Ok(None);
         }
         match self.generated_key(entity_type, property.index) {
-            Some(_) if property.db_type == DbType::Guid => Ok(Some(DbValue::Guid(Guid::create_version7()))),
+            Some(_) if property.model_type == DbType::Guid => Ok(Some(DbValue::Guid(Guid::create_version7()))),
             // Counted together, so that it isn't the key of another entity.
-            Some(source) if property.db_type.is_integer() => {
+            Some(source) if property.model_type.is_integer() => {
                 self.temporary_value(entity_type, property, source).map(Some)
             }
             _ => Ok(None),
@@ -592,13 +593,13 @@ impl StateManager {
         source: (usize, usize),
     ) -> Result<DbValue> {
         let count = self.temporary_values.entry(source).or_default();
-        let value = property.db_type.temporary_value(*count + 1).ok_or_else(|| {
+        let value = property.model_type.temporary_value(*count + 1).ok_or_else(|| {
             Exception::of_kind(
                 ExceptionKind::OverflowException,
                 format!(
                     "There are no temporary values of type '{}' left for the property '{}.{}'. Save the changes in \
                      smaller batches, with a new context for each.",
-                    property.db_type.type_name(),
+                    property.model_type.type_name(),
                     entity_type.name,
                     property.name
                 ),
@@ -874,11 +875,13 @@ impl StateManager {
                 replaced: entry.shared.map(|other| self.entries[&other].original.clone()),
                 current,
                 principals: Vec::new(),
+                stored: None,
             };
             entries.push(update);
         }
-        let entries = sort_entries(entries)?;
-        for update in &entries {
+        let mut entries = sort_entries(entries)?;
+        for update in &mut entries {
+            update.convert_values()?;
             let has_generated = || update.entity_type.properties.iter().any(|p| update.is_store_generated(p));
             if !update.principals.is_empty() || has_generated() {
                 // Find out now, and not when the row is written, that the
@@ -1115,7 +1118,7 @@ fn copy_generated(entry: &Entry, update: &UpdateEntry, values: &mut [(usize, DbV
     let entity_type = &update.entity_type;
     let mut copied = Vec::with_capacity(values.len());
     for (index, value) in values {
-        entity_type.normalize(*index, value)?;
+        entity_type.convert_from_provider(*index, value)?;
         // A value that the application has set since the save started stays.
         // It is a change that the next save writes.
         if !entity_type.updatable.contains(*index) || entry.current_value(*index)? == update.current[*index] {

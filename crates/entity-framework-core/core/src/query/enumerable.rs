@@ -9,6 +9,7 @@ use std::vec;
 use futures_core::Stream;
 use rustnet_system::Result;
 
+use super::conversion::RowConverter;
 use super::element::{Data, Layout, QueryResult, QueryTrackingBehavior, Rows};
 use super::queryable::Queryable;
 use crate::context::OwnedOperation;
@@ -43,13 +44,15 @@ struct Cursor {
     reader: Box<dyn IRowReader>,
     operation: OwnedOperation,
     layout: Layout,
+    converter: RowConverter,
 }
 
 impl Cursor {
     /// Boxed, because the result has the future for the next elements.
     fn read<T: QueryResult, M: QueryTrackingBehavior>(mut self) -> NextPart<M::Result<T>> {
         Box::pin(async move {
-            let Some(rows) = self.reader.read().await? else { return Ok(None) };
+            let Some(mut rows) = self.reader.read().await? else { return Ok(None) };
+            self.converter.convert(&mut rows)?;
             let data = Data::new(&self.layout, rows)?;
             let elements = M::read::<T>(Rows { context: &self.operation.0, data })?;
             Ok(Some(Part { elements, next: Some(self.read::<T, M>()) }))
@@ -66,8 +69,9 @@ async fn start<T: QueryResult, M: QueryTrackingBehavior>(query: Queryable<T, M>)
     query.token.throw_if_cancellation_requested()?;
     let operation = query.context.clone().begin_owned_operation()?;
     let layout = T::layout(query.context.model())?;
-    let reader = query.context.database.read(&*query.query.balanced()?, &query.token).await?;
-    Cursor { reader, operation, layout }.read::<T, M>().await
+    let translated = query.query.translated()?;
+    let reader = query.context.database.read(&translated.query, &query.token).await?;
+    Cursor { reader, operation, layout, converter: translated.rows }.read::<T, M>().await
 }
 
 impl<R: Send + 'static> AsyncEnumerable<R> {

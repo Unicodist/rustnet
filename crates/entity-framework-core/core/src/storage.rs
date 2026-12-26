@@ -251,6 +251,10 @@ fn savepoints_not_supported<'a>() -> DatabaseFuture<'a, ()> {
 
 /// The rows to read.
 ///
+/// All values in it are as they are stored, and so are those that the provider
+/// returns: the context applies the
+/// [converters](crate::metadata::Property::value_converter).
+///
 /// The rows start with the columns of the source, and each operator says which
 /// ones they have after it. An [`ExpressionNode::Property`] is the number of a
 /// column of the rows that the operator gets.
@@ -607,6 +611,8 @@ impl Query {
     }
 
     /// The same query, with expressions that providers can recurse into.
+    ///
+    /// [`Query::translated`] also converts the values.
     pub(crate) fn balanced(&self) -> Result<Cow<'_, Self>> {
         if !self.has_nesting_of_at_most(MAX_NESTED_QUERIES) {
             return Err(Exception::invalid_operation(
@@ -620,6 +626,15 @@ impl Query {
         let mut query = self.clone();
         query.balance()?;
         Ok(Cow::Owned(query))
+    }
+
+    /// Whether some of the columns in it are stored as another type.
+    pub(crate) fn has_converters(&self) -> bool {
+        self.source.entity_type().is_some_and(|e| e.has_converters)
+            || self.operators.iter().any(|operator| match operator {
+                QueryOperator::Join { inner, .. } => inner.has_converters(),
+                _ => false,
+            })
     }
 
     fn has_nesting_of_at_most(&self, depth: usize) -> bool {
@@ -714,6 +729,17 @@ pub struct UpdateEntry {
     pub(crate) temporary: PropertySet,
     pub(crate) replaced: Option<Vec<DbValue>>,
     pub(crate) principals: Vec<PrincipalValue>,
+    /// What providers get if some properties are stored as another type. The
+    /// lists above always have the values of the properties.
+    pub(crate) stored: Option<Box<StoredValues>>,
+}
+
+/// The values of an [`UpdateEntry`] as they are stored.
+#[derive(Debug)]
+pub(crate) struct StoredValues {
+    current: Vec<DbValue>,
+    original: Vec<DbValue>,
+    replaced: Option<Vec<DbValue>>,
 }
 
 /// A value that an entry gets from another one that is written before it: a
@@ -745,20 +771,62 @@ impl UpdateEntry {
     /// entity, ignore the ones that are [generated](Self::is_store_generated).
     /// A [`KeyPropagator`] replaces those that come from
     /// [other entries](Self::principal_values).
+    ///
+    /// If the property has a [converter](Property::value_converter), these are
+    /// stored values, and null for those that the save doesn't need.
     pub fn current_values(&self) -> &[DbValue] {
-        &self.current
+        self.stored.as_ref().map_or(&self.current, |s| &s.current)
     }
 
     /// `GetOriginalValue(property)` for all properties, by index: the values
     /// the row had when it was read. A row matches an entry when its
     /// concurrency tokens still have them.
+    ///
+    /// If the property has a [converter](Property::value_converter), there is
+    /// only a value for keys and concurrency tokens, as it is stored.
     pub fn original_values(&self) -> &[DbValue] {
-        &self.original
+        self.stored.as_ref().map_or(&self.original, |s| &s.original)
     }
 
     /// The primary key.
     pub fn key_values(&self) -> Vec<DbValue> {
-        self.entity_type.key_values(&self.current)
+        self.entity_type.key_values(self.current_values())
+    }
+
+    /// Prepares the values that providers get. The order of the entries and
+    /// their principals must be known.
+    pub(crate) fn convert_values(&mut self) -> Result<()> {
+        if !self.entity_type.has_converters {
+            return Ok(());
+        }
+        let is_insert = self.state == EntityState::Added;
+        let convert = |values: &[DbValue], is_needed: &dyn Fn(&Property) -> bool| {
+            let properties = self.entity_type.properties.iter().zip(values);
+            let converted = properties.map(|(property, value)| match &property.converter {
+                // Nobody looks at it. It can be a placeholder, or missing in an
+                // attached entity, so the converter may not know it.
+                Some(_) if !is_needed(property) => Ok(DbValue::Null),
+                _ => property.convert_to_provider(self.entity_type.name, value.clone()),
+            });
+            converted.collect::<Result<Vec<_>>>()
+        };
+        let is_condition = |p: &Property| p.is_key || p.is_concurrency_token;
+        // A temporary value, which a `KeyPropagator` replaces.
+        let is_propagated = |p: &Property| self.principals.iter().any(|v| v.property == p.index);
+        let is_written = |p: &Property| {
+            !is_propagated(p)
+                && match is_insert {
+                    true => !self.is_store_generated(p),
+                    false => p.is_key || self.modified.contains(p.index),
+                }
+        };
+        let stored = StoredValues {
+            current: convert(&self.current, &is_written)?,
+            original: convert(&self.original, &|p| !is_insert && is_condition(p))?,
+            replaced: self.replaced.as_ref().map(|values| convert(values, &is_condition)).transpose()?,
+        };
+        self.stored = Some(Box::new(stored));
+        Ok(())
     }
 
     /// `IsModified(property)`: whether an update has to write the property.
@@ -801,7 +869,10 @@ impl UpdateEntry {
     /// the same key that this added entity replaces. The deletion has no
     /// entry of its own.
     pub fn replaced_values(&self) -> Option<&[DbValue]> {
-        self.replaced.as_deref()
+        match &self.stored {
+            Some(stored) => stored.replaced.as_deref(),
+            None => self.replaced.as_deref(),
+        }
     }
 }
 
@@ -856,21 +927,22 @@ impl<'a> KeyPropagator<'a> {
     pub fn current_values(&self, entry: usize) -> Result<Cow<'a, [DbValue]>> {
         let update = &self.entries[entry];
         if update.principals.is_empty() {
-            return Ok(Cow::Borrowed(&update.current));
+            return Ok(Cow::Borrowed(update.current_values()));
         }
-        let mut values = update.current.clone();
+        let mut values = update.current_values().to_vec();
         for value in &update.principals {
             values[value.property] = self.principal_value(update, value)?;
         }
         Ok(Cow::Owned(values))
     }
 
+    /// The value as it is stored.
     pub(crate) fn principal_value(&self, entry: &UpdateEntry, value: &PrincipalValue) -> Result<DbValue> {
         let Some(generated) = self.generated.get(&(value.entry, value.principal_property)) else {
             return Err(not_returned(&self.entries[value.entry].entity_type, value.principal_property));
         };
         let mut generated = generated.clone();
-        entry.entity_type.normalize(value.property, &mut generated)?;
+        entry.entity_type.normalize_stored(value.property, &mut generated)?;
         Ok(generated)
     }
 }

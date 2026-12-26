@@ -278,7 +278,7 @@ pub(crate) fn has_key(entity_type: &EntityType, properties: &[usize], keys: &[&K
     }
     let conditions = keys.iter().map(|key| {
         let parts = properties.iter().zip(key.values()).map(|(property, value)| {
-            let value = ExpressionNode::Constant(value.clone(), entity_type.properties[*property].db_type);
+            let value = ExpressionNode::Constant(value.clone(), entity_type.properties[*property].model_type);
             ExpressionNode::binary(BinaryOperator::Equal, ExpressionNode::Property(*property), value)
         });
         let all = parts.reduce(|a, b| ExpressionNode::binary(BinaryOperator::AndAlso, a, b));

@@ -367,7 +367,7 @@ impl<T: QueryElement, M> Queryable<T, M> {
     /// on.
     pub fn to_query_string(&self) -> Result<String> {
         self.check_context()?;
-        self.context.database.query_string(&*self.query.balanced()?)
+        self.context.database.query_string(&self.query.translated()?.query)
     }
 
     pub(super) fn check_context(&self) -> Result<()> {
