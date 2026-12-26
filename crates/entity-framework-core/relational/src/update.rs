@@ -46,7 +46,9 @@ fn is_updated(entry: &UpdateEntry, property: &Property) -> bool {
     if !entity_type.has_property(property) {
         // The row belonged to an entity of another type, which had a value for it.
         let is_shared = |other: &&Property| other.column_name() == property.column_name();
+        // The database computes some itself.
         return entry.replaced_values().is_some()
+            && !property.value_generated().for_update()
             && entry.original_entity_type().has_property(property)
             && !entity_type.properties().iter().filter(|p| entity_type.has_property(p)).any(|p| is_shared(&p));
     }

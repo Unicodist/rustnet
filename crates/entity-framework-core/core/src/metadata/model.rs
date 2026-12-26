@@ -640,7 +640,8 @@ impl Property {
 
     /// What rows that exist already can get, as it is stored, when the column is
     /// added: the default of the type, such as `0` or the first variant of an
-    /// enum. For a discriminator, it is the value of the first type. `None` if it can't be stored, or not be read again.
+    /// enum. For a discriminator, it is the value of the first type that isn't
+    /// abstract. `None` if it can't be stored, or not be read again.
     ///
     /// It calls the functions of the converter, which may not expect a value that
     /// the application doesn't use. So a panic in them means `None`, too.

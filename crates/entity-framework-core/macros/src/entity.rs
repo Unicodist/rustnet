@@ -500,26 +500,28 @@ struct Hierarchy {
 /// Methods of the members of a type that others derive from.
 fn type_tests(name: &Ident, generics: &TokenStream, krate: &Path) -> TokenStream {
     let entity = quote!(<#name #generics as #krate::Entity>);
+    // The names of the parameters must not hide an entity type of the user.
     quote! {
-        /// `a is Cat`: whether the entity is of type `D`, or of one that
+        /// `a is Cat`: whether the entity is of type `__Derived`, or of one that
         /// derives from it.
-        pub fn is<D: #krate::Entity<Root = #entity::Root>>(self) -> #krate::Expression<__Scope, bool> {
-            #krate::__private::is_type::<__Scope, D>(self.__offset)
+        pub fn is<__Derived: #krate::Entity<Root = #entity::Root>>(self) -> #krate::Expression<__Scope, bool> {
+            #krate::__private::is_type::<__Scope, __Derived>(self.__offset)
         }
 
-        /// `(Cat)a`: the members of the type `D`. They are null for an entity
-        /// that isn't a `D`.
-        pub fn cast<D: #krate::Entity<Root = #entity::Root>>(
+        /// `(Cat)a`: the members of the type `__Derived`. They are the columns of the
+        /// row, which are null for an entity that isn't one, unless another
+        /// type shares the column or it has a default value.
+        pub fn cast<__Derived: #krate::Entity<Root = #entity::Root>>(
             self,
-        ) -> <D as #krate::query::QueryElement>::Expressions<__Scope> {
-            <D as #krate::query::QueryElement>::expressions::<__Scope>(&mut { self.__offset })
+        ) -> <__Derived as #krate::query::QueryElement>::Expressions<__Scope> {
+            <__Derived as #krate::query::QueryElement>::expressions::<__Scope>(&mut { self.__offset })
         }
 
-        /// `a as Cat`: the entity as the type `D`, or null if it isn't one.
-        pub fn as_type<D: #krate::Entity<Root = #entity::Root>>(
+        /// `a as Cat`: the entity as the type `__Derived`, or null if it isn't one.
+        pub fn as_type<__Derived: #krate::Entity<Root = #entity::Root>>(
             self,
-        ) -> #krate::query::OptionalExpressions<__Scope, D> {
-            #krate::__private::as_type::<__Scope, D>(self.__offset)
+        ) -> #krate::query::OptionalExpressions<__Scope, __Derived> {
+            #krate::__private::as_type::<__Scope, __Derived>(self.__offset)
         }
     }
 }
@@ -627,6 +629,11 @@ fn indexes(
                 return Err(input.error("expected the name of a property"));
             }
             let columns = columns.iter().map(|ident| {
+                // `type` stands for the field `r#type`.
+                let ident = match syn::parse_str::<Ident>(&ident.to_string()) {
+                    Ok(_) => ident.clone(),
+                    Err(_) => Ident::new_raw(&ident.to_string(), ident.span()),
+                };
                 quote_spanned!(ident.span()=>
                     #krate::__private::property_index::<Self, _>(<Self as #krate::Entity>::properties().#ident))
             });

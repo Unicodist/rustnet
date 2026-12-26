@@ -71,13 +71,14 @@ impl RelationalModel {
                     other.name()
                 )));
             }
-            let mut columns: HashMap<String, &Property> = HashMap::new();
+            let mut columns: HashMap<String, Vec<&Property>> = HashMap::new();
             for property in table.mapped_properties() {
                 let name = provider.column_name(entity_type, property);
-                match columns.get(&normalize(name)) {
-                    Some(other) => check_shared_column(model, provider, entity_type, name, other, property)?,
-                    None => drop(columns.insert(normalize(name), property)),
+                let sharing = columns.entry(normalize(name)).or_default();
+                for other in &*sharing {
+                    check_shared_column(model, provider, entity_type, name, other, property)?;
                 }
+                sharing.push(property);
             }
             tables.push(table);
         }

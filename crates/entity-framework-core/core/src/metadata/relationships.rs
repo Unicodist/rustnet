@@ -140,6 +140,23 @@ pub(super) fn discover(
         entities.iter().enumerate().find_map(find).expect("the types of navigations are part of the model")
     };
 
+    // A type has the navigations of its base type, but other types have them too.
+    for draft in &drafts {
+        for (end, other) in [(draft.ends[0], draft.ends[1]), (draft.ends[1], draft.ends[0])] {
+            if end.navigation.is_some() && other.navigation.is_some() && target(end) != other.entity_type() {
+                let expected = other.type_name(entities);
+                return Err(Exception::invalid_operation(format!(
+                    "The navigations '{}' and '{}' cannot be the two ends of a relationship, because '{0}' refers to \
+                     '{}' and not to '{expected}', which declares '{1}'. Declare both navigations with the types that \
+                     the relationship is between, or configure them as two relationships.",
+                    end.describe(entities),
+                    other.describe(entities),
+                    entities[target(end).0].types[target(end).1].name,
+                )));
+            }
+        }
+    }
+
     // `[InverseProperty]`
     for end in free.clone() {
         let Some(name) = end.definition(entities).and_then(|n| n.inverse) else { continue };

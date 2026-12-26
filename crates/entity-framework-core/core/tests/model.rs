@@ -239,7 +239,7 @@ fn precision() -> Result<()> {
 #[derive(Entity)]
 #[allow(clippy::duplicated_attributes)]
 #[index(url, is_unique = true, name = "by_url")]
-#[index(rating, r#type, is_descending(false, true))]
+#[index(rating, type, is_descending(false, true))]
 #[index(rating, all_descending = true, name = "best")]
 struct Site {
     id: i32,
@@ -474,6 +474,34 @@ fn mistakes_in_hierarchies() {
         m.entity::<Lion>().to_table("lions");
     });
     assert!(message.contains("'Lion' cannot have a table of its own"), "{message}");
+
+    // Dogs would be in the relationship too.
+    #[derive(Entity)]
+    struct Owner {
+        id: i32,
+        cats: Collection<Tom>,
+    }
+    #[derive(Entity)]
+    #[derived(Tom, Rex)]
+    struct Pet {
+        id: i32,
+        owner_id: i32,
+        owner: Reference<Owner>,
+    }
+    #[derive(Entity)]
+    struct Tom {
+        #[base]
+        pet: Pet,
+    }
+    #[derive(Entity)]
+    struct Rex {
+        #[base]
+        pet: Pet,
+    }
+    let message = error(|m| {
+        m.entity::<Owner>().has_many(|o| o.cats).with_one(|c| c.owner);
+    });
+    assert!(message.contains("'Owner.cats' refers to 'Tom' and not to 'Pet', which declares 'Pet.owner'"), "{message}");
 
     #[derive(Entity)]
     #[derived(Truck)]

@@ -743,7 +743,7 @@ async fn keyless_types() -> Result<()> {
 #[test]
 fn shared_columns_that_differ() {
     #[derive(Entity, Default)]
-    #[derived(A, B, C)]
+    #[derived(A, B, C, D)]
     struct Root {
         id: i32,
     }
@@ -769,6 +769,21 @@ fn shared_columns_that_differ() {
         length: i32,
         #[column("LENGTH")]
         other: i32,
+    }
+    #[derive(Entity, Default)]
+    #[derived(E)]
+    struct D {
+        #[base]
+        root: Root,
+        #[column("shared")]
+        first: i32,
+    }
+    #[derive(Entity, Default)]
+    struct E {
+        #[base]
+        d: D,
+        #[column("shared")]
+        second: i32,
     }
     // Each has its own context, because the model of a context is kept.
     macro_rules! error {
@@ -804,6 +819,65 @@ fn shared_columns_that_differ() {
         "'C.length' and 'C.other' are both mapped to column 'LENGTH' in 'roots', but the properties are contained \
          within the same hierarchy. All properties on an entity type must be mapped to different columns."
     );
+    // Each of the three with each other.
+    let message = error!(|m| {
+        m.entity::<B>().property(|b| b.text).has_column_name("text");
+        m.entity::<C>().property(|c| c.length).has_column_name("shared");
+        m.entity::<C>().property(|c| c.other).has_column_name("other");
+    });
+    assert!(message.starts_with("'D.first' and 'E.second' are both mapped to column 'shared'"), "{message}");
+}
+
+/// A column that the database computes, of a type that the row no longer has.
+#[tokio::test]
+async fn replaces_an_entity_with_a_computed_column() -> Result<()> {
+    #[derive(Entity, Default)]
+    #[derived(Invoice, Letter)]
+    struct Document {
+        id: i32,
+    }
+    #[derive(Entity, Default)]
+    struct Invoice {
+        #[base]
+        document: Document,
+        amount: i32,
+        #[database_generated(computed)]
+        doubled: Option<i32>,
+    }
+    #[derive(Entity, Default)]
+    struct Letter {
+        #[base]
+        document: Document,
+        text: String,
+    }
+    #[derive(DbContext)]
+    struct Office {
+        context: DbContext,
+        documents: DbSet<Document>,
+    }
+    for database in databases::<Office>().await?.into_iter().filter(|d| !d.is_in_memory()) {
+        let office = database.context();
+        office.database().execute_sql_async(sql!("ALTER TABLE documents DROP COLUMN doubled")).await?;
+        let add = match database.kind {
+            common::Kind::PostgreSql => {
+                sql!("ALTER TABLE documents ADD COLUMN doubled integer GENERATED ALWAYS AS (amount * 2) STORED")
+            }
+            _ => sql!("ALTER TABLE documents ADD COLUMN doubled INTEGER GENERATED ALWAYS AS (amount * 2) VIRTUAL"),
+        };
+        office.database().execute_sql_async(add).await?;
+        let invoice = office.add(Invoice { amount: 4, ..Default::default() })?.entity();
+        office.save_changes_async().await?;
+        assert_eq!(invoice.read().doubled, Some(8));
+        let id = invoice.read().id;
+        office.documents.remove(&invoice)?;
+        office.documents.add(Letter { document: Document { id }, text: "Hi".to_owned() })?;
+        office.save_changes_async().await?;
+        let document = database.context().documents.find_async(id).await?.unwrap();
+        assert_eq!(document.downcast::<Letter>().unwrap().read().text, "Hi");
+        let rows = office.database().sql_query::<Option<i32>>(sql!("SELECT doubled AS value FROM documents"));
+        assert_eq!(rows.to_array_async().await?, [None]);
+    }
+    Ok(())
 }
 
 struct Random(u64);

@@ -136,7 +136,7 @@ use crate::value::{DbValue, PropertyValue};
 /// | `animal is Cat`, `animal as Cat`, `(Animal)cat` | [`animal.is::<Cat>()`](Tracked::is), [`animal.downcast::<Cat>()`](Tracked::downcast), [`cat.upcast::<Animal>()`](Tracked::upcast) of a [`Tracked`] |
 /// | `db.Animals.OfType<Cat>()` | [`db.animals.of_type::<Cat>()`](crate::Queryable::of_type), or a `DbSet<Cat>` |
 /// | `.Where(a => a is Cat)` | `.where_(\|a\| a.is::<Cat>())` |
-/// | `.Where(a => ((Cat)a).Lives > 3)` | `.where_(\|a\| a.cast::<Cat>().lives.gt(3))`; null for an animal that isn't a cat |
+/// | `.Where(a => ((Cat)a).Lives > 3)` | `.where_(\|a\| a.cast::<Cat>().lives.gt(3))`; null where the row has no such column |
 /// | `.Select(a => a as Cat)` | `.select(\|a\| a.as_type::<Cat>())`, an `Option<Cat>` |
 /// | `.HasDiscriminator<int>("kind").HasValue<Cat>(1)` | [`.has_discriminator::<i32>("kind").has_value::<Cat>(1)`](crate::metadata::EntityTypeBuilder::has_discriminator) |
 ///
@@ -156,6 +156,9 @@ use crate::value::{DbValue, PropertyValue};
 /// - `as_no_tracking()` returns plain values, so a query for `Animal`s returns
 ///   only what every animal has. Use `of_type` or `as_type` for the rest. The
 ///   entities of a query with tracking are complete.
+/// - `cast` reads the column and doesn't test the type, as in .NET. If the column
+///   is shared with another type, or has a default value in the database, it can
+///   have a value for other rows as well: add `a.is::<Cat>() &`.
 /// - A bulk update that sets a property of `Cat` should be one of
 ///   `of_type::<Cat>()`; else it also writes to the rows of other animals.
 /// - Tables per type (TPT) and per concrete type (TPC) are not supported yet.

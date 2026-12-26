@@ -163,9 +163,8 @@ impl StateManager {
         self.entries.get(&id)
     }
 
-    /// The tracked entity with a key.
+    /// The tracked entity with a key. It can be of another type of the hierarchy.
     pub(crate) fn find_by_key(&self, entity_type: &EntityType, key: Key) -> Option<&Entry> {
-        // It is `None` if the row is of another type of the hierarchy.
         self.entries.get(self.identity_map.get(&(entity_type.root, key))?)
     }
 
