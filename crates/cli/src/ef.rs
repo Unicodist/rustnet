@@ -314,7 +314,12 @@ fn add_migration(args: &AddMigrationArgs) -> CliResult {
             );
         }
     }
-    report!("Done. To undo this action, use 'rustnet ef migrations remove'.");
+    if is_new {
+        // The application doesn't know them yet.
+        report!("Done. To undo this action, delete the two files.");
+    } else {
+        report!("Done. To undo this action, use 'rustnet ef migrations remove'.");
+    }
     Ok(0)
 }
 
@@ -822,11 +827,16 @@ impl MigrationFile {
         }
         let struct_name = rest[..rest.find(|c| !is_name(c)).unwrap_or(rest.len())].to_owned();
         let start = line.as_ptr() as usize - code.as_ptr() as usize;
-        let id = code[start..].split('"').find(|text| {
-            let time = text.split_once('_').map_or("", |(time, _)| time);
-            time.len() == 14 && time.bytes().all(|b| b.is_ascii_digit()) && !text.contains('\n')
-        });
-        Ok(id.map(|id| Self { path: path.to_path_buf(), id: id.to_owned(), struct_name }))
+        let method = code[start..].split_once("fn id(").map_or("", |(_, rest)| rest);
+        let method = method.split_once("fn ").map_or(method, |(method, _)| method);
+        let Some(id) = method.split('"').nth(1) else {
+            return Err(CliError::new(format!(
+                "the id of the migration in '{}' can't be read. Return it as a text from 'id', such as \
+                 \"20270131120000_AddRating\".",
+                path.display()
+            )));
+        };
+        Ok(Some(Self { path: path.to_path_buf(), id: id.to_owned(), struct_name }))
     }
 
     fn module(&self) -> String {
@@ -969,14 +979,14 @@ impl Migration for AddRating {
     #[test]
     fn migrations_are_found_by_their_code() {
         let other = MIGRATION
-            .replace("20270102030405_add rating", "20260102030405_First")
+            .replace("20270102030405_add rating", "0001_First")
             .replace("AddR", "R")
             .replace("\nimpl", "/// Migration for \"20250102030405_ratings\"\nimpl");
         let directory = directory(&[
             ("data/steps/mod.rs", GENERATED),
             ("data/steps/m20270102030405_add_rating.rs", MIGRATION),
             ("data/steps/a.rs", &other),
-            ("data/steps/b.rs", "impl Migration for Steps { fn id(&self) -> &str { self.0 } }"),
+            ("data/steps/b.rs", "pub struct Helper;"),
             ("data/steps/notes.txt", MIGRATION),
             // Not made by the command, so it isn't touched.
             ("main.rs", MIGRATION),
@@ -989,13 +999,17 @@ impl Migration for AddRating {
         assert_eq!(
             found.collect::<Vec<_>>(),
             [
-                ("a".to_owned(), "20260102030405_First", "Rating"),
+                ("a".to_owned(), "0001_First", "Rating"),
                 ("m20270102030405_add_rating".to_owned(), "20270102030405_add rating", "AddRating")
             ]
         );
         assert!(ModuleFile::find_all(&directory.path().join("nothing")).unwrap().is_empty());
         let error = MigrationFile::parse(Path::new("a.rs"), &MIGRATION.repeat(2)).unwrap_err();
         assert!(error.to_string().contains("more than one migration"), "{error}");
+        let code =
+            MIGRATION.replace("\"20270102030405_add rating\"", "ID").replace("}\n}", "}\nfn up() { sql(\"\") }\n}");
+        let error = MigrationFile::parse(Path::new("a.rs"), &code).unwrap_err();
+        assert!(error.to_string().contains("can't be read"), "{error}");
     }
 
     #[test]

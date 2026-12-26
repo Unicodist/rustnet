@@ -463,7 +463,7 @@ async fn names_of_migrations() -> Result<()> {
         let message = add(used).await.unwrap_err().message().to_owned();
         assert_eq!(message, format!("The name '{used}' is used by an existing migration."));
     }
-    for wrong in ["", "a/b", "../a", "\"", "--"] {
+    for wrong in ["", "é", "a/b", "../a", "\"", "--"] {
         assert!(add(wrong).await.unwrap_err().message().contains("can't be the name of a migration"), "{wrong}");
     }
     assert!(add("Migration").await.unwrap_err().message().contains("with the name 'Migration'"));
@@ -479,6 +479,48 @@ async fn names_of_migrations() -> Result<()> {
     assert_eq!(error(&db, "migrations remove", json!({})).await, "There is no migration to remove.");
     // No database is needed to add one.
     assert!(!file.path().exists());
+    Ok(())
+}
+
+/// For SQLite, these are the same table.
+#[tokio::test]
+async fn another_schema_and_case() -> Result<()> {
+    #[derive(Entity, Default)]
+    #[table("blogs", schema = "web")]
+    struct Blog {
+        id: i32,
+    }
+
+    #[derive(DbContext)]
+    struct Blogging {
+        context: DbContext,
+        blogs: DbSet<Blog>,
+    }
+
+    struct CreateBlogs(&'static str);
+
+    impl Migration for CreateBlogs {
+        fn id(&self) -> &str {
+            self.0
+        }
+
+        fn up(&self, migration: &mut MigrationBuilder) -> Result<()> {
+            migration.create_table("Blogs", |table| {
+                table.column::<i32>("id").identity();
+                table.primary_key("PK_blogs", "id");
+            });
+            Ok(())
+        }
+    }
+
+    let file = TempDatabase::new();
+    let db: Blogging = context(&file.connection_string(), || vec![Box::new(CreateBlogs("20270101000000_CreateBlogs"))]);
+    assert_eq!(run(&db, "migrations add", json!({ "name": "A" })).await?["isEmpty"], true);
+
+    // The next one could not come after it.
+    let db: Blogging = context(&file.connection_string(), || vec![Box::new(CreateBlogs("CreateBlogs"))]);
+    let message = error(&db, "migrations add", json!({ "name": "A" })).await;
+    assert!(message.contains("such as '20270131120000_CreateBlogs'"), "{message}");
     Ok(())
 }
 

@@ -16,7 +16,7 @@ use crate::connection::RelationalConnection;
 use crate::database::RelationalDatabase;
 use crate::migrations::{
     DatabaseModel, INITIAL_DATABASE, MigrationDifferences, MigrationOperation, MigrationsModelDiffer, Migrator,
-    contains, mentions_column, name, split_id,
+    TableName, contains, name, split_id,
 };
 
 use code_generator::{MigrationsCodeGenerator, snake_case, struct_name};
@@ -211,7 +211,7 @@ fn add_migration(database: &RelationalDatabase, migrator: &Migrator<'_>, argumen
     let code = MigrationsCodeGenerator::generate(root, &id, &struct_name, &differences)?;
     // What the database can't do is better known now.
     let mut model = source.clone();
-    let mut warnings = broken_columns(&source, &differences.up);
+    let mut warnings = missing_information(&source, &differences.up);
     for operations in [&differences.up, &differences.down] {
         if let Err(error) = provider.generate_migration(operations, &mut model) {
             warnings.push(format!("The database can't do all of this: {}", error.message()));
@@ -261,16 +261,37 @@ fn renames(differences: &MigrationDifferences) -> Vec<String> {
     renames.collect()
 }
 
-/// The computed columns that use a column which is dropped. The model doesn't
-/// have the expressions, so only the user can change them.
-fn broken_columns(source: &DatabaseModel, operations: &[MigrationOperation]) -> Vec<String> {
+/// What the model doesn't say, so only the user can write it: other expressions
+/// for the computed columns that use a column which is dropped, and values for
+/// rows.
+fn missing_information(source: &DatabaseModel, operations: &[MigrationOperation]) -> Vec<String> {
     let mut model = source.clone();
     let mut warnings = Vec::new();
     for operation in operations {
+        let had_nulls = |table: &TableName, name: &str| {
+            model.find_table(table).and_then(|t| t.find_column(name)).is_none_or(|old| old.is_nullable)
+        };
+        let needs_default = match operation {
+            MigrationOperation::AddColumn { table, column } | MigrationOperation::AlterColumn { table, column } => {
+                let has_value = column.is_identity
+                    || column.default_value.is_some()
+                    || column.default_value_sql.is_some()
+                    || column.computed_column_sql.is_some();
+                (!column.is_nullable && !has_value && had_nulls(table, &column.name)).then_some((table, column))
+            }
+            _ => None,
+        };
+        warnings.extend(needs_default.map(|(table, column)| {
+            format!(
+                "The column '{}' of the table '{}' can't be null, and no value of its type is known for the rows \
+                 that there are. Add one with '.default_value(...)' if there can be rows.",
+                column.name, table.name
+            )
+        }));
         model.apply(operation);
         let MigrationOperation::DropColumn { table, name } = operation else { continue };
         let columns = model.find_table(table).into_iter().flat_map(|t| &t.columns);
-        let broken = columns.filter(|c| c.computed_column_sql.as_ref().is_some_and(|sql| mentions_column(sql, name)));
+        let broken = columns.filter(|c| c.uses_column(name));
         warnings.extend(broken.map(|column| {
             format!(
                 "The database computes the column '{}' of the table '{}' with the column '{name}', which this \
@@ -383,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn computed_columns_without_their_columns() {
+    fn what_only_the_user_knows() {
         let mut migration = MigrationBuilder::new("test");
         migration.create_table("t", |table| {
             table.column::<String>("first");
@@ -392,9 +413,17 @@ mod tests {
         });
         let source = DatabaseModel::from_operations(migration.operations());
         let drop = |name: &str| MigrationOperation::DropColumn { table: "t".into(), name: name.into() };
-        let warnings = broken_columns(&source, &[drop("last")]);
+        let warnings = missing_information(&source, &[drop("last")]);
         assert!(warnings.len() == 1 && warnings[0].contains("'full' of the table 't'"), "{warnings:?}");
-        assert!(broken_columns(&source, &[drop("full"), drop("last")]).is_empty());
+        assert!(missing_information(&source, &[drop("full"), drop("last")]).is_empty());
+
+        let mut column = DatabaseColumn::new("data", DbType::String, false);
+        let add = MigrationOperation::AddColumn { table: "t".into(), column: column.clone() };
+        let warnings = missing_information(&source, &[add]);
+        assert!(warnings.len() == 1 && warnings[0].contains("'.default_value(...)'"), "{warnings:?}");
+        column.default_value_sql = Some("'{}'".into());
+        let add = MigrationOperation::AddColumn { table: "t".into(), column };
+        assert!(missing_information(&source, &[add]).is_empty());
     }
 
     #[test]

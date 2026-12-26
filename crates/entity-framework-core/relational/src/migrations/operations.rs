@@ -101,6 +101,11 @@ impl DatabaseColumn {
         }
     }
 
+    /// Whether the database computes the column with the column `name`.
+    pub fn uses_column(&self, name: &str) -> bool {
+        self.computed_column_sql.as_ref().is_some_and(|sql| mentions_column(sql, name))
+    }
+
     /// The column that the model gives to a property.
     pub fn from_property(property: &Property) -> Self {
         Self {

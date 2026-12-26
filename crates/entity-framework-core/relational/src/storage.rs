@@ -565,6 +565,12 @@ pub trait IRelationalProvider: Send + Sync {
     /// there is a table with this name.
     fn table_exists_command(&self, table: &TableName) -> DbCommand;
 
+    /// The value that existing rows get in a new column that can't be null, or
+    /// `None` if only the application can know one for the type of the column.
+    fn default_for_rows(&self, column: &DatabaseColumn) -> Option<DbValue> {
+        Some(column.db_type.default_value())
+    }
+
     /// `EnsureSchemaOperation`: the statement that creates a schema if there is
     /// none, or `None` if the database has no schemas.
     fn create_schema_statement(&self, name: &str) -> Option<String> {

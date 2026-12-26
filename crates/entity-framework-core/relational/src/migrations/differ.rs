@@ -1,8 +1,8 @@
 //! `MigrationsModelDiffer`: the operations that turn the tables of the
 //! migrations into those of the model, and back.
 
-use rustnet_entity_framework_core::{DbType, DbValue};
-use rustnet_system::{DateTime, DateTimeKind, Result};
+use rustnet_entity_framework_core::DbValue;
+use rustnet_system::Result;
 
 use crate::metadata::RelationalModel;
 use crate::migrations::{
@@ -56,8 +56,9 @@ impl<'a> MigrationsModelDiffer<'a> {
     fn up(&self, source: &DatabaseModel, target: &RelationalModel) -> Result<Differences<'a>> {
         let mut target = DatabaseModel::from_operations(&target.create_operations(self.provider));
         let mut up = Differences::new(self.provider, source.clone());
+        up.keep_table_names(&mut target);
         up.ensure_schemas(&target);
-        up.rename_tables(&mut target)?;
+        up.rename_tables(&target)?;
         up.rename_columns(&target)?;
         keep_unknown(&up.model, &mut target);
         up.change_into(&target)?;
@@ -151,24 +152,34 @@ impl<'a> Differences<'a> {
         }
     }
 
-    /// The tables that have another name in `target`.
-    fn rename_tables(&mut self, target: &mut DatabaseModel) -> Result<()> {
-        if !self.provider.sql_generation_helper().are_identifiers_case_sensitive() {
-            // It is the same table, and the database refuses to rename it.
-            for table in &self.model.tables {
-                let is_same = |name: &TableName| *name != table.name && is_same_table(name, &table.name);
-                for other in &mut target.tables {
-                    if is_same(&other.name) {
-                        other.name.clone_from(&table.name);
-                    }
-                    for foreign_key in &mut other.foreign_keys {
-                        if is_same(&foreign_key.principal_table) {
-                            foreign_key.principal_table.clone_from(&table.name);
-                        }
+    /// Gives tables whose names only differ in what the database ignores the
+    /// old name. They are the same ones, and it refuses to rename them.
+    fn keep_table_names(&self, target: &mut DatabaseModel) {
+        if self.provider.sql_generation_helper().are_identifiers_case_sensitive() {
+            return;
+        }
+        let has_schemas = self.provider.create_schema_statement("dbo").is_some();
+        for table in &self.model.tables {
+            let is_same = |name: &TableName| {
+                *name != table.name
+                    && name.name.eq_ignore_ascii_case(&table.name.name)
+                    && (name.schema == table.name.schema || !has_schemas)
+            };
+            for other in &mut target.tables {
+                if is_same(&other.name) {
+                    other.name.clone_from(&table.name);
+                }
+                for foreign_key in &mut other.foreign_keys {
+                    if is_same(&foreign_key.principal_table) {
+                        foreign_key.principal_table.clone_from(&table.name);
                     }
                 }
             }
         }
+    }
+
+    /// The tables that have another name in `target`.
+    fn rename_tables(&mut self, target: &DatabaseModel) -> Result<()> {
         let gone = self.model.tables.iter().filter(|t| target.find_table(&t.name).is_none());
         let mut gone: Vec<_> = gone.cloned().collect();
         let new = target.tables.iter().filter(|t| self.model.find_table(&t.name).is_none());
@@ -284,8 +295,10 @@ impl<'a> Differences<'a> {
         self.drop_indexes_and_constraints(target);
         for (name, column) in self.each(|table| {
             let new = target.find_table(&table.name)?;
-            let names = table.columns.iter().map(|c| c.name.clone());
-            Some(names.filter(|name| new.find_column(name).is_none()).collect())
+            let mut gone: Vec<_> = table.columns.iter().filter(|c| new.find_column(&c.name).is_none()).collect();
+            // The database refuses to drop what a computed column needs.
+            gone.sort_by_key(|c| c.computed_column_sql.is_none());
+            Some(gone.into_iter().map(|c| c.name.clone()).collect())
         }) {
             self.push(MigrationOperation::DropColumn { table: name, name: column });
         }
@@ -459,18 +472,20 @@ impl<'a> Differences<'a> {
     }
 
     fn change_columns(&mut self, table: &DatabaseTable) -> Result<()> {
-        for column in &table.columns {
+        // A computed column needs the others.
+        let (computed, others): (Vec<_>, Vec<_>) = table.columns.iter().partition(|c| c.computed_column_sql.is_some());
+        for column in others.into_iter().chain(computed) {
             let old = self.model.find_table(&table.name).and_then(|t| t.find_column(&column.name)).cloned();
             let mut column = column.clone();
             let table = table.name.clone();
             match old {
                 None => {
-                    self.set_filler(&table, &mut column);
+                    self.set_filler(&mut column);
                     self.push(MigrationOperation::AddColumn { table, column });
                 }
                 Some(old) if !self.is_same_column(&old, &column)? => {
                     if old.is_nullable {
-                        self.set_filler(&table, &mut column);
+                        self.set_filler(&mut column);
                     }
                     self.push(MigrationOperation::AlterColumn { table, column });
                 }
@@ -482,7 +497,7 @@ impl<'a> Differences<'a> {
 
     /// Gives a column that can't be null a default for the rows that have no
     /// value.
-    fn set_filler(&self, table: &TableName, column: &mut DatabaseColumn) {
+    fn set_filler(&self, column: &mut DatabaseColumn) {
         let has_value = column.is_nullable
             || column.is_identity
             || column.default_value.is_some()
@@ -491,20 +506,7 @@ impl<'a> Differences<'a> {
         if has_value {
             return;
         }
-        column.default_value = Some(column.db_type.default_value());
-        if column.db_type == DbType::DateTime {
-            // Some columns only take one kind.
-            let kinds = [DateTimeKind::Unspecified, DateTimeKind::Utc].map(|k| DateTime::default().specify_kind(k));
-            let defaults = kinds.map(|value| Some(DbValue::DateTime(value)));
-            let is_accepted = |default: &Option<DbValue>| {
-                let column = DatabaseColumn { default_value: default.clone(), ..column.clone() };
-                let operation = MigrationOperation::AddColumn { table: table.clone(), column };
-                self.provider.generate_migration(&[operation], &mut self.model.clone()).is_ok()
-            };
-            if let Some(default) = defaults.into_iter().find(is_accepted) {
-                column.default_value = default;
-            }
-        }
+        column.default_value = self.provider.default_for_rows(column);
     }
 
     fn add_constraints(&mut self, table: &DatabaseTable) {
@@ -565,6 +567,8 @@ fn with_name(index: &DatabaseIndex, name: &str) -> DatabaseIndex {
 
 #[cfg(test)]
 mod tests {
+    use rustnet_entity_framework_core::DbType;
+
     use super::*;
     use crate::metadata::tests::Provider;
 
@@ -769,6 +773,33 @@ mod tests {
     }
 
     #[test]
+    fn computed_columns_come_after_what_they_need() -> Result<()> {
+        let table = |columns: &[&str]| {
+            let mut table = DatabaseTable::new("t");
+            for name in columns {
+                let mut column = DatabaseColumn::new(*name, DbType::String, true);
+                column.computed_column_sql = (*name == "full").then(|| "last || '!'".into());
+                table.columns.push(column);
+            }
+            DatabaseModel { tables: vec![table] }
+        };
+        // The table of the down has them in this order.
+        for source in [table(&["id", "full", "last"]), table(&["id", "last", "full"])] {
+            let mut up = Differences::new(&Provider, source.clone());
+            up.change_into(&table(&["id"]))?;
+            let differences = down(&Provider, up, &source)?;
+            let name = |operation: &MigrationOperation| match operation {
+                MigrationOperation::DropColumn { name, .. } => format!("-{name}"),
+                MigrationOperation::AddColumn { column, .. } => format!("+{}", column.name),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(differences.up.iter().map(name).collect::<Vec<_>>(), ["-full", "-last"]);
+            assert_eq!(differences.down.iter().map(name).collect::<Vec<_>>(), ["+last", "+full"]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn any_tables_can_become_any_others_and_back() -> Result<()> {
         let mut numbers = Numbers(0x2545_F491_4F6C_DD1D);
         let (mut renamed, mut altered) = (0, 0);
@@ -776,7 +807,7 @@ mod tests {
             let (source, target) = (random_model(&mut numbers), random_model(&mut numbers));
             let mut up = Differences::new(&Provider, source.clone());
             up.ensure_schemas(&target);
-            up.rename_tables(&mut target.clone())?;
+            up.rename_tables(&target)?;
             up.rename_columns(&target)?;
             up.change_into(&target)?;
             let after = apply(&source, &up.operations);
@@ -789,7 +820,7 @@ mod tests {
 
             // Then there is nothing left to do.
             let mut again = Differences::new(&Provider, after);
-            again.rename_tables(&mut target.clone())?;
+            again.rename_tables(&target)?;
             again.rename_columns(&target)?;
             again.change_into(&target)?;
             assert_eq!(again.operations, []);

@@ -139,8 +139,6 @@ pub use operations::{
 };
 pub use sql::{MigrationCommand, MigrationScript, MigrationsSqlGenerator};
 
-#[cfg(feature = "design")]
-pub(crate) use database_model::mentions_column;
 pub(crate) use migrator::Migrator;
 #[cfg(feature = "design")]
 pub(crate) use migrator::{contains, name, split_id};
