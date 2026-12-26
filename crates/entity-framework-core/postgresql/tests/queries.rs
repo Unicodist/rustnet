@@ -1026,3 +1026,88 @@ async fn column_types_in_projections() -> Result<()> {
     assert_eq!(names, [("b", "b"), ("a", "a")].map(|(a, b)| (a.to_owned(), b.to_owned())));
     Ok(())
 }
+
+/// Values are converted to the type of the column that they are written to, and
+/// never in the time zone of the session.
+#[tokio::test]
+async fn column_types_in_bulk_updates() -> Result<()> {
+    let Some(database) = TempDatabase::create().await else { return Ok(()) };
+    let connection_string = format!("{};Timezone=America/New_York", database.connection_string());
+    let db = Events::new(DbContextOptionsBuilder::new().use_npgsql(connection_string).options())?;
+    db.database().ensure_created_async().await?;
+    let starts = DateTime::new_hms(2024, 1, 2, 5, 0, 0)?;
+    let noon = DateTime::new_hms(2024, 1, 2, 12, 0, 0)?;
+    let utc = |time| DateTime::specify_kind(time, DateTimeKind::Utc);
+    let event = |name: &str| Event {
+        starts,
+        created: utc(noon),
+        name: name.into(),
+        document: "[1]".into(),
+        ..Default::default()
+    };
+    db.events.add_range([event("a"), event("b")])?;
+    db.save_changes_async().await?;
+    db.change_tracker().clear();
+    let sorted = db.events.as_no_tracking().order_by(|e| e.id);
+    let read = || sorted.to_array_async();
+    let versions: Vec<_> = read().await?.iter().map(|e| e.version).collect();
+
+    let first = db.events.where_(|e| e.name.eq("a"));
+    first
+        .execute_update_async(|s| {
+            s.set_property(|e| e.starts, noon)
+                .set_property(|e| e.ends, noon)
+                .set_property(|e| e.created, utc(starts))
+                .set_property(|e| e.short, "abc")
+                .set_property(|e| e.fixed, "x")
+                .set_property(|e| e.document, "[1, 2]")
+        })
+        .await?;
+    let events = read().await?;
+    let event = &events[0];
+    assert_eq!((event.starts, event.ends, event.created), (noon, Some(noon), utc(starts)));
+    assert_eq!((&*event.short, &*event.fixed, &*event.document), ("abc", "x  ", "[1, 2]"));
+    // The system column changes by itself, as in a save.
+    assert_ne!(event.version, versions[0]);
+    assert_eq!(events[1].version, versions[1]);
+
+    // From one type to the other.
+    first
+        .execute_update_async(|s| {
+            s.set_property_with(|e| e.starts, |e| e.created)
+                .set_property_with(|e| e.created, |e| e.starts)
+                .set_property_with(
+                    |e| e.ends,
+                    |e| Expression::<_, Option<DateTime>>::condition(e.name.eq("a"), e.created.to_nullable(), None),
+                )
+                .set_property_with(|e| e.name, |e| e.short + e.document)
+        })
+        .await?;
+    let events = read().await?;
+    let event = &events[0];
+    assert_eq!((event.starts, event.ends, event.created), (starts, Some(starts), utc(noon)));
+    assert_eq!(event.name, "abc[1, 2]");
+    db.events
+        .execute_update_async(|s| {
+            s.set_property_with(|e| e.ends, |e| e.starts.to_nullable())
+                .set_property_with(|e| e.document, |e| Expression::<_, String>::condition(e.id.eq(1), "1", e.document))
+                .set_property_with(|e| e.created, |e| Expression::<_, DateTime>::condition(e.id.eq(1), e.starts, noon))
+        })
+        .await?;
+    let events = read().await?;
+    assert!(events.iter().all(|e| e.ends == Some(starts)));
+    assert_eq!(events.iter().map(|e| e.created).collect::<Vec<_>>(), [utc(starts), utc(noon)]);
+    assert_eq!(events.iter().map(|e| &*e.document).collect::<Vec<_>>(), ["1", "[1]"]);
+
+    let error = db.events.execute_update_async(|s| s.set_property(|e| e.created, noon)).await.unwrap_err();
+    assert!(error.message().contains("only UTC is supported"), "{error}");
+    let error = db.events.execute_update_async(|s| s.set_property(|e| e.short, "long")).await.unwrap_err();
+    assert_eq!(error.sql_state(), Some(PostgresErrorCodes::STRING_DATA_RIGHT_TRUNCATION));
+    // A change of the row that the context doesn't know about.
+    let event = db.events.where_(|e| e.id.eq(1)).single_async().await?;
+    db.events.execute_update_async(|s| s.set_property(|e| e.name, "")).await?;
+    event.write().name = "mine".into();
+    let error = db.save_changes_async().await.unwrap_err();
+    assert!(error.is(&ExceptionKind::DbUpdateConcurrencyException), "{error:?}");
+    Ok(())
+}
