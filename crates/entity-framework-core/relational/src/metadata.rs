@@ -3,10 +3,14 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use rustnet_entity_framework_core::DbType;
-use rustnet_entity_framework_core::metadata::{DeleteBehavior, EntityType, ForeignKey, Model, Property};
+use rustnet_entity_framework_core::metadata::{EntityType, ForeignKey, Model, Property};
+use rustnet_entity_framework_core::{DbType, PropertySet};
 use rustnet_system::{Exception, Result};
 
+use crate::migrations::{
+    DatabaseColumn, DatabaseForeignKey, DatabaseIndex, DatabaseKey, DatabaseModel, DatabaseTable, MigrationOperation,
+    TableName,
+};
 use crate::storage::IRelationalProvider;
 
 /// `IRelationalModel`: the tables that the entity types map to.
@@ -24,6 +28,8 @@ pub struct Table {
     pub(crate) delimited_name: String,
     /// Quoted, by the index of the property.
     pub(crate) columns: Vec<String>,
+    /// Those that nobody can write.
+    pub(crate) system_columns: PropertySet,
     pub(crate) column_types: Arc<[DbType]>,
     /// Has no meaning for a keyless type, which nothing is found in by key.
     pub(crate) select_by_key: Arc<str>,
@@ -90,38 +96,66 @@ impl RelationalModel {
         &self.tables[entity_type.index()]
     }
 
-    /// The statements that create the whole model, without its views: the
-    /// schemas, the tables, each after those that it refers to, and then the indexes.
-    pub(crate) fn create_statements(&self, provider: &dyn IRelationalProvider) -> Vec<String> {
+    /// The statements that create the whole model.
+    pub(crate) fn create_statements(&self, provider: &dyn IRelationalProvider) -> Result<Vec<String>> {
+        let operations = self.create_operations(provider);
+        let script = provider.generate_migration(&operations, &mut DatabaseModel::default())?;
+        Ok(script.commands.into_iter().map(|c| c.text).collect())
+    }
+
+    /// The operations that create the whole model, without its views: the
+    /// schemas, the tables, each after those that it refers to, and then the
+    /// indexes. `DatabaseModel::from_operations` makes a model of them that can
+    /// be compared with the one of the migrations.
+    pub fn create_operations(&self, provider: &dyn IRelationalProvider) -> Vec<MigrationOperation> {
         let order = self.creation_order();
         let mut is_created = vec![false; self.tables.len()];
         let schemas: BTreeSet<_> = order.iter().filter_map(|i| self.tables[*i].entity_type.schema()).collect();
-        let schemas = schemas.into_iter().filter_map(|name| provider.create_schema_statement(name));
-        let mut statements: Vec<_> = schemas.collect();
+        let schemas = schemas.into_iter().map(|name| MigrationOperation::EnsureSchema { name: name.to_owned() });
+        let mut operations: Vec<_> = schemas.collect();
         let mut later = Vec::new();
         // Of constraints per table, and of indexes in the whole database.
         let mut names = HashSet::new();
         for index in &order {
             names.clear();
             is_created[*index] = true;
-            let mut constraints = Vec::new();
+            let mut table = self.tables[*index].create_table(provider);
             for foreign_key in self.foreign_keys.iter().filter(|fk| fk.declaring_entity_type() == *index) {
                 let constraint = self.constraint(foreign_key, provider, &mut names);
-                if is_created[foreign_key.principal_entity_type()] || !provider.supports_add_constraint() {
-                    constraints.push(constraint);
+                if is_created[foreign_key.principal_entity_type()] {
+                    table.foreign_keys.push(constraint);
                 } else {
                     // The tables refer to each other.
-                    later.push(format!("ALTER TABLE {} ADD {constraint};", self.tables[*index].delimited_name));
+                    let table = table.name.clone();
+                    later.push(MigrationOperation::AddForeignKey { table, foreign_key: constraint });
                 }
             }
-            statements.push(self.tables[*index].create_statement(provider, constraints));
+            operations.push(MigrationOperation::CreateTable(table));
         }
-        statements.append(&mut later);
-        names.clear();
+        operations.append(&mut later);
+        // Names of the application stay as they are.
+        let indexes = order.iter().flat_map(|i| self.tables[*i].entity_type.indexes());
+        let mut names: HashSet<_> = indexes.filter_map(|i| Some(i.database_name()?.to_lowercase())).collect();
         for index in order {
-            statements.extend(self.create_indexes(index, provider, &mut names));
+            let table = &self.tables[index];
+            for index in table.entity_type.indexes() {
+                let name = index.database_name().map_or_else(
+                    || {
+                        let name = format!("IX_{}_{}", table.name(), table.column_names(index.properties()).join("_"));
+                        unique_name(&name, provider.max_identifier_length(), &mut names)
+                    },
+                    str::to_owned,
+                );
+                let index = DatabaseIndex {
+                    is_unique: index.is_unique(),
+                    filter: index.filter().map(str::to_owned),
+                    is_descending: index.is_descending().to_vec(),
+                    ..DatabaseIndex::new(name, table.column_names(index.properties()))
+                };
+                operations.push(MigrationOperation::CreateIndex { table: table.table_name(), index });
+            }
         }
-        statements
+        operations
     }
 
     /// The tables, principals first. The order of the model decides where
@@ -149,70 +183,22 @@ impl RelationalModel {
         foreign_key: &ForeignKey,
         provider: &dyn IRelationalProvider,
         names: &mut HashSet<String>,
-    ) -> String {
-        let helper = provider.sql_generation_helper();
+    ) -> DatabaseForeignKey {
         let table = &self.tables[foreign_key.declaring_entity_type()];
         let principal = &self.tables[foreign_key.principal_entity_type()];
+        let columns = table.column_names(foreign_key.properties());
         let name = foreign_key.constraint_name().map_or_else(
             || {
-                let columns = table.column_names(foreign_key.properties());
-                let name = format!("FK_{}_{}_{columns}", table.name(), principal.name());
+                let name = format!("FK_{}_{}_{}", table.name(), principal.name(), columns.join("_"));
                 unique_name(&name, provider.max_identifier_length(), names)
             },
             str::to_owned,
         );
-        let action = match foreign_key.delete_behavior() {
-            DeleteBehavior::Cascade => " ON DELETE CASCADE",
-            DeleteBehavior::SetNull => " ON DELETE SET NULL",
-            DeleteBehavior::Restrict => " ON DELETE RESTRICT",
-            _ => "",
-        };
-        format!(
-            "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}){action}",
-            helper.delimit_identifier(&name),
-            table.delimited_columns(foreign_key.properties()),
-            principal.delimited_name,
-            principal.delimited_columns(foreign_key.principal_properties()),
-        )
-    }
-
-    /// `ForeignKeyIndexConvention`: an index for every foreign key, unless
-    /// there is one that starts with the same columns.
-    fn create_indexes(
-        &self,
-        table: usize,
-        provider: &dyn IRelationalProvider,
-        names: &mut HashSet<String>,
-    ) -> Vec<String> {
-        let foreign_keys = self.foreign_keys.iter().filter(|fk| fk.declaring_entity_type() == table);
-        let wanted: Vec<(&[usize], bool)> = foreign_keys.map(|fk| (fk.properties(), fk.is_unique())).collect();
-        let table = &self.tables[table];
-        let key: Vec<usize> = table.entity_type.key_properties().map(Property::index).collect();
-        // Whether an index can be used instead of another one.
-        let covers = |(index, is_unique): (&[usize], bool), (columns, must_be_unique): (&[usize], bool)| {
-            index.starts_with(columns) && (!must_be_unique || is_unique && index.len() == columns.len())
-        };
-        let mut statements = Vec::new();
-        for (position, index) in wanted.iter().enumerate() {
-            let is_covered = wanted.iter().enumerate().any(|(other, candidate)| {
-                // Of two that are the same, the first one stays.
-                other != position && covers(*candidate, *index) && (other < position || !covers(*index, *candidate))
-            });
-            if is_covered || covers((&key, true), *index) {
-                continue;
-            }
-            let (columns, is_unique) = *index;
-            let name = format!("IX_{}_{}", table.name(), table.column_names(columns));
-            let name = unique_name(&name, provider.max_identifier_length(), names);
-            statements.push(format!(
-                "CREATE {}INDEX {} ON {} ({});",
-                if is_unique { "UNIQUE " } else { "" },
-                provider.sql_generation_helper().delimit_identifier(&name),
-                table.delimited_name,
-                table.delimited_columns(columns),
-            ));
+        let principal_columns = principal.column_names(foreign_key.principal_properties());
+        DatabaseForeignKey {
+            on_delete: foreign_key.delete_behavior().into(),
+            ..DatabaseForeignKey::new(name, columns, principal.table_name(), principal_columns)
         }
-        statements
     }
 }
 
@@ -264,6 +250,12 @@ impl Table {
         }
         Self {
             entity_type: entity_type.clone(),
+            system_columns: entity_type
+                .properties()
+                .iter()
+                .filter(|p| provider.is_system_column(p))
+                .map(Property::index)
+                .collect(),
             column_types: entity_type.properties().iter().map(Property::db_type).collect(),
             select_by_key: (select_by_key + ";").into(),
             delimited_name,
@@ -286,46 +278,32 @@ impl Table {
         format!("PK_{}", self.name())
     }
 
-    fn delimited_columns(&self, properties: &[usize]) -> String {
-        properties.iter().map(|p| self.columns[*p].as_str()).collect::<Vec<_>>().join(", ")
+    fn table_name(&self) -> TableName {
+        TableName { name: self.name().to_owned(), schema: self.entity_type.schema().map(str::to_owned) }
     }
 
-    /// The names of columns as they are part of the names of constraints.
-    fn column_names(&self, properties: &[usize]) -> String {
-        let names = properties.iter().map(|p| self.entity_type.properties()[*p].column_name());
-        names.collect::<Vec<_>>().join("_")
+    /// The names of the columns of some properties.
+    fn column_names(&self, properties: &[usize]) -> Vec<String> {
+        properties.iter().map(|p| self.entity_type.properties()[*p].column_name().to_owned()).collect()
     }
 
-    fn create_statement(&self, provider: &dyn IRelationalProvider, constraints: Vec<String>) -> String {
-        let helper = provider.sql_generation_helper();
+    /// The table without its foreign keys and indexes.
+    fn create_table(&self, provider: &dyn IRelationalProvider) -> DatabaseTable {
         let entity_type = &*self.entity_type;
         let key = entity_type.key_properties();
-        let constraint = helper.delimit_identifier(&self.primary_key_name());
-        let is_inline = key.len() == 1 && provider.is_primary_key_inline();
-
         // The columns of the key come first, as in .NET.
         let others = entity_type.properties().iter().filter(|p| !p.is_primary_key());
-        let mut lines: Vec<String> = key
-            .clone()
-            .chain(others)
-            .filter(|p| !provider.is_system_column(p))
-            .map(|property| {
-                let store_type = property.column_type().map_or_else(|| provider.store_type(property), str::to_owned);
-                let nullability = if provider.is_column_nullable(property) { "NULL" } else { "NOT NULL" };
-                let mut line = format!("    {} {store_type} {nullability}", self.columns[property.index()]);
-                if is_inline && property.is_primary_key() {
-                    line.push_str(&format!(" CONSTRAINT {constraint} PRIMARY KEY"));
-                }
-                line.push_str(provider.identity_clause(self, property));
-                line
-            })
-            .collect();
-        if !is_inline && !entity_type.is_keyless() {
-            let columns: Vec<_> = key.map(|p| self.columns[p.index()].as_str()).collect();
-            lines.push(format!("    CONSTRAINT {constraint} PRIMARY KEY ({})", columns.join(", ")));
-        }
-        lines.extend(constraints.iter().map(|c| format!("    {c}")));
-        format!("CREATE TABLE {} (\n{}\n);", self.delimited_name, lines.join(",\n"))
+        let columns = key.clone().chain(others).filter(|p| !provider.is_system_column(p));
+        let columns = columns.map(|property| DatabaseColumn {
+            is_nullable: provider.is_column_nullable(property),
+            is_identity: provider.is_identity(entity_type, property),
+            ..DatabaseColumn::from_property(property)
+        });
+        let primary_key = (!entity_type.is_keyless()).then(|| DatabaseKey {
+            name: self.primary_key_name(),
+            columns: key.map(|p| p.column_name().to_owned()).collect(),
+        });
+        DatabaseTable { columns: columns.collect(), primary_key, ..DatabaseTable::new(self.table_name()) }
     }
 }
 
@@ -340,6 +318,7 @@ mod tests {
 
     use super::*;
     use crate::SqlExpression;
+    use crate::migrations::{MigrationScript, MigrationsLock, MigrationsSqlGenerator};
     use crate::storage::{DbCommand, DbConnection, ISqlGenerationHelper, MethodArgument};
 
     #[derive(Entity)]
@@ -395,8 +374,26 @@ mod tests {
             1
         }
 
-        fn identity_clause(&self, _: &Table, _: &Property) -> &str {
-            ""
+        fn is_identity(&self, _: &EntityType, _: &Property) -> bool {
+            false
+        }
+
+        fn generate_migration(
+            &self,
+            operations: &[MigrationOperation],
+            _: &mut DatabaseModel,
+        ) -> Result<MigrationScript> {
+            let mut sql = MigrationsSqlGenerator::new(self);
+            operations.iter().try_for_each(|o| sql.generate(o))?;
+            Ok(sql.into_script())
+        }
+
+        fn migrations_lock(&self) -> MigrationsLock {
+            unreachable!()
+        }
+
+        fn table_exists_command(&self, _: &TableName) -> DbCommand {
+            unreachable!()
         }
 
         fn has_tables_command(&self) -> DbCommand {
@@ -437,7 +434,7 @@ mod tests {
         builder.entity::<Book>().has_key(|b| b.id).to_table("books");
         builder.entity::<Author>().to_table("authors");
         let model = RelationalModel::new(&builder.finalize_model()?, &Provider)?;
-        let statements = model.create_statements(&Provider);
+        let statements = model.create_statements(&Provider)?;
         assert_eq!(statements.len(), 5, "{statements:#?}");
         assert!(statements[0].starts_with("CREATE TABLE \"books\"") && !statements[0].contains("FOREIGN KEY"));
         assert!(statements[1].contains(

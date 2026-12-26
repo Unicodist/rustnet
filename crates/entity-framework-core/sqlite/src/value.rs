@@ -76,7 +76,7 @@ pub(crate) fn append_literal(sql: &mut String, value: &DbValue) -> Result<()> {
         ValueRef::Real(v) if v.is_infinite() => sql.push_str(if v > 0.0 { "9e999" } else { "-9e999" }),
         ValueRef::Real(v) => sql.push_str(&format!("{v:?}")),
         // SQL ends at a null character.
-        ValueRef::Text(v) if v.contains(&0) => sql.push_str(&format!("CAST(X'{}' AS TEXT)", hex(v))),
+        ValueRef::Text(v) if v.contains(&0) => sql.push_str(&format!("(CAST(X'{}' AS TEXT))", hex(v))),
         ValueRef::Text(v) => {
             sql.push('\'');
             sql.push_str(&String::from_utf8_lossy(v).replace('\'', "''"));

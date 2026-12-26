@@ -253,6 +253,10 @@ impl Store {
                 Some(DbValue::Binary(self.row_version.to_be_bytes().to_vec()))
             }
             DbType::Guid => Some(DbValue::Guid(Guid::create_version7())),
+            // Calculated by an expression that only a database knows.
+            DbType::String if property.is_primary_key() && property.default_value_sql().is_some() => {
+                Some(DbValue::String(Guid::new_guid().to_string()))
+            }
             db_type if db_type.is_integer() => Some(self.next_integer(entity_type, property)?),
             _ => None,
         })
@@ -264,7 +268,16 @@ impl Store {
     fn generate_values(&mut self, entry: &UpdateEntry) -> Result<Vec<(usize, DbValue)>> {
         let mut values = Vec::new();
         for property in entry.entity_type().properties().iter().filter(|p| entry.is_store_generated(p)) {
+            let default = property.default_value().filter(|_| entry.entity_state() == EntityState::Added);
+            if let Some(value) = default {
+                values.push((property.index(), value.clone()));
+                continue;
+            }
             let is_version = property.value_generated().for_update();
+            // Only a database can calculate it. A key needs some value.
+            if property.default_value_sql().is_some() && !is_version && !property.is_primary_key() {
+                continue;
+            }
             if is_version && !property.is_concurrency_token() {
                 continue;
             }

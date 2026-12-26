@@ -52,6 +52,7 @@
 //! | `context.Blogs.FromSql($"SELECT * FROM blogs WHERE url = {url}")` | [`context.blogs.from_sql(sql!("SELECT * FROM blogs WHERE url = {url}"))`](RelationalQueryableExtensions::from_sql) |
 //! | `context.Database.ExecuteSqlAsync($"...")` | [`context.database().execute_sql_async(sql!("..."))`](RelationalDatabaseFacadeExtensions::execute_sql_async) |
 //! | `context.Database.SqlQuery<int>($"...")` | [`context.database().sql_query::<i32>(sql!("..."))`](RelationalDatabaseFacadeExtensions::sql_query) |
+//! | `context.Database.MigrateAsync()` | [`context.database().migrate_async()`](RelationalDatabaseFacadeExtensions::migrate_async), see [`migrations`] |
 //! | `context.Database.GenerateCreateScript()` | [`context.database().generate_create_script()?`](RelationalDatabaseFacadeExtensions::generate_create_script) |
 //!
 //! ## How values are stored
@@ -72,8 +73,8 @@
 //! An integer key gets its value from SQLite (`AUTOINCREMENT`), unless it is
 //! set. SQLite generates no other values: a `#[timestamp]` or
 //! `#[database_generated(...)]` column is left out of the `INSERT` and read
-//! back, so the table needs a default value for it that
-//! `ensure_created_async` can't declare yet. SQLite reads it back before an
+//! back, so the column needs a default value (`has_default_value_sql`) or a
+//! trigger. SQLite reads it back before an
 //! `AFTER` trigger runs, so a value that such a trigger sets isn't seen.
 //!
 //! ## Queries
@@ -105,6 +106,25 @@
 //! - `execute_sql_async` returns 0 for statements other than `INSERT`,
 //!   `UPDATE` and `DELETE`, where .NET returns -1.
 //!
+//! ## Migrations
+//!
+//! SQLite can only add, rename and drop columns. For every other change of a
+//! table, such as [`alter_column`](migrations::MigrationBuilder::alter_column)
+//! or [`add_foreign_key`](migrations::MigrationBuilder::add_foreign_key), a
+//! migration makes a new table, copies the rows and deletes the old table.
+//!
+//! - The new table has what the migrations describe. Triggers, and columns that
+//!   were added with [`sql`](migrations::MigrationBuilder::sql), are lost: make
+//!   them again after the change.
+//! - Changes that follow each other share one new table.
+//! - Foreign keys aren't enforced meanwhile. At the end, the migration fails if
+//!   it leaves more rows without their parent than there were before.
+//! - It needs a transaction of its own, so it is an error in one that the
+//!   application has started.
+//! - If the application is killed while it migrates, SQLite reverts what it
+//!   did. Only a migration with a `sql(...).suppress_transaction()` can leave a
+//!   row in the table `__EFMigrationsLock`, which has to be deleted then.
+//!
 //! ## Several connections
 //!
 //! - One connection writes at a time. Others wait for it, up to the
@@ -125,8 +145,7 @@
 //! - Deleting a database in memory that another connection shares drops its
 //!   tables.
 //! - Not implemented yet: `|DataDirectory|` in the connection string,
-//!   encryption, and what the core lacks, such as migrations. See
-//!   `ROADMAP.md`.
+//!   encryption, and what the core lacks. See `ROADMAP.md`.
 //!
 //! ## The SQLite library
 //!
@@ -139,6 +158,7 @@
 mod connection;
 mod connection_string;
 mod exception;
+mod migrations_sql;
 mod pool;
 mod provider;
 mod query;
@@ -157,8 +177,11 @@ use rustnet_extensions_dependency_injection_abstractions::ServiceCollection;
 pub use connection::SqliteConnection;
 pub use connection_string::{SqliteCacheMode, SqliteConnectionStringBuilder, SqliteOpenMode};
 pub use exception::SqliteExceptionExtensions;
+pub use migrations_sql::SqliteMigrationBuilderExtensions;
+pub use rustnet_entity_framework_core_relational::migrations;
 pub use rustnet_entity_framework_core_relational::{RelationalDatabaseFacadeExtensions, RelationalQueryableExtensions};
 
+use migrations::{MigrationsAssembly, TableName};
 use provider::{Source, SqliteProvider};
 
 /// `SqliteDbContextOptionsBuilder`
@@ -181,6 +204,21 @@ impl SqliteDbContextOptionsBuilder {
     /// token between statements in any case.
     pub fn max_batch_size(&mut self, size: usize) -> &mut Self {
         self.options.max_batch_size = Some(size);
+        self
+    }
+
+    /// `MigrationsAssembly(name)`: a function that returns the
+    /// [`migrations`] of the context. It is only called when
+    /// they are needed.
+    pub fn migrations_assembly(&mut self, migrations: MigrationsAssembly) -> &mut Self {
+        self.options.migrations_assembly = Some(migrations);
+        self
+    }
+
+    /// `MigrationsHistoryTable(name)`: the table that lists the applied
+    /// migrations, instead of `__EFMigrationsHistory`.
+    pub fn migrations_history_table(&mut self, name: impl Into<TableName>) -> &mut Self {
+        self.options.migrations_history_table = Some(name.into());
         self
     }
 }

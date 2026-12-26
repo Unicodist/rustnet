@@ -7,6 +7,7 @@ use std::sync::Arc;
 use rustnet_system::{Exception, Result};
 
 use crate::entity::{Entity, MemberSelection, Tracked};
+use crate::metadata::index::{self, IndexBuilder, IndexDraft};
 use crate::metadata::relationships::{self, Relationship, RelationshipDraft};
 use crate::metadata::{
     CollectionNavigationBuilder, DeleteBehavior, EntityDefinition, EntityType, ForeignKey, Model, Navigation, Property,
@@ -14,7 +15,7 @@ use crate::metadata::{
 };
 use crate::navigation::{AnyTracked, Collection, NavigationExpression, Reference};
 use crate::query::MemberExpression;
-use crate::value::{DbType, DbValue, PropertyValue};
+use crate::value::{DbType, DbValue, IntoPropertyValue, PropertyValue};
 
 /// `ModelBuilder`: configures the entity types of a context. The context's
 /// `on_model_creating` gets it after the attributes of the types are applied,
@@ -67,6 +68,7 @@ pub(super) struct EntityDraft {
     /// Empty for no key.
     key: Option<Vec<usize>>,
     properties: Vec<PropertyDraft>,
+    indexes: Vec<IndexDraft>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -79,6 +81,9 @@ struct PropertyDraft {
     column_type: Option<String>,
     value_generated: Option<ValueGenerated>,
     is_concurrency_token: Option<bool>,
+    default_value: Option<DbValue>,
+    default_value_sql: Option<String>,
+    sentinel: Option<DbValue>,
 }
 
 impl ModelBuilder {
@@ -125,6 +130,7 @@ impl ModelBuilder {
             is_view: false,
             key: None,
             properties: vec![PropertyDraft::default(); definition.properties.len()],
+            indexes: definition.indexes.iter().map(IndexDraft::from).collect(),
             definition,
         });
         let index = self.entities.len() - 1;
@@ -149,8 +155,10 @@ impl ModelBuilder {
         let mut entity_types = Vec::with_capacity(self.entities.len());
         let drafts = self.entities.into_iter().zip(keys).zip(is_foreign_key);
         let mut navigations = Vec::with_capacity(drafts.len());
+        let mut uniqueness = Vec::with_capacity(drafts.len());
         for (index, ((draft, key), is_foreign_key)) in drafts.enumerate() {
             navigations.push(draft.definition.navigations.clone());
+            uniqueness.push(draft.indexes.iter().map(IndexDraft::uniqueness).collect::<Vec<_>>());
             entity_types.push(draft.finish(index, key, &is_foreign_key)?);
         }
         let foreign_keys = relationships.into_iter().enumerate().map(|(index, relationship)| {
@@ -189,6 +197,9 @@ impl ModelBuilder {
                 }
             }
             entity_types[entity].principal_count = principals.into_iter().filter(|p| *p).count();
+        }
+        for (entity_type, uniqueness) in entity_types.iter_mut().zip(&uniqueness) {
+            index::add_foreign_key_indexes(entity_type, uniqueness);
         }
         for (entity, definitions) in navigations.into_iter().enumerate() {
             let finished = definitions.into_iter().enumerate().map(|(index, definition)| {
@@ -247,6 +258,7 @@ impl EntityDraft {
         for (index, (definition, draft)) in self.definition.properties.iter().zip(self.properties).enumerate() {
             properties.push(draft.finish(name, index, definition, &key, is_foreign_key[index])?);
         }
+        let indexes = self.indexes.into_iter().map(|i| i.finish(name, &properties)).collect::<Result<_>>()?;
         Ok(EntityType {
             name,
             full_name: self.full_name,
@@ -271,6 +283,7 @@ impl EntityDraft {
             referencing_foreign_keys: Vec::new(),
             principal_count: 0,
             navigations: Vec::new(),
+            indexes,
         })
     }
 
@@ -346,8 +359,14 @@ impl PropertyDraft {
             && key.len() == 1
             && (definition.db_type == DbType::Guid
                 || (definition.db_type.is_integer() && definition.db_type != DbType::Byte));
-        let default_generation = if generated_by_convention { ValueGenerated::OnAdd } else { ValueGenerated::Never };
+        // RelationalValueGenerationConvention: the database has a value.
+        let has_default = self.default_value.is_some() || self.default_value_sql.is_some();
+        let is_generated = generated_by_convention || has_default;
+        let default_generation = if is_generated { ValueGenerated::OnAdd } else { ValueGenerated::Never };
         let is_required = self.is_required.unwrap_or(definition.is_required);
+        // With `true` as the default, `false` is the value that someone has set.
+        let is_true = self.default_value == Some(DbValue::Boolean(true)) && !definition.type_is_nullable;
+        let sentinel = self.sentinel.or_else(|| is_true.then_some(DbValue::Boolean(true)));
         Ok(Property {
             name,
             index,
@@ -364,6 +383,9 @@ impl PropertyDraft {
             scale: if self.precision.is_some() { self.scale } else { definition.scale },
             column_name: self.column_name.unwrap_or_else(|| definition.column.unwrap_or(name).to_owned()),
             column_type: self.column_type.or_else(|| definition.column_type.map(str::to_owned)),
+            default_value: self.default_value,
+            default_value_sql: self.default_value_sql,
+            sentinel,
         })
     }
 }
@@ -424,6 +446,47 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
     ) -> PropertyBuilder<'_, P> {
         let draft = &mut self.draft().properties[property(T::properties()).index()];
         PropertyBuilder { draft, _property: PhantomData }
+    }
+
+    /// `HasIndex(b => b.Url)`: configures an index. Return a tuple for an index
+    /// of several columns: `|p| (p.blog_id, p.published)`. Every foreign key has
+    /// one without this.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{Entity, ModelBuilder};
+    ///
+    /// #[derive(Entity)]
+    /// struct Blog {
+    ///     blog_id: i32,
+    ///     url: String,
+    ///     rating: i32,
+    /// }
+    ///
+    /// let mut model = ModelBuilder::new();
+    /// model.entity_with::<Blog>(|blog| {
+    ///     blog.has_index(|b| b.url).is_unique(true);
+    ///     blog.has_index(|b| (b.rating, b.url)).is_descending([true, false]);
+    /// });
+    /// # assert_eq!(model.finalize_model()?.find_entity_type::<Blog>().unwrap().indexes().len(), 2);
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    ///
+    /// Calling it again for the same columns goes on with the same index. The
+    /// attribute `#[index(url, is_unique = true)]` on the struct does the same.
+    pub fn has_index<S: MemberSelection<T>>(&mut self, columns: impl FnOnce(T::Properties) -> S) -> IndexBuilder<'_> {
+        let columns = columns(T::properties()).indexes();
+        IndexBuilder::new(&mut self.draft().indexes, columns, None)
+    }
+
+    /// `HasIndex(b => b.Url, name)`: configures an index with this name, so that
+    /// there can be several for the same columns.
+    pub fn has_index_with_name<S: MemberSelection<T>>(
+        &mut self,
+        columns: impl FnOnce(T::Properties) -> S,
+        name: impl Into<String>,
+    ) -> IndexBuilder<'_> {
+        let columns = columns(T::properties()).indexes();
+        IndexBuilder::new(&mut self.draft().indexes, columns, Some(name.into()))
     }
 
     /// `HasOne(p => p.Blog)`: configures the relationship of a
@@ -536,6 +599,51 @@ impl<P: PropertyValue> PropertyBuilder<'_, P> {
     /// `HasColumnType(name)`, for example `varchar(200)`
     pub fn has_column_type(&mut self, name: impl Into<String>) -> &mut Self {
         self.draft.column_type = Some(name.into());
+        self
+    }
+
+    /// `HasDefaultValue(value)`: the value that the database gives to the column
+    /// of a new row if the entity has none: if the property is still `None`, or
+    /// for other types their default, such as `0`. After it is saved, the entity
+    /// has the value.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::{Entity, ModelBuilder};
+    /// # #[derive(Entity)]
+    /// # struct Blog { blog_id: i32, rating: i32, is_public: bool }
+    /// # let mut model = ModelBuilder::new();
+    /// model.entity_with::<Blog>(|blog| {
+    ///     blog.property(|b| b.rating).has_default_value(3); // instead of 0
+    ///     blog.property(|b| b.is_public).has_default_value(true); // see below
+    /// });
+    /// ```
+    ///
+    /// So nobody can save the default of the type: a `rating` of 0 becomes 3.
+    /// Use an `Option`, or [`has_sentinel`](Self::has_sentinel), if it has a
+    /// meaning. For a `bool` whose default is `true` there is no such problem:
+    /// `false` is saved.
+    pub fn has_default_value(&mut self, value: impl IntoPropertyValue<P>) -> &mut Self {
+        self.draft.default_value = Some(value.into_property_value());
+        self.draft.default_value_sql = None;
+        self
+    }
+
+    /// `HasDefaultValueSql(sql)`: like
+    /// [`has_default_value`](Self::has_default_value) with an expression that
+    /// the database calculates for every row, for example `CURRENT_TIMESTAMP`.
+    ///
+    /// The text is part of the SQL, so it must never contain input of users. The
+    /// in-memory database ignores it.
+    pub fn has_default_value_sql(&mut self, sql: impl Into<String>) -> &mut Self {
+        self.draft.default_value_sql = Some(sql.into());
+        self.draft.default_value = None;
+        self
+    }
+
+    /// `HasSentinel(value)`: the value that means that the property isn't set,
+    /// so that the database generates one, instead of the default of the type.
+    pub fn has_sentinel(&mut self, value: impl IntoPropertyValue<P>) -> &mut Self {
+        self.draft.sentinel = Some(value.into_property_value());
         self
     }
 

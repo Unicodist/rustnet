@@ -235,3 +235,80 @@ fn precision() -> Result<()> {
     assert_eq!(read(&model), [(Some(5), None), (Some(9), None), (Some(3), None), (Some(10), Some(4))]);
     Ok(())
 }
+
+#[derive(Entity)]
+#[allow(clippy::duplicated_attributes)]
+#[index(url, is_unique = true, name = "by_url")]
+#[index(rating, r#type, is_descending(false, true))]
+#[index(rating, all_descending = true, name = "best")]
+struct Site {
+    id: i32,
+    url: String,
+    rating: i32,
+    r#type: u8,
+    is_public: bool,
+    note: Option<String>,
+}
+
+#[test]
+fn indexes() -> Result<()> {
+    let model = build(|m| {
+        m.entity_with::<Site>(|site| {
+            // The same index as that of the attribute.
+            site.has_index(|s| (s.rating, s.r#type)).has_filter("rating > 0").has_database_name("rated");
+            site.has_index(|s| s.note).is_descending([false]);
+        });
+    })?;
+    let indexes = model.find_entity_type::<Site>().unwrap().indexes();
+    let found: Vec<_> = indexes
+        .iter()
+        .map(|i| (i.properties(), i.is_unique(), i.database_name(), i.filter(), i.is_descending()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (&[1][..], true, Some("by_url"), None, &[][..]),
+            (&[2, 3], false, Some("rated"), Some("rating > 0"), &[false, true]),
+            (&[2], false, Some("best"), None, &[true]),
+            (&[5], false, None, None, &[]),
+        ]
+    );
+
+    let error = build(|m| {
+        m.entity::<Site>().has_index(|s| (s.url, s.url));
+    });
+    assert!(error.unwrap_err().message().contains("because they contain a duplicate: 'url'"));
+    let error = build(|m| {
+        m.entity::<Site>().has_index(|s| s.url).is_descending([true, false]);
+    });
+    assert!(error.unwrap_err().message().contains("2 values were provided, but the index has 1 properties"));
+    Ok(())
+}
+
+#[test]
+fn default_values() -> Result<()> {
+    let model = build(|m| {
+        m.entity_with::<Site>(|site| {
+            site.property(|s| s.rating).has_default_value(3).has_sentinel(-1);
+            site.property(|s| s.is_public).has_default_value(true);
+            site.property(|s| s.note).has_default_value("none");
+            site.property(|s| s.url).has_default_value_sql("'a' || 'b'");
+            site.property(|s| s.r#type).has_default_value(1).value_generated_never();
+        });
+    })?;
+    let site = model.find_entity_type::<Site>().unwrap();
+    let property = |name| site.find_property(name).unwrap();
+    assert_eq!(property("rating").default_value(), Some(&DbValue::Int32(3)));
+    assert_eq!(property("rating").value_generated(), ValueGenerated::OnAdd);
+    assert!(property("rating").is_unset(&DbValue::Int32(-1)) && !property("rating").is_unset(&DbValue::Int32(0)));
+    // `false` has been set, so that it is saved.
+    assert!(
+        property("is_public").is_unset(&true.to_db_value()) && !property("is_public").is_unset(&false.to_db_value())
+    );
+    assert_eq!(property("note").default_value(), Some(&DbValue::String("none".into())));
+    assert!(property("note").is_unset(&DbValue::Null) && !property("note").is_unset(&DbValue::String(String::new())));
+    assert_eq!(property("url").default_value_sql(), Some("'a' || 'b'"));
+    assert!(property("url").has_default_value() && !property("id").has_default_value());
+    assert_eq!(property("type").value_generated(), ValueGenerated::Never);
+    Ok(())
+}

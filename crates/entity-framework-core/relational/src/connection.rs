@@ -443,6 +443,11 @@ impl Drop for TransactionScope {
 }
 
 impl RelationalConnection {
+    /// Runs statements outside of a transaction without waiting for them.
+    pub(crate) fn post_commands(&self, commands: Vec<DbCommand>) {
+        self.db.post(self.batch(commands, BatchKind::Update, None));
+    }
+
     fn post(&self, text: &str, kind: BatchKind, id: TransactionId) {
         self.db.post(self.batch(vec![DbCommand::new(text)], kind, Some(id)));
     }

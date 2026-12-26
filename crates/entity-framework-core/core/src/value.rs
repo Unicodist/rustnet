@@ -60,6 +60,25 @@ impl DbType {
         self.integer_range().is_some()
     }
 
+    /// `default` of the type.
+    pub(crate) fn default_value(self) -> DbValue {
+        match self {
+            Self::Boolean => DbValue::Boolean(false),
+            Self::Single => DbValue::Single(0.0),
+            Self::Double => DbValue::Double(0.0),
+            Self::Decimal => DbValue::Decimal(Decimal::ZERO),
+            Self::String => DbValue::String(String::new()),
+            Self::Binary => DbValue::Binary(Vec::new()),
+            Self::Guid => DbValue::Guid(Guid::default()),
+            Self::DateTime => DbValue::DateTime(DateTime::default()),
+            Self::DateTimeOffset => DbValue::DateTimeOffset(DateTimeOffset::default()),
+            Self::Date => DbValue::Date(DateOnly::default()),
+            Self::Time => DbValue::Time(TimeOnly::default()),
+            Self::TimeSpan => DbValue::TimeSpan(TimeSpan::default()),
+            _ => DbValue::from_integer(0, self).expect("the others are integers, which have a zero"),
+        }
+    }
+
     fn integer_range(self) -> Option<(i128, i128)> {
         Some(match self {
             Self::SByte => (i8::MIN.into(), i8::MAX.into()),
@@ -580,6 +599,38 @@ impl<T: PropertyValue> PropertyValue for Option<T> {
     }
 }
 
+/// A value for a property of type `T`: the type itself, a value for an
+/// `Option` of it, or a `&str` for a `String`.
+#[diagnostic::on_unimplemented(message = "`{Self}` can't be used as the value of a `{T}`")]
+pub trait IntoPropertyValue<T> {
+    /// The value to store.
+    fn into_property_value(self) -> DbValue;
+}
+
+impl<T: PropertyValue> IntoPropertyValue<T> for T {
+    fn into_property_value(self) -> DbValue {
+        self.to_db_value()
+    }
+}
+
+impl<T: PropertyValue> IntoPropertyValue<Option<T>> for T {
+    fn into_property_value(self) -> DbValue {
+        self.to_db_value()
+    }
+}
+
+impl IntoPropertyValue<String> for &str {
+    fn into_property_value(self) -> DbValue {
+        DbValue::String(self.to_owned())
+    }
+}
+
+impl IntoPropertyValue<Option<String>> for &str {
+    fn into_property_value(self) -> DbValue {
+        DbValue::String(self.to_owned())
+    }
+}
+
 /// The primary key passed to `find_async`: one value, or a tuple in the order
 /// of the key's properties for a composite key.
 ///
@@ -617,6 +668,12 @@ impl<T: PropertyValue> KeyPart for T {
 impl KeyPart for &str {
     fn into_db_value(self) -> DbValue {
         DbValue::String(self.to_owned())
+    }
+}
+
+impl KeyPart for Option<&str> {
+    fn into_db_value(self) -> DbValue {
+        self.map_or(DbValue::Null, |text| DbValue::String(text.to_owned()))
     }
 }
 

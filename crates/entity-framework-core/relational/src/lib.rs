@@ -10,6 +10,7 @@
 //! [`RelationalDatabaseProvider`] in its `use_*` method. This crate then
 //!
 //! - maps entity types to tables ([`metadata`]) and creates them,
+//! - changes the tables with [`migrations`],
 //! - turns queries into `SELECT`, `UPDATE` and `DELETE` statements that treat
 //!   null like C#, and runs SQL of the application,
 //! - turns changes into `INSERT`, `UPDATE` and `DELETE` statements that check
@@ -28,6 +29,7 @@ mod connection_string;
 mod database;
 mod facade;
 pub mod metadata;
+pub mod migrations;
 mod query;
 mod sql;
 pub mod storage;

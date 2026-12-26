@@ -784,3 +784,62 @@ async fn bulk_updates_change_versions() -> Result<()> {
     assert!(db.blogs.as_no_tracking().single_async().await?.blog_id >= 3);
     Ok(())
 }
+
+#[derive(Debug, Entity, Default)]
+struct Coupon {
+    #[key]
+    code: String,
+    text: String,
+    #[timestamp]
+    version: u32,
+}
+
+#[derive(Debug, Entity, Default)]
+struct Seat {
+    #[key]
+    tenant: i32,
+    #[key]
+    number: i32,
+}
+
+#[derive(DbContext)]
+struct Coupons {
+    context: DbContext,
+    seats: DbSet<Seat>,
+    coupons: DbSet<Coupon>,
+}
+
+impl Coupons {
+    fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+        model.entity::<Coupon>().property(|c| c.code).has_default_value_sql("random_text()");
+        model.entity::<Coupon>().property(|c| c.version).has_default_value(1u32);
+        model.entity::<Seat>().property(|s| s.tenant).has_default_value(7);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn defaults_of_the_database() -> Result<()> {
+    let root = InMemoryDatabaseRoot::new();
+    let context = || {
+        let mut options = DbContextOptionsBuilder::new();
+        Coupons::new(options.use_in_memory_database_with("test", |o| o.database_root(&root)).options())
+    };
+    let db = context()?;
+    let coupon = db.coupons.add(Coupon::default())?.entity();
+    db.save_changes_async().await?;
+    assert!(!coupon.read().code.is_empty());
+    assert_eq!(coupon.read().version, 1);
+
+    db.seats.add_range([1, 2].map(|number| Seat { number, ..Default::default() }))?;
+    db.save_changes_async().await?;
+    assert_eq!(db.seats.count_where_async(|s| s.tenant.eq(7)).await?, 2);
+
+    let other = context()?;
+    other.coupons.single_async().await?.write().text = "other".into();
+    other.save_changes_async().await?;
+    coupon.write().text = "mine".into();
+    let error = db.save_changes_async().await.unwrap_err();
+    assert!(error.is(&ExceptionKind::DbUpdateConcurrencyException), "{error}");
+    Ok(())
+}

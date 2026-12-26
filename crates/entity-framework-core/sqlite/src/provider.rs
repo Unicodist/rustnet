@@ -6,12 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::ffi::SQLITE_CANTOPEN;
-use rustnet_entity_framework_core::metadata::Property;
+use rustnet_entity_framework_core::metadata::{EntityType, Property};
 use rustnet_entity_framework_core::query::{BinaryOperator, Method};
 use rustnet_entity_framework_core::storage::DatabaseFuture;
 use rustnet_entity_framework_core::{CoreOptions, DbType, DbValue};
 use rustnet_entity_framework_core_relational::SqlExpression;
-use rustnet_entity_framework_core_relational::metadata::{RelationalModel, Table};
+use rustnet_entity_framework_core_relational::metadata::RelationalModel;
+use rustnet_entity_framework_core_relational::migrations::{
+    DatabaseColumn, DatabaseModel, MigrationOperation, MigrationScript, MigrationsLock, TableName,
+};
 use rustnet_entity_framework_core_relational::storage::{
     BatchKind, DbBatch, DbCommand, DbConnection, IRelationalProvider, ISqlGenerationHelper, MethodArgument,
     TransactionId,
@@ -23,6 +26,7 @@ use rustnet_threading::CancellationToken;
 use crate::connection::SqliteConnection;
 use crate::connection_string::{SqliteCacheMode, SqliteConnectionStringBuilder, SqliteOpenMode};
 use crate::exception::SqliteExceptionExtensions;
+use crate::migrations_sql;
 use crate::pool::{self, Database};
 use crate::query::{translate_binary, translate_method};
 use crate::value::append_literal;
@@ -63,13 +67,8 @@ impl ISqlGenerationHelper for SqliteSqlGenerationHelper {
     }
 }
 
-/// Whether SQLite hands out the values of a key.
-fn is_autoincrement(table: &Table, property: &Property) -> bool {
-    property.is_primary_key() && table.entity_type().key_properties().len() == 1 && is_generated_integer(property)
-}
-
 fn is_generated_integer(property: &Property) -> bool {
-    property.value_generated().for_add() && property.db_type().is_integer()
+    property.value_generated().for_add() && property.db_type().is_integer() && !property.has_default_value()
 }
 
 /// Whether a column of this type stores texts that are numbers as numbers: the
@@ -209,16 +208,38 @@ impl IRelationalProvider for SqliteProvider {
         Ok(())
     }
 
-    fn supports_add_constraint(&self) -> bool {
-        false
-    }
-
     fn is_primary_key_inline(&self) -> bool {
         true
     }
 
-    fn identity_clause(&self, table: &Table, property: &Property) -> &str {
-        if is_autoincrement(table, property) { " AUTOINCREMENT" } else { "" }
+    fn is_identity(&self, entity_type: &EntityType, property: &Property) -> bool {
+        property.is_primary_key() && entity_type.key_properties().len() == 1 && is_generated_integer(property)
+    }
+
+    fn identity_clause(&self, _: &DatabaseColumn) -> &'static str {
+        " AUTOINCREMENT"
+    }
+
+    fn generate_migration(
+        &self,
+        operations: &[MigrationOperation],
+        model: &mut DatabaseModel,
+    ) -> Result<MigrationScript> {
+        migrations_sql::generate(self, operations, model, self.settings()?.foreign_keys.unwrap_or(true))
+    }
+
+    fn migrations_lock(&self) -> MigrationsLock {
+        migrations_sql::migrations_lock()
+    }
+
+    fn table_exists_command(&self, table: &TableName) -> DbCommand {
+        DbCommand {
+            parameters: vec![DbValue::String(table.name.clone())],
+            columns: Arc::new([DbType::Boolean]),
+            ..DbCommand::new(
+                "SELECT EXISTS (SELECT 1 FROM \"sqlite_master\" WHERE \"type\" = 'table' AND \"name\" = @p0);",
+            )
+        }
     }
 
     fn has_tables_command(&self) -> DbCommand {

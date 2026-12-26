@@ -56,6 +56,7 @@
 //! | `context.Blogs.FromSql($"SELECT * FROM blogs WHERE url = {url}")` | [`context.blogs.from_sql(sql!("SELECT * FROM blogs WHERE url = {url}"))`](RelationalQueryableExtensions::from_sql) |
 //! | `context.Database.ExecuteSqlAsync($"...")` | [`context.database().execute_sql_async(sql!("..."))`](RelationalDatabaseFacadeExtensions::execute_sql_async) |
 //! | `context.Database.SqlQuery<int>($"...")` | [`context.database().sql_query::<i32>(sql!("..."))`](RelationalDatabaseFacadeExtensions::sql_query) |
+//! | `context.Database.MigrateAsync()` | [`context.database().migrate_async()`](RelationalDatabaseFacadeExtensions::migrate_async), see [`migrations`] |
 //! | `[Timestamp] public uint Version { get; set; }` | `#[timestamp] version: u32`, the system column `xmin` |
 //!
 //! ## Types
@@ -145,8 +146,8 @@
 //! - Connections are used by contexts. There is no `NpgsqlCommand` and no
 //!   `NpgsqlDataSource`.
 //! - Not implemented yet: several hosts, Kerberos, `.pgpass`, enums, arrays,
-//!   ranges and JSON types, `ILIKE`, and what the core lacks, such as
-//!   migrations. See `ROADMAP.md`.
+//!   ranges and JSON types, `ILIKE`, and what the core lacks. See
+//!   `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -156,6 +157,7 @@ mod connection_string;
 mod connector;
 mod error_codes;
 mod exception;
+mod migrations_sql;
 mod pool;
 mod provider;
 mod query;
@@ -176,8 +178,11 @@ pub use connection::NpgsqlConnection;
 pub use connection_string::{ChannelBinding, NpgsqlConnectionStringBuilder, SslMode};
 pub use error_codes::PostgresErrorCodes;
 pub use exception::PostgresExceptionExtensions;
+pub use migrations_sql::NpgsqlMigrationBuilderExtensions;
+pub use rustnet_entity_framework_core_relational::migrations;
 pub use rustnet_entity_framework_core_relational::{RelationalDatabaseFacadeExtensions, RelationalQueryableExtensions};
 
+use migrations::{MigrationsAssembly, TableName};
 use provider::{NpgsqlProvider, Source};
 
 /// `NpgsqlDbContextOptionsBuilder`
@@ -199,6 +204,21 @@ impl NpgsqlDbContextOptionsBuilder {
     /// `MaxBatchSize(size)`: how many statements of a save are sent at once.
     pub fn max_batch_size(&mut self, size: usize) -> &mut Self {
         self.options.max_batch_size = Some(size);
+        self
+    }
+
+    /// `MigrationsAssembly(name)`: a function that returns the
+    /// [`migrations`] of the context. It is only called when
+    /// they are needed.
+    pub fn migrations_assembly(&mut self, migrations: MigrationsAssembly) -> &mut Self {
+        self.options.migrations_assembly = Some(migrations);
+        self
+    }
+
+    /// `MigrationsHistoryTable(name, schema)`: the table that lists the applied
+    /// migrations, instead of `__EFMigrationsHistory`.
+    pub fn migrations_history_table(&mut self, name: impl Into<TableName>) -> &mut Self {
+        self.options.migrations_history_table = Some(name.into());
         self
     }
 

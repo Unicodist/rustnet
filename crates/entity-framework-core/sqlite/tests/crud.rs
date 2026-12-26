@@ -420,3 +420,63 @@ async fn values_that_do_not_fit_name_the_property() -> Result<()> {
     assert!(db.blogs.find_async(1).await.unwrap_err().message().contains("'Blog.rating'"));
     Ok(())
 }
+
+#[derive(Debug, Entity, Default)]
+struct Owner {
+    id: Guid,
+    name: String,
+    #[concurrency_check]
+    created: String,
+    pets: Collection<Pet>,
+}
+
+#[derive(Debug, Entity, Default)]
+struct Pet {
+    id: i32,
+    owner_id: Guid,
+    owner: Reference<Owner>,
+}
+
+#[derive(DbContext)]
+struct Defaults {
+    context: DbContext,
+    owners: DbSet<Owner>,
+    pets: DbSet<Pet>,
+}
+
+impl Defaults {
+    fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+        model.entity_with::<Owner>(|owner| {
+            owner.property(|o| o.id).has_default_value_sql("'00000000-0000-0000-0000-00000000000A'");
+            owner.property(|o| o.created).has_default_value_sql("'now' || 1");
+        });
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn defaults_of_the_database() -> Result<()> {
+    let database = TempDatabase::new();
+    let db = Defaults::new(database.options())?;
+    db.database().ensure_created_async().await?;
+
+    // The database makes the key, also for what refers to it.
+    let pet = db.pets.add(Pet { owner: Owner { name: "a".into(), ..Default::default() }.into(), ..Default::default() });
+    let pet = pet?.entity();
+    assert_eq!(pet.read().owner_id, Guid::default());
+    db.save_changes_async().await?;
+    let id = Guid::parse("00000000-0000-0000-0000-00000000000a")?;
+    let owner = db.owners.single_async().await?;
+    assert_eq!((pet.read().owner_id, owner.read().id, owner.read().created.clone()), (id, id, "now1".into()));
+
+    // What replaces a row doesn't keep its values.
+    owner.write().created = "long ago".into();
+    db.save_changes_async().await?;
+    db.pets.remove(&pet)?;
+    db.owners.remove(&owner)?;
+    let new = db.owners.add(Owner { id, name: "b".into(), ..Default::default() })?.entity();
+    db.save_changes_async().await?;
+    assert_eq!(new.read().created, "now1");
+    assert_eq!(db.owners.as_no_tracking().single_async().await?.created, "now1");
+    Ok(())
+}

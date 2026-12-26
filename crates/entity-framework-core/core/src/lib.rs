@@ -57,6 +57,9 @@
 //! | `modelBuilder.Entity<Blog>().HasMany(b => b.Posts).WithOne(p => p.Blog)` | `model.entity::<Blog>().has_many(\|b\| b.posts).with_one(\|p\| p.blog)` |
 //! | `db.Blogs.Include(b => b.Posts).ThenInclude(p => p.Author)` | [`db.blogs.include(\|b\| b.posts).then_include(\|p\| p.author)`](Queryable::include) |
 //! | `context.Entry(blog).Collection(b => b.Posts).LoadAsync()` | [`context.entry(&blog)?.collection(\|b\| b.posts).load_async()`](change_tracking::NavigationEntry::load_async) |
+//! | `[Index(nameof(Url), IsUnique = true)]`, `.HasIndex(b => b.Url).IsUnique()` | `#[index(url, is_unique = true)]`, [`.has_index(\|b\| b.url).is_unique(true)`](metadata::EntityTypeBuilder::has_index) |
+//! | `.Property(b => b.Rating).HasDefaultValue(3)` | [`.property(\|b\| b.rating).has_default_value(3)`](metadata::PropertyBuilder::has_default_value) |
+//! | `context.Database.MigrateAsync()` | `context.database().migrate_async()`, see the module `migrations` of the provider |
 //! | `context.SaveChangesAsync()` | [`save_changes_async`](DbContext::save_changes_async) |
 //! | `blog.Url = "..."` | `blog.write().url = ...`; see [`Tracked`] |
 //! | `context.Entry(blog).Property(b => b.Url).IsModified = true` | `context.entry(&blog)?.property(\|b\| b.url).set_is_modified(true)?` |
@@ -259,8 +262,8 @@
 //!   expressions of a query (`p.blog.url`; use a join), `union` and other set
 //!   operations, many-to-many relationships without an entity for the join
 //!   table, filters in `include`, alternate keys, value converters, shadow
-//!   properties, inheritance, owned types, interceptors and migrations. See
-//!   `ROADMAP.md`.
+//!   properties, inheritance, owned types, interceptors, and generating migrations
+//!   from the model. See `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -298,7 +301,7 @@ pub use query::{
 pub use raw_sql::{FormattableSql, SqlParameters};
 pub use service_collection::{EntityFrameworkServiceCollectionExtensions, IDbContextFactory};
 pub use set::DbSet;
-pub use value::{DbType, DbValue, KeyValues, PropertyValue};
+pub use value::{DbType, DbValue, IntoPropertyValue, KeyValues, PropertyValue};
 
 pub(crate) use storage::UpdateEntry;
 

@@ -530,7 +530,8 @@ pub mod microsoft {
     /// `services.add_db_context::<T>(...)`. Database providers are features,
     /// `efcore-sqlite`, `efcore-postgresql` and `efcore-in-memory`; their
     /// `use_*` methods are re-exported here, as .NET puts
-    /// `UseInMemoryDatabase` in this namespace.
+    /// `UseInMemoryDatabase` in this namespace. With a SQL database, there is
+    /// also the module `migrations`, `Microsoft.EntityFrameworkCore.Migrations`.
     #[cfg(feature = "efcore")]
     pub mod entity_framework_core {
         pub use rustnet_entity_framework_core::*;
@@ -765,7 +766,7 @@ pub mod prelude {
     };
     #[cfg(feature = "efcore-postgresql")]
     pub use crate::microsoft::entity_framework_core::{
-        NpgsqlDbContextOptionsExtensions, NpgsqlServiceCollectionExtensions,
+        NpgsqlDbContextOptionsExtensions, NpgsqlMigrationBuilderExtensions, NpgsqlServiceCollectionExtensions,
     };
     #[cfg(any(feature = "efcore-sqlite", feature = "efcore-postgresql"))]
     pub use crate::microsoft::entity_framework_core::{
@@ -773,7 +774,7 @@ pub mod prelude {
     };
     #[cfg(feature = "efcore-sqlite")]
     pub use crate::microsoft::entity_framework_core::{
-        SqliteDbContextOptionsExtensions, SqliteServiceCollectionExtensions,
+        SqliteDbContextOptionsExtensions, SqliteMigrationBuilderExtensions, SqliteServiceCollectionExtensions,
     };
     #[cfg(feature = "configuration-command-line")]
     pub use crate::microsoft::extensions::configuration::CommandLineConfigurationExtensions;

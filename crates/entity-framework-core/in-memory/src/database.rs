@@ -80,6 +80,9 @@ impl IDatabase for InMemoryDatabase {
         if !property.db_type().is_integer() {
             return Ok(None);
         }
+        if let Some(default) = property.default_value() {
+            return Ok(Some(default.clone()));
+        }
         self.store.lock().next_integer(entity_type, property).map(Some)
     }
 
