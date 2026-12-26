@@ -195,7 +195,7 @@ fn split<'a>(sql: &'a str, name: &str) -> Vec<(bool, &'a str)> {
 }
 
 /// Whether an expression contains a column.
-pub(super) fn mentions_column(sql: &str, name: &str) -> bool {
+pub(crate) fn mentions_column(sql: &str, name: &str) -> bool {
     split(sql, name).iter().any(|(is_column, _)| *is_column)
 }
 

@@ -242,13 +242,12 @@ fn add_migration(args: &AddMigrationArgs) -> CliResult {
     let result = project.execute("migrations add", request)?;
     let known: Vec<_> = array(&result["migrations"]).iter().filter_map(Value::as_str).collect();
     let directory = match &args.output_dir {
-        Some(directory) => project.directory.join(directory),
-        None => {
-            let files = MigrationFile::find_all(&project.source)?;
-            let last = known.last().and_then(|id| files.into_iter().find(|f| f.id == *id));
-            last.and_then(|f| f.path.parent().map(Path::to_path_buf))
-                .unwrap_or_else(|| project.source.join("migrations"))
-        }
+        Some(directory) => project.output_directory(directory)?,
+        // Only one that this command has made.
+        None => match known.last().map(|id| project.find_migration(id)).transpose()?.flatten() {
+            Some((module, _)) => module.directory,
+            None => project.source.join("migrations"),
+        },
     };
     let module = ModuleFile::open(&directory)?;
     if let Some(file) = module.migrations.iter().find(|f| !known.contains(&f.id.as_str())) {
@@ -269,7 +268,7 @@ fn add_migration(args: &AddMigrationArgs) -> CliResult {
     let module = ModuleFile::open(&directory)?;
     module.write(&project)?;
 
-    let warnings = array(&result["warnings"]).iter().map(|w| format!("The database can't do all of this: {}", text(w)));
+    let warnings = array(&result["warnings"]).iter().map(|w| text(w).to_owned());
     let destructive = (result["isDestructive"] == true).then(|| {
         "An operation was scaffolded that may result in the loss of data. Please review the migration for accuracy."
             .to_owned()
@@ -308,6 +307,12 @@ fn add_migration(args: &AddMigrationArgs) -> CliResult {
              options.use_sqlite_with(connection_string, |o| o.migrations_assembly({module_path}::all))\n",
             project.display(&directory),
         );
+        if !known.is_empty() {
+            report!(
+                "The context has older migrations elsewhere. It needs them too, so move them into this directory, a \
+                 file for each, or return them together with those of '{module_path}::all()'.\n"
+            );
+        }
     }
     report!("Done. To undo this action, use 'rustnet ef migrations remove'.");
     Ok(0)
@@ -338,6 +343,13 @@ fn list_migrations(args: &ListMigrationsArgs) -> CliResult {
 
 fn remove_migration(args: &RemoveMigrationArgs) -> CliResult {
     let project = Project::open(&args.project)?;
+    if args.force {
+        // Before anything changes in the database.
+        let result = project.execute("migrations list", json!({ "noConnect": true }))?;
+        if let Some(last) = array(&result["migrations"]).last() {
+            project.require_migration(text(&last["id"]))?;
+        }
+    }
     let result = project.execute("migrations remove", json!({ "force": args.force }))?;
     if let Some(error) = result["error"].as_str() {
         report!(
@@ -346,19 +358,9 @@ fn remove_migration(args: &RemoveMigrationArgs) -> CliResult {
         );
     }
     let id = text(&result["id"]);
-    let file = MigrationFile::find_all(&project.source)?.into_iter().find(|f| f.id == id);
-    let Some(file) = file else {
-        return Err(CliError::new(format!(
-            "no file with the migration '{id}' was found in '{}'. Remove it by hand, also from the function that \
-             returns the migrations.",
-            project.display(&project.source)
-        )));
-    };
-    // Before anything is deleted.
-    let directory = file.path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    ModuleFile::open(&directory)?;
+    let (module, file) = project.require_migration(id)?;
     std::fs::remove_file(&file.path).map_err(|e| CliError::io(format_args!("delete {}", file.path.display()), &e))?;
-    ModuleFile::open(&directory)?.write(&project)?;
+    ModuleFile::open(&module.directory)?.write(&project)?;
     if args.json {
         print_json(&json!({ "migrationId": id, "migrationFile": file.path.to_string_lossy() }));
     } else {
@@ -597,7 +599,8 @@ impl<'a> Project<'a> {
             return Ok(executable);
         }
         let mut build = self.toolchain.cargo("build");
-        build.arg("--manifest-path").arg(&self.startup_manifest);
+        // A workspace can have others that are built by default.
+        build.arg("--manifest-path").arg(&self.startup_manifest).args(["--package", text(&self.startup_id)]);
         build.args(["--features", &format!("{}/{FEATURE}", self.startup_dependency)]);
         match &self.args.bin {
             Some(bin) => build.args(["--bin", bin]),
@@ -702,9 +705,48 @@ impl<'a> Project<'a> {
         path.strip_prefix(&self.directory).unwrap_or(path).display().to_string()
     }
 
+    /// `--output-dir`: a directory that can be a module of the project.
+    fn output_directory(&self, directory: &Path) -> CliResult<PathBuf> {
+        let directory: PathBuf =
+            self.directory.join(directory).components().filter(|c| *c != Component::CurDir).collect();
+        let is_module = |component: Component<'_>| {
+            let name = component.as_os_str().to_str().unwrap_or_default();
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let relative = directory.strip_prefix(&self.source).unwrap_or(Path::new(""));
+        if relative.as_os_str().is_empty() || !relative.components().all(is_module) {
+            return Err(CliError::new(format!(
+                "the migrations can't be in '{}'. They are a module of the project, so choose a directory in 'src' \
+                 with letters, digits and '_' in its name, such as 'src/data/migrations'.",
+                self.display(&directory)
+            )));
+        }
+        Ok(directory)
+    }
+
+    /// The file with a migration, in a directory that this command has made.
+    fn find_migration(&self, id: &str) -> CliResult<Option<(ModuleFile, MigrationFile)>> {
+        for module in ModuleFile::find_all(&self.source)? {
+            if let Some(file) = module.migrations.iter().find(|f| f.id == id).cloned() {
+                return Ok(Some((module, file)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn require_migration(&self, id: &str) -> CliResult<(ModuleFile, MigrationFile)> {
+        self.find_migration(id)?.ok_or_else(|| {
+            CliError::new(format!(
+                "no file of the migration '{id}' was found in a directory that `rustnet ef` has made. Remove it by \
+                 hand, also from the function that returns the migrations."
+            ))
+        })
+    }
+
     /// `crate::data::migrations` for `src/data/migrations`.
     fn module_path(&self, directory: &Path) -> String {
-        let relative = directory.strip_prefix(&self.source).unwrap_or(Path::new("migrations"));
+        let relative = directory.strip_prefix(&self.source).unwrap_or(directory);
         let names = relative.components().filter_map(|component| match component {
             Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
             _ => None,
@@ -764,16 +806,27 @@ struct MigrationFile {
 }
 
 impl MigrationFile {
-    fn parse(path: &Path, code: &str) -> Option<Self> {
+    /// `None` if the code has no migration.
+    fn parse(path: &Path, code: &str) -> CliResult<Option<Self>> {
         let is_name = |c: char| c.is_alphanumeric() || c == '_';
-        let rest = code.split_once("Migration for ")?.1.trim_start();
+        let mut found = code.lines().filter_map(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("impl ")?.split_once("Migration for ").map(|(_, rest)| (line, rest.trim_start()))
+        });
+        let Some((line, rest)) = found.next() else { return Ok(None) };
+        if found.next().is_some() {
+            return Err(CliError::new(format!(
+                "'{}' has more than one migration. Give each one a file of its own.",
+                path.display()
+            )));
+        }
         let struct_name = rest[..rest.find(|c| !is_name(c)).unwrap_or(rest.len())].to_owned();
-        let mut texts = code.split('"');
-        let id = texts.find(|text| {
+        let start = line.as_ptr() as usize - code.as_ptr() as usize;
+        let id = code[start..].split('"').find(|text| {
             let time = text.split_once('_').map_or("", |(time, _)| time);
             time.len() == 14 && time.bytes().all(|b| b.is_ascii_digit()) && !text.contains('\n')
-        })?;
-        Some(Self { path: path.to_path_buf(), id: id.to_owned(), struct_name })
+        });
+        Ok(id.map(|id| Self { path: path.to_path_buf(), id: id.to_owned(), struct_name }))
     }
 
     fn module(&self) -> String {
@@ -782,21 +835,13 @@ impl MigrationFile {
 
     /// Those in a directory, by their ids.
     fn find(directory: &Path) -> CliResult<Vec<Self>> {
-        let mut found: Vec<_> = read_directory(directory)?
-            .into_iter()
-            .filter(|path| path.extension().is_some_and(|e| e == "rs"))
-            .filter_map(|path| Self::parse(&path, &std::fs::read_to_string(&path).ok()?))
-            .collect();
-        found.sort_by(|a, b| (&a.id, &a.path).cmp(&(&b.id, &b.path)));
-        Ok(found)
-    }
-
-    /// Those in a directory and the directories in it.
-    fn find_all(directory: &Path) -> CliResult<Vec<Self>> {
-        let mut found = Self::find(directory)?;
-        for path in read_directory(directory)?.iter().filter(|path| path.is_dir() && !path.is_symlink()) {
-            found.extend(Self::find_all(path)?);
+        let mut found = Vec::new();
+        for path in read_directory(directory)?.iter().filter(|path| path.extension().is_some_and(|e| e == "rs")) {
+            let code =
+                std::fs::read_to_string(path).map_err(|e| CliError::io(format_args!("read {}", path.display()), &e))?;
+            found.extend(Self::parse(path, &code)?);
         }
+        found.sort_by(|a, b| (&a.id, &a.path).cmp(&(&b.id, &b.path)));
         Ok(found)
     }
 }
@@ -811,9 +856,19 @@ fn read_directory(directory: &Path) -> CliResult<Vec<PathBuf>> {
     }
 }
 
+/// Whether this command has written a `mod.rs`, or `None` if there is none.
+fn is_generated(path: &Path) -> CliResult<Option<bool>> {
+    match std::fs::read(path) {
+        Ok(code) => Ok(Some(code.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&code).starts_with(GENERATED.as_bytes()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(CliError::io(format_args!("read {}", path.display()), &e)),
+    }
+}
+
 /// The `mod.rs` that lists the migrations of a directory. .NET finds them by
 /// itself.
 struct ModuleFile {
+    directory: PathBuf,
     path: PathBuf,
     exists: bool,
     migrations: Vec<MigrationFile>,
@@ -823,15 +878,34 @@ impl ModuleFile {
     /// Fails if somebody else has written it.
     fn open(directory: &Path) -> CliResult<Self> {
         let path = directory.join("mod.rs");
-        let code = std::fs::read_to_string(&path).ok();
-        if code.as_ref().is_some_and(|code| !code.trim_start_matches('\u{feff}').starts_with(GENERATED)) {
+        let is_generated = is_generated(&path)?;
+        let other = directory.with_extension("rs");
+        let foreign = match is_generated {
+            Some(true) => None,
+            Some(false) => Some(&path),
+            None => Some(&other).filter(|other| other.is_file()),
+        };
+        if let Some(foreign) = foreign {
             return Err(CliError::new(format!(
                 "'{}' was not generated by `rustnet ef`, so it can't be changed. Migrations need a directory of their \
                  own: move them, or choose another one with '--output-dir'.",
-                path.display()
+                foreign.display()
             )));
         }
-        Ok(Self { path, exists: code.is_some(), migrations: MigrationFile::find(directory)? })
+        let migrations = MigrationFile::find(directory)?;
+        Ok(Self { directory: directory.to_path_buf(), path, exists: is_generated.is_some(), migrations })
+    }
+
+    /// The generated ones in a directory and the directories in it.
+    fn find_all(directory: &Path) -> CliResult<Vec<Self>> {
+        let mut found = Vec::new();
+        if is_generated(&directory.join("mod.rs"))? == Some(true) {
+            found.push(Self::open(directory)?);
+        }
+        for path in read_directory(directory)?.iter().filter(|path| path.is_dir() && !path.is_symlink()) {
+            found.extend(Self::find_all(path)?);
+        }
+        Ok(found)
     }
 
     fn write(&self, project: &Project<'_>) -> CliResult<()> {
@@ -881,54 +955,73 @@ impl Migration for AddRating {
 }
 "#;
 
-    #[test]
-    fn migrations_are_found_by_their_code() {
+    /// Files in a new directory.
+    fn directory(files: &[(&str, &str)]) -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
-        let write = |path: &str, code: &str| {
+        for (path, code) in files {
             let path = directory.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, code).unwrap();
-        };
-        write("data/m20270102030405_add_rating.rs", MIGRATION);
-        write(
-            "data/a.rs",
-            &MIGRATION.replace("20270102030405_add rating", "20260102030405_First").replace("AddR", "R"),
-        );
-        write("data/notes.txt", MIGRATION);
-        write("main.rs", "fn main() { println!(\"20270102030405_x\"); }");
-        write("other.rs", "impl Migration for Steps { fn id(&self) -> &str { self.0 } }");
+        }
+        directory
+    }
 
-        let found = MigrationFile::find_all(directory.path()).unwrap();
-        let found: Vec<_> = found.iter().map(|f| (f.module(), f.id.as_str(), f.struct_name.as_str())).collect();
+    #[test]
+    fn migrations_are_found_by_their_code() {
+        let other = MIGRATION
+            .replace("20270102030405_add rating", "20260102030405_First")
+            .replace("AddR", "R")
+            .replace("\nimpl", "/// Migration for \"20250102030405_ratings\"\nimpl");
+        let directory = directory(&[
+            ("data/steps/mod.rs", GENERATED),
+            ("data/steps/m20270102030405_add_rating.rs", MIGRATION),
+            ("data/steps/a.rs", &other),
+            ("data/steps/b.rs", "impl Migration for Steps { fn id(&self) -> &str { self.0 } }"),
+            ("data/steps/notes.txt", MIGRATION),
+            // Not made by the command, so it isn't touched.
+            ("main.rs", MIGRATION),
+            ("own/mod.rs", MIGRATION),
+        ]);
+        let modules = ModuleFile::find_all(directory.path()).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].directory, directory.path().join("data").join("steps"));
+        let found = modules[0].migrations.iter().map(|f| (f.module(), f.id.as_str(), f.struct_name.as_str()));
         assert_eq!(
-            found,
+            found.collect::<Vec<_>>(),
             [
                 ("a".to_owned(), "20260102030405_First", "Rating"),
                 ("m20270102030405_add_rating".to_owned(), "20270102030405_add rating", "AddRating")
             ]
         );
-        assert!(MigrationFile::find_all(&directory.path().join("nothing")).unwrap().is_empty());
+        assert!(ModuleFile::find_all(&directory.path().join("nothing")).unwrap().is_empty());
+        let error = MigrationFile::parse(Path::new("a.rs"), &MIGRATION.repeat(2)).unwrap_err();
+        assert!(error.to_string().contains("more than one migration"), "{error}");
     }
 
     #[test]
     fn module_files() {
-        let directory = tempfile::tempdir().unwrap();
-        let module = ModuleFile::open(directory.path()).unwrap();
+        let directory = directory(&[("other.rs", "")]);
+        let migrations = directory.path().join("migrations");
+        std::fs::create_dir(&migrations).unwrap();
+        let module = ModuleFile::open(&migrations).unwrap();
         assert!(!module.exists);
         assert!(module.code("rustnet").ends_with("Vec<Box<dyn Migration>> {\n    vec![]\n}\n"));
         std::fs::write(&module.path, module.code("rn")).unwrap();
-        std::fs::write(directory.path().join("m1.rs"), MIGRATION).unwrap();
+        std::fs::write(migrations.join("m1.rs"), MIGRATION).unwrap();
 
-        let module = ModuleFile::open(directory.path()).unwrap();
+        let module = ModuleFile::open(&migrations).unwrap();
         assert!(module.exists);
         let code = module.code("rn");
         assert!(code.contains("use rn::microsoft::"), "{code}");
         assert!(code.contains("mod m1;\n"), "{code}");
         assert!(code.contains("\n        Box::new(m1::AddRating),\n    ]\n}\n"), "{code}");
 
+        // Written by hand.
         std::fs::write(&module.path, "mod m1;").unwrap();
-        let error = ModuleFile::open(directory.path()).err().unwrap();
-        assert!(error.to_string().contains("was not generated by"), "{error}");
+        for path in [migrations, directory.path().join("other")] {
+            let error = ModuleFile::open(&path).err().unwrap();
+            assert!(error.to_string().contains("was not generated by"), "{error}");
+        }
     }
 
     #[test]

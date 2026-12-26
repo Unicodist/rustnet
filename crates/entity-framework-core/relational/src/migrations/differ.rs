@@ -99,7 +99,13 @@ fn keep_unknown(source: &DatabaseModel, target: &mut DatabaseModel) {
             }
         }
         for foreign_key in &mut table.foreign_keys {
-            if let Some(old) = old.foreign_keys.iter().find(|f| f.name == foreign_key.name) {
+            // Its name contains those of the table and the columns, which may be
+            // new.
+            let is_same = |f: &&DatabaseForeignKey| {
+                (&f.columns, &f.principal_table, &f.principal_columns)
+                    == (&foreign_key.columns, &foreign_key.principal_table, &foreign_key.principal_columns)
+            };
+            if let Some(old) = old.foreign_keys.iter().find(is_same) {
                 foreign_key.on_update = old.on_update;
             }
         }
@@ -730,6 +736,36 @@ mod tests {
             model.apply(operation);
         }
         model
+    }
+
+    #[test]
+    fn a_renamed_foreign_key_keeps_its_action() -> Result<()> {
+        use crate::migrations::ReferentialAction;
+
+        let table = |column: &str| {
+            let mut table = DatabaseTable::new("posts");
+            table.columns.push(DatabaseColumn::new("id", DbType::Int32, false));
+            table.columns.push(DatabaseColumn::new(column, DbType::Int32, false));
+            table.primary_key = Some(DatabaseKey { name: "PK".into(), columns: vec!["id".into()] });
+            let (columns, principal) = (vec![column.to_owned()], vec!["id".to_owned()]);
+            table.foreign_keys.push(DatabaseForeignKey::new(
+                format!("FK_{column}"),
+                columns,
+                "posts".into(),
+                principal,
+            ));
+            table
+        };
+        let mut source = DatabaseModel { tables: vec![table("parent_id")] };
+        source.tables[0].foreign_keys[0].on_update = ReferentialAction::Cascade;
+        let mut target = DatabaseModel { tables: vec![table("above_id")] };
+        let mut up = Differences::new(&Provider, source);
+        up.rename_columns(&target)?;
+        keep_unknown(&up.model, &mut target);
+        up.change_into(&target)?;
+        let foreign_key = &up.model.tables[0].foreign_keys[0];
+        assert_eq!((foreign_key.name.as_str(), foreign_key.on_update), ("FK_above_id", ReferentialAction::Cascade));
+        Ok(())
     }
 
     #[test]

@@ -359,6 +359,9 @@ fn main() -> Result<()> {
     let output = fail(&["ef", "migrations", "list", "-p", "Shop"]);
     assert!(output.contains("More than one DbContext was found"), "{output}");
 
+    let output = fail(&with(&["migrations", "add", "First", "-o", "Data/Migrations"]));
+    assert!(output.contains("such as 'src/data/migrations'"), "{output}");
+
     // The first migration, which nobody uses yet.
     let (stdout, stderr) = succeed(&with(&["migrations", "add", "InitialCreate"]));
     assert!(stdout.starts_with("Added src") && stdout.ends_with("_initial_create.rs\n"), "{stdout}");

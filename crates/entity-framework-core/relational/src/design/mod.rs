@@ -16,7 +16,7 @@ use crate::connection::RelationalConnection;
 use crate::database::RelationalDatabase;
 use crate::migrations::{
     DatabaseModel, INITIAL_DATABASE, MigrationDifferences, MigrationOperation, MigrationsModelDiffer, Migrator,
-    contains, name, split_id,
+    contains, mentions_column, name, split_id,
 };
 
 use code_generator::{MigrationsCodeGenerator, snake_case, struct_name};
@@ -180,11 +180,12 @@ fn add_migration(database: &RelationalDatabase, migrator: &Migrator<'_>, argumen
     if migration.eq_ignore_ascii_case("migration") {
         return Err(Exception::invalid_operation("You cannot add a migration with the name 'Migration'."));
     }
-    let is_allowed = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.');
+    // Rust only allows other letters in the names of structs, not of files.
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.');
     let struct_name = struct_name(migration).filter(|_| migration.chars().all(is_allowed));
     let struct_name = struct_name.ok_or_else(|| {
         Exception::invalid_operation(format!(
-            "'{migration}' can't be the name of a migration. Use letters and digits, as in 'AddBlogRating'."
+            "'{migration}' can't be the name of a migration. Use letters from A to Z and digits, as in 'AddBlogRating'."
         ))
     })?;
     let ids = migrator.ids();
@@ -194,6 +195,13 @@ fn add_migration(database: &RelationalDatabase, migrator: &Migrator<'_>, argumen
         return Err(Exception::invalid_operation(format!("The name '{migration}' is used by an existing migration.")));
     }
     let id = format!("{}_{migration}", next_timestamp(DateTime::utc_now(), ids.last())?);
+    if let Some(last) = ids.last().filter(|last| **last >= id) {
+        return Err(Exception::invalid_operation(format!(
+            "A new migration has to come after '{last}', the last one, but ids are in alphabetical order. Give that \
+             one an id that starts with a time, such as '20270131120000_{}'.",
+            name(last)
+        )));
+    }
 
     let provider = &*database.connection.provider;
     let source = migrator.all_applied()?;
@@ -203,10 +211,10 @@ fn add_migration(database: &RelationalDatabase, migrator: &Migrator<'_>, argumen
     let code = MigrationsCodeGenerator::generate(root, &id, &struct_name, &differences)?;
     // What the database can't do is better known now.
     let mut model = source.clone();
-    let mut warnings = Vec::new();
+    let mut warnings = broken_columns(&source, &differences.up);
     for operations in [&differences.up, &differences.down] {
         if let Err(error) = provider.generate_migration(operations, &mut model) {
-            warnings.push(error.message().to_owned());
+            warnings.push(format!("The database can't do all of this: {}", error.message()));
             break;
         }
     }
@@ -251,6 +259,27 @@ fn renames(differences: &MigrationDifferences) -> Vec<String> {
         _ => None,
     });
     renames.collect()
+}
+
+/// The computed columns that use a column which is dropped. The model doesn't
+/// have the expressions, so only the user can change them.
+fn broken_columns(source: &DatabaseModel, operations: &[MigrationOperation]) -> Vec<String> {
+    let mut model = source.clone();
+    let mut warnings = Vec::new();
+    for operation in operations {
+        model.apply(operation);
+        let MigrationOperation::DropColumn { table, name } = operation else { continue };
+        let columns = model.find_table(table).into_iter().flat_map(|t| &t.columns);
+        let broken = columns.filter(|c| c.computed_column_sql.as_ref().is_some_and(|sql| mentions_column(sql, name)));
+        warnings.extend(broken.map(|column| {
+            format!(
+                "The database computes the column '{}' of the table '{}' with the column '{name}', which this \
+                 migration drops. Drop or change the computed column before that.",
+                column.name, table.name
+            )
+        }));
+    }
+    warnings
 }
 
 /// `MigrationOperation.IsDestructiveChange`
@@ -351,6 +380,21 @@ mod tests {
         // An id without a time.
         assert_eq!(next("a")?, "20270131235959");
         Ok(())
+    }
+
+    #[test]
+    fn computed_columns_without_their_columns() {
+        let mut migration = MigrationBuilder::new("test");
+        migration.create_table("t", |table| {
+            table.column::<String>("first");
+            table.column::<String>("last");
+            table.column::<String>("full").computed_column_sql("first || last", true);
+        });
+        let source = DatabaseModel::from_operations(migration.operations());
+        let drop = |name: &str| MigrationOperation::DropColumn { table: "t".into(), name: name.into() };
+        let warnings = broken_columns(&source, &[drop("last")]);
+        assert!(warnings.len() == 1 && warnings[0].contains("'full' of the table 't'"), "{warnings:?}");
+        assert!(broken_columns(&source, &[drop("full"), drop("last")]).is_empty());
     }
 
     #[test]
