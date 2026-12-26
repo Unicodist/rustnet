@@ -103,16 +103,18 @@ fn glob_pattern(value: &DbValue) -> Option<String> {
 
 /// `substr`, whose first character has the number 1. It counts from the end if
 /// the start is negative, and takes the characters before the start if the
-/// length is.
+/// length is. Older versions of SQLite only use 32 bits of both.
 fn substring(text: &SqlExpression, start: &SqlExpression, length: Option<&SqlExpression>) -> SqlExpression {
     let integer = |sql: &SqlExpression| Some(sql.as_parameter()?.as_integer()? as i64);
     let number = |n: i64| SqlExpression::parameter(DbValue::Int64(n));
     let maximum = |sql: SqlExpression| SqlExpression::function("max", [sql, SqlExpression::raw("0")]);
-    let one = SqlExpression::raw("1");
     let mut arguments = vec![text.clone()];
     match integer(start) {
-        Some(value) => arguments.push(number(value.max(0) + 1)),
-        None => arguments.push(maximum(start.clone()).binary("+", one, Precedence::Additive)),
+        Some(value) => arguments.push(number(value.max(0).saturating_add(1).min(i32::MAX.into()))),
+        None => {
+            let last = SqlExpression::function("min", [start.clone(), SqlExpression::raw("2147483646")]);
+            arguments.push(maximum(last).binary("+", SqlExpression::raw("1"), Precedence::Additive));
+        }
     }
     if let Some(length) = length {
         arguments.push(match (integer(start), integer(length)) {
