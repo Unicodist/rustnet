@@ -471,3 +471,69 @@ async fn transactions_of_sql_end_with_the_connection() -> Result<()> {
     }
     Ok(())
 }
+
+/// Nothing has changed when SQL doesn't return what it should.
+#[tokio::test]
+async fn missing_columns_are_found_before_the_statement_runs() -> Result<()> {
+    for (database, db) in sql_databases().await? {
+        for in_transaction in [false, true] {
+            let transaction = match in_transaction {
+                true => Some(db.database().begin_transaction_async().await?),
+                false => None,
+            };
+            for sql in [
+                "INSERT INTO blogs (address) VALUES ('new') RETURNING blog_id",
+                "DELETE FROM posts RETURNING post_id, 1 AS more",
+                "DELETE FROM posts",
+            ] {
+                let error = db.blogs.from_sql_raw(sql, ()).to_list_async().await.unwrap_err();
+                assert!(error.message().contains("was not present"), "{sql}: {error}");
+                let error = db.blogs.from_sql_raw(sql, ()).as_async_enumerable().next_async().await.unwrap();
+                error.unwrap_err();
+                assert_eq!((db.blogs.count_async().await?, db.posts.count_async().await?), (4, 8), "{sql}");
+            }
+            drop(transaction);
+        }
+        // The statement was compiled before the column was there.
+        let insert = "INSERT INTO extra (id) VALUES (1) RETURNING *";
+        let create = "CREATE TABLE extra (id INTEGER)";
+        db.database().execute_sql_raw_async(create, ()).await?;
+        db.database().open_connection_async().await?;
+        db.database().sql_query_raw::<BlogId>(&insert.replace('*', "id AS blog_id"), ()).to_list_async().await?;
+        db.database().sql_query_raw::<BlogId>(insert, ()).to_list_async().await.unwrap_err();
+        let other = database.context();
+        other.database().execute_sql_raw_async("ALTER TABLE extra ADD COLUMN blog_id INTEGER DEFAULT 7", ()).await?;
+        let ids = db.database().sql_query_raw::<BlogId>(insert, ()).to_array_async().await?;
+        assert_eq!(ids, [BlogId { blog_id: 7 }]);
+        db.database().close_connection()?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Projection, PartialEq)]
+struct BlogId {
+    blog_id: i32,
+}
+
+#[tokio::test]
+async fn placeholders_in_quotes_are_errors() -> Result<()> {
+    for (_, db) in sql_databases().await? {
+        // `sql!` doesn't compile then.
+        let keep = "1.example";
+        for sql in ["DELETE FROM blogs WHERE address NOT LIKE '%{0}%'", "DELETE FROM blogs WHERE address <> '{0}';"] {
+            db.database().execute_sql_raw_async(sql, (keep,)).await.unwrap_err();
+            assert_eq!(db.blogs.count_async().await?, 4);
+        }
+        let blogs = db.blogs.from_sql_raw("SELECT * FROM blogs WHERE address LIKE '%{0}%'", (keep,));
+        blogs.to_list_async().await.unwrap_err();
+        blogs.where_(|b| b.blog_id.gt(0)).to_list_async().await.unwrap_err();
+        db.database().execute_sql_raw_async("SELECT 1; SELECT '{0}'", (keep,)).await.unwrap_err();
+        // What works.
+        let part = "1.ex";
+        let blogs = db.blogs.from_sql(sql!("SELECT * FROM blogs WHERE address LIKE {format!(\"%{part}%\")}"));
+        assert_eq!(blogs.count_async().await?, 1);
+        // Values that have no placeholder at all aren't sent.
+        assert_eq!(db.blogs.from_sql_raw("SELECT * FROM blogs WHERE blog_id < {1}", (1, 3)).count_async().await?, 2);
+    }
+    Ok(())
+}

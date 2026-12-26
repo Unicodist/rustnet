@@ -460,8 +460,10 @@ impl Task {
             return self.run_statements(batch, cancellation, sender).await;
         }
         self.needs_reset = true;
-        let Some(commands) = raw_sql::split(command) else {
-            return self.run_statements(batch, cancellation, sender).await;
+        let commands = match raw_sql::split(command) {
+            Ok(Some(commands)) => commands,
+            Ok(None) => return self.run_statements(batch, cancellation, sender).await,
+            Err(error) => return DbBatchResult::failed(error),
         };
         let script = DbBatch { commands, ..batch.clone() };
         let DbBatchResult { results, error } = self.run_statements(&script, cancellation, sender).await;

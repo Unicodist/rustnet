@@ -55,11 +55,20 @@ pub fn expand(input: Input) -> syn::Result<TokenStream> {
             .ok_or_else(|| error("a `{` without a `}` after it. Write `{{` for a brace that is part of the SQL"))?;
         let content = rest[..end].trim();
         rest = &rest[end + 1..];
-        if format.ends_with('\'') && rest.starts_with('\'') {
-            return Err(error(&format!(
-                "`'{{{content}}}'` would be a text and not a parameter. Remove the quotes: the value is sent \
-                 separately, and needs none"
-            )));
+        match open_quote(&format) {
+            Some('\'') => {
+                return Err(error(&format!(
+                    "`{{{content}}}` is inside of `'...'`, where it would be a part of the text and not a parameter. \
+                     Remove the quotes: the value is sent separately, and needs none. For a pattern, put the whole \
+                     text into the value, such as `LIKE {{format!(\"%{{term}}%\")}}`"
+                )));
+            }
+            Some(_) => {
+                return Err(error(&format!(
+                    "`{{{content}}}` is inside of `\"...\"`, but the name of a table or column can't be a parameter"
+                )));
+            }
+            None => {}
         }
         let position = match content.parse::<usize>() {
             Ok(position) => Some(position),
@@ -110,6 +119,55 @@ pub fn expand(input: Input) -> syn::Result<TokenStream> {
     })
 }
 
+/// The quote of the text or name in which this start of SQL ends. Knows
+/// comments, and texts such as `E'\''` and `$$...$$`.
+fn open_quote(sql: &str) -> Option<char> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut rest = sql;
+    // The word right before, which can be the `E` of a text.
+    let mut word = "";
+    while let Some(first) = rest.chars().next() {
+        let after = &rest[first.len_utf8()..];
+        let last_word = std::mem::take(&mut word);
+        rest = match first {
+            '\'' if last_word.eq_ignore_ascii_case("e") => {
+                let mut is_escaped = false;
+                let end = after.find(|c| {
+                    let is_end = c == '\'' && !is_escaped;
+                    is_escaped = c == '\\' && !is_escaped;
+                    is_end
+                });
+                let Some(end) = end.map(|end| &after[end + 1..]) else { return Some(first) };
+                // `''` doesn't end it.
+                if end.starts_with('\'') {
+                    word = "e";
+                }
+                end
+            }
+            '\'' | '"' => match after.find(first) {
+                Some(end) => &after[end + 1..],
+                None => return Some(first),
+            },
+            '-' if after.starts_with('-') => &after[after.find('\n').unwrap_or(after.len())..],
+            '/' if after.starts_with('*') => after[1..].find("*/").map_or("", |end| &after[end + 3..]),
+            '$' => {
+                let tag = after.find(|c| !is_word(c)).unwrap_or(after.len());
+                match after[tag..].strip_prefix('$') {
+                    Some(text) => text.split_once(&rest[..tag + 2]).map_or("", |(_, end)| end),
+                    None => after,
+                }
+            }
+            c if is_word(c) => {
+                let (this, end) = rest.split_at(rest.find(|c| !is_word(c) && c != '$').unwrap_or(rest.len()));
+                word = this;
+                end
+            }
+            _ => after,
+        };
+    }
+    None
+}
+
 /// The end of the expression at the start of `text`, which can have braces and
 /// texts of its own.
 fn closing_brace(text: &str) -> Option<usize> {
@@ -127,4 +185,38 @@ fn closing_brace(text: &str) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_quotes_that_are_open() {
+        let texts = ["'", "a = '%", "'a''", "''''a'b", r"E'\'", r"e'a''\' ", "/* ' */ '", "-- '\n'", "$a$ ' $a$ '"];
+        for sql in texts {
+            assert_eq!(open_quote(sql), Some('\''), "{sql}");
+        }
+        for sql in ["\"", "SELECT 'a' AS \"a'"] {
+            assert_eq!(open_quote(sql), Some('"'), "{sql}");
+        }
+        for sql in [
+            "",
+            "a = ",
+            "'a''b' ",
+            r"'\' ",
+            r"E'\'' ",
+            r"E'a''\'' ",
+            r"E'\\' ",
+            "-- it's",
+            "/* it's */ a - b / c",
+            "$$ it's $$ $1 ",
+            "$tag$ it's $$ $tag$",
+            "$$ it's",
+            "\"it's\" + ",
+            "é'x' ",
+        ] {
+            assert_eq!(open_quote(sql), None, "{sql}");
+        }
+    }
 }

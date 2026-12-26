@@ -446,6 +446,11 @@ fn execute<'a>(
             }
             &mut last.as_mut().expect("set above").1
         };
+        if command.is_raw {
+            let mut unused = vec![true; parameters.len()];
+            mark_used(statement, &mut unused);
+            check_unused(&unused).map_err(Failure::Other)?;
+        }
         step(connection, statement, command, kind, &parameters, rows)
     })
 }
@@ -460,6 +465,7 @@ fn execute_script(
     rows: &mut RowSink<'_>,
 ) -> Result<usize> {
     let mut statements = Batch::new(connection, &command.text);
+    let mut unused = vec![true; parameters.len()];
     let mut rows_affected = 0;
     let mut has_rows = false;
     // Each statement only once the one before has run, which it can depend on.
@@ -468,6 +474,7 @@ fn execute_script(
         let returns_rows = statement.column_count() > 0 && !has_rows;
         has_rows |= returns_rows;
         let rows = if returns_rows { &mut *rows } else { &mut ignored };
+        mark_used(&statement, &mut unused);
         rows_affected +=
             retry(connection, command, rows, |rows| step(connection, &mut statement, command, kind, parameters, rows))?;
     }
@@ -476,6 +483,7 @@ fn execute_script(
             column_ordinals(names, &[""; 0])?;
         }
     }
+    check_unused(&unused)?;
     Ok(rows_affected)
 }
 
@@ -548,6 +556,14 @@ fn step(
         let names = command.column_names.as_ref().filter(|_| is_wanted);
         names.map(|names| column_ordinals(names, &statement.column_names())).transpose().map_err(Failure::Other)
     };
+    if command.column_names.is_some() && is_wanted && !statement.readonly() {
+        // Before it changes anything.
+        if let Err(error) = ordinals_of(statement) {
+            if !is_outdated(connection, statement, |statement| ordinals_of(statement).is_ok()) {
+                return Err(error);
+            }
+        }
+    }
     let mut is_first = true;
     let mut rows = statement.raw_query();
     while let Some(row) = rows.next()? {
@@ -576,18 +592,63 @@ fn step(
     Ok(if has_changed { usize::try_from(connection.changes()).unwrap_or(usize::MAX) } else { 0 })
 }
 
-/// The application can use parameters in any order, and in several statements.
-fn bind_by_name(statement: &mut Statement<'_>, parameters: &[Parameter<'_>]) -> std::result::Result<(), Failure> {
-    let mut missing = Vec::new();
-    for index in 1..=statement.parameter_count() {
+/// Whether another connection has changed the tables since the statement was
+/// compiled, and it is what `is_expected` wants once it is compiled again. That
+/// happens in its first step.
+fn is_outdated(
+    connection: &Connection,
+    statement: &Statement<'_>,
+    is_expected: impl Fn(&Statement<'_>) -> bool,
+) -> bool {
+    // Reads the current tables.
+    let _ = connection.query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(()));
+    let again = statement.expanded_sql().and_then(|sql| connection.prepare(&sql).ok());
+    again.is_some_and(|statement| is_expected(&statement))
+}
+
+/// The parameters in a statement: their index and name, and which of those of
+/// the command it is.
+fn used_parameters<'a>(statement: &'a Statement<'_>) -> impl Iterator<Item = (usize, &'a str, Option<usize>)> {
+    (1..=statement.parameter_count()).map(|index| {
         let name = statement.parameter_name(index).unwrap_or("?");
         let number = name.strip_prefix("@p").and_then(|n| n.parse::<usize>().ok());
         // Not `@p01`.
-        let number = number.filter(|n| name.len() == format!("@p{n}").len());
+        (index, name, number.filter(|n| name.len() == format!("@p{n}").len()))
+    })
+}
+
+fn mark_used(statement: &Statement<'_>, unused: &mut [bool]) {
+    for (_, _, number) in used_parameters(statement) {
+        if let Some(unused) = number.and_then(|n| unused.get_mut(n)) {
+            *unused = false;
+        }
+    }
+}
+
+/// A value that the SQL doesn't use is a mistake, such as `LIKE '%{0}%'`, which
+/// would look for this text.
+fn check_unused(unused: &[bool]) -> Result<()> {
+    match unused.iter().position(|unused| *unused) {
+        None => Ok(()),
+        Some(number) => Err(Exception::invalid_operation(format!(
+            "The SQL doesn't use the parameter '@p{number}'. In quotes, its placeholder is a part of the text: remove \
+             them, because the value needs none.",
+        ))),
+    }
+}
+
+/// The application can use parameters in any order, and in several statements.
+fn bind_by_name(statement: &mut Statement<'_>, parameters: &[Parameter<'_>]) -> std::result::Result<(), Failure> {
+    let mut missing = Vec::new();
+    let mut found = Vec::new();
+    for (index, name, number) in used_parameters(statement) {
         match number.and_then(|n| parameters.get(n)) {
-            Some(parameter) => statement.raw_bind_parameter(index, parameter)?,
+            Some(parameter) => found.push((index, parameter)),
             None => missing.push(name.to_owned()),
         }
+    }
+    for (index, parameter) in found {
+        statement.raw_bind_parameter(index, parameter)?;
     }
     if missing.is_empty() {
         return Ok(());

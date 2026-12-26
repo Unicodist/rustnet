@@ -1,6 +1,6 @@
 //! What the driver must know about SQL that the application has written.
 
-/// The words, `.` and `;` of SQL, without texts, quoted names and comments.
+/// The words, `.` and `;` of SQL, and the texts and names with their quotes.
 fn tokens(sql: &str) -> impl Iterator<Item = &str> {
     let mut rest = sql;
     std::iter::from_fn(move || {
@@ -8,8 +8,12 @@ fn tokens(sql: &str) -> impl Iterator<Item = &str> {
             rest = rest.trim_start();
             let first = rest.chars().next()?;
             let length = match first {
-                '\'' | '"' | '`' => rest[1..].find(first).map(|i| i + 2),
-                '[' => rest.find(']').map(|i| i + 1),
+                '\'' | '"' | '`' | '[' => {
+                    let end = if first == '[' { ']' } else { first };
+                    let (quoted, after) = rest.split_at(rest[1..].find(end).map_or(rest.len(), |i| i + 2));
+                    rest = after;
+                    return Some(quoted);
+                }
                 '-' if rest.starts_with("--") => rest.find('\n'),
                 '/' if rest.starts_with("/*") => rest[2..].find("*/").map(|i| i + 4),
                 c if c.is_alphanumeric() || c == '_' => {
@@ -51,11 +55,12 @@ pub(crate) fn changes_connection(sql: &str) -> bool {
             ";" => is("PRAGMA") || is("ATTACH") || is("DETACH"),
             _ => previous.eq_ignore_ascii_case("CREATE") && (is("TEMP") || is("TEMPORARY")),
         };
-        // `temp.name`
+        // `temp.name`. SQLite takes the name of the schema in all kinds of quotes.
         if changes || is_temporary && token == "." {
             return true;
         }
-        is_temporary = is("TEMP") || is("TEMPORARY");
+        let name = token.trim_matches(['\'', '"', '`', '[', ']']);
+        is_temporary = name.eq_ignore_ascii_case("temp");
         previous = token;
     }
     false
@@ -85,6 +90,10 @@ mod tests {
             "create temp table a (b)",
             "CREATE TEMPORARY VIEW a AS SELECT 1",
             "CREATE TABLE temp.a (b)",
+            "CREATE TABLE \"temp\".\"a\" (b)",
+            "CREATE TABLE [Temp] . a (b)",
+            "CREATE TABLE `temp`.a (b)",
+            "CREATE TABLE 'temp'.a (b)",
             "SELECT 'it''s'; PRAGMA x",
         ] {
             assert!(changes_connection(sql), "{sql}");

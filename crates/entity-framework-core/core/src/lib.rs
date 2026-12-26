@@ -224,6 +224,12 @@
 //! sql!("SELECT * FROM people WHERE name = '{name}'"); // error: remove the quotes, the value is a parameter
 //! ```
 //!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! # let name = "O'Neill";
+//! sql!("SELECT * FROM people WHERE name LIKE '%{name}%'"); // error: write `LIKE {format!("%{name}%")}`
+//! ```
+//!
 //! ## Differences from .NET
 //!
 //! - Values in a query are sent as parameters, also literals. Only when `is_in`
@@ -323,8 +329,10 @@ pub use rustnet_entity_framework_core_macros::Projection;
 /// assert_eq!(query.arguments().len(), 2);
 /// ```
 ///
-/// Don't write quotes around the braces: `'{name}'` would be the text `{0}`.
-/// That is a compile error. A brace that is part of the SQL is written twice.
+/// Don't write quotes around the braces: in `'{name}'` or `'%{name}%'`, the
+/// value would be a part of the text and not a parameter. That is a compile
+/// error. For a pattern, write `LIKE {format!("%{name}%")}`. A brace that is
+/// part of the SQL is written twice.
 ///
 /// Values can stand where the SQL allows a parameter, so not for the name of a
 /// table or a column. For that, use

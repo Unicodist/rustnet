@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use rustnet_entity_framework_core_relational::storage::DbCommand;
+use rustnet_system::{Exception, Result};
 
 /// What there is in a text, without white space and comments.
 enum Token {
@@ -153,18 +154,21 @@ impl<'a> Nesting<'a> {
 }
 
 /// The statements of a command, or `None` if it is just one. Each has the
-/// parameters that it uses.
-pub(crate) fn split(command: &DbCommand) -> Option<Vec<DbCommand>> {
+/// parameters that it uses. An error if none of them uses one, which the server
+/// couldn't know: then it is a mistake such as `LIKE '%{0}%'`.
+pub(crate) fn split(command: &DbCommand) -> Result<Option<Vec<DbCommand>>> {
     let sql = &*command.text;
     // `;` at the end is allowed.
     if !sql.trim_end_matches(|c: char| c == ';' || c.is_whitespace()).contains(';') {
-        return None;
+        return Ok(None);
     }
+    let mut unused = vec![true; command.parameters.len()];
     let mut commands = Vec::new();
     let mut statement = Statement::new(command);
     let mut nesting = Nesting::default();
     for (token, range) in (Tokens { sql, position: 0 }) {
         if matches!(token, Token::Symbol(';')) && nesting.parentheses == 0 && nesting.blocks == 0 {
+            statement.parameters.iter().for_each(|p| unused[*p] = false);
             commands.extend(statement.finish(range.start));
             statement = Statement::new(command);
             statement.copied = range.end;
@@ -177,8 +181,19 @@ pub(crate) fn split(command: &DbCommand) -> Option<Vec<DbCommand>> {
             statement.add_parameter(range);
         }
     }
+    statement.parameters.iter().for_each(|p| unused[*p] = false);
     commands.extend(statement.finish(sql.len()));
-    (commands.len() > 1).then_some(commands)
+    if commands.len() < 2 {
+        return Ok(None);
+    }
+    match unused.iter().position(|unused| *unused) {
+        None => Ok(Some(commands)),
+        Some(index) => Err(Exception::invalid_operation(format!(
+            "The SQL doesn't use the parameter '${}'. In quotes, its placeholder is a part of the text: remove them, \
+             because the value needs none.",
+            index + 1
+        ))),
+    }
 }
 
 struct Statement<'a> {
@@ -227,8 +242,10 @@ mod tests {
     use super::*;
 
     fn texts(sql: &str) -> Vec<String> {
-        let parameters = vec![DbValue::Int32(1), DbValue::Int32(2), DbValue::Int32(3)];
-        let commands = split(&DbCommand { parameters, ..DbCommand::new(sql) }).unwrap_or_default();
+        // As many as it uses.
+        let count = (1..4).rev().find(|n| sql.contains(&format!("${n}"))).unwrap_or_default();
+        let parameters = (1..=count).map(DbValue::Int32).collect();
+        let commands = split(&DbCommand { parameters, ..DbCommand::new(sql) }).unwrap().unwrap_or_default();
         let describe = |c: &DbCommand| {
             let numbers = c.parameters.iter().map(|p| p.as_integer().unwrap().to_string());
             format!("{} [{}]", c.text, numbers.collect::<Vec<_>>().join(""))
@@ -240,7 +257,10 @@ mod tests {
     fn finds_the_statements() {
         assert_eq!(texts("SELECT 1; SELECT 2"), ["SELECT 1 []", "SELECT 2 []"]);
         assert_eq!(texts("a $2, $1, $2;; -- x;\n b $3 $1; /* ; */ "), ["a $1, $2, $1 [21]", "-- x;\n b $1 $2 [31]"]);
-        assert_eq!(texts("é $1 'é;$2'; ü$1 $9"), ["é $1 'é;$2' [1]", "ü$1 $9 []"]);
+        assert_eq!(texts("é $1 'é;$9'; ü$1 $9"), ["é $1 'é;$9' [1]", "ü$1 $9 []"]);
+        let parameters = vec![DbValue::Int32(1), DbValue::Int32(2)];
+        let error = split(&DbCommand { parameters, ..DbCommand::new("SELECT $1; SELECT '$2'") }).unwrap_err();
+        assert!(error.message().contains("doesn't use the parameter '$2'"), "{error}");
         for one in [
             "SELECT 1",
             "SELECT 1 ; ",
