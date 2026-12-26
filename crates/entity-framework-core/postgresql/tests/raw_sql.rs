@@ -38,7 +38,7 @@ async fn prepared_statements() -> Result<()> {
         let text = if run % 2 == 0 { "a" } else { "b" };
         let notes = db.notes.from_sql(sql!("SELECT text, created, id FROM notes WHERE text = {text}")).as_no_tracking();
         let expected = Note { id: 1 + run % 2, text: text.into(), created: None };
-        assert_eq!(notes.to_array_async().await?, [expected.clone()], "{run}");
+        assert_eq!(notes.to_array_async().await?, std::slice::from_ref(&expected), "{run}");
         let mut notes = notes.as_async_enumerable();
         assert_eq!(notes.next_async().await.unwrap()?, expected);
         drop(notes);

@@ -446,3 +446,28 @@ async fn sql_in_memory() -> Result<()> {
     assert!(!error.message().is_empty());
     Ok(())
 }
+
+/// Transactions belong to `begin_transaction_async`. One that SQL starts is
+/// rolled back when the connection is closed, and not continued by whoever
+/// gets the connection next.
+#[tokio::test]
+async fn transactions_of_sql_end_with_the_connection() -> Result<()> {
+    for (database, db) in sql_databases().await? {
+        for script in ["BEGIN", "BEGIN; DELETE FROM posts"] {
+            let result = db.database().execute_sql_raw_async(script, ()).await;
+            println!("{script}: {result:?}");
+            let other = database.context();
+            other.blogs.add(Blog { url: script.into(), ..Default::default() })?;
+            other.save_changes_async().await?;
+            let third = database.context();
+            assert_eq!(third.blogs.where_(|b| b.url.eq(script)).count_async().await?, 1);
+            assert_eq!(third.posts.count_async().await?, 8);
+        }
+        // A look from outside.
+        if let Kind::Sqlite(file) = &database.kind {
+            assert_eq!(file.count("blogs"), 6);
+            assert_eq!(file.count("posts"), 8);
+        }
+    }
+    Ok(())
+}
