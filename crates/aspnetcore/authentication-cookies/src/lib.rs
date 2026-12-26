@@ -69,7 +69,7 @@
 //! - With a session store, signing in as another user makes a new session and
 //!   removes the old one. .NET keeps its key, so somebody who planted it in
 //!   the browser would be that user. It is another user unless both have the
-//!   same identifier (or else name).
+//!   same `ClaimTypes::NAME_IDENTIFIER` claim, so add one.
 //! - A cookie that only holds a session key is refused if there is no session
 //!   store. .NET lets it in as a user without a name.
 //! - There is no `OnRedirectToLogout`, which .NET never calls, and no

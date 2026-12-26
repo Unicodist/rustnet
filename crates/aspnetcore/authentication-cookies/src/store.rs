@@ -46,7 +46,10 @@ use rustnet_aspnetcore_http::HttpContext;
 ///         ticket: AuthenticationTicket,
 ///     ) -> AuthenticationFuture<'a, ()> {
 ///         Box::pin(async move {
-///             self.0.lock().unwrap().insert(key.to_owned(), ticket);
+///             // Not `insert`: the user may have been signed out meanwhile.
+///             if let Some(stored) = self.0.lock().unwrap().get_mut(key) {
+///                 *stored = ticket;
+///             }
 ///             Ok(())
 ///         })
 ///     }
@@ -80,7 +83,8 @@ pub trait ITicketStore: Send + Sync {
     ) -> AuthenticationFuture<'a, String>;
 
     /// `RenewAsync(key, ticket, httpContext, cancellationToken)`: replaces
-    /// the ticket.
+    /// the ticket. Must do nothing if there is none, or a user who was signed
+    /// out while one of their requests ran would be signed in again.
     fn renew_async<'a>(
         &'a self,
         context: &'a HttpContext,

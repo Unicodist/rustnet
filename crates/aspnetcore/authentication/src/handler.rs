@@ -314,6 +314,26 @@ impl<H: AuthenticationHandler> SchemeHandler<H> {
         Ok(AuthenticateResult::success(ticket.clone().replace_principal(principal)))
     }
 
+    /// `HandleAuthenticateOnceAsync()`: with this scheme itself, wherever it
+    /// forwards to.
+    async fn authenticate_once(&self, context: &HttpContext) -> Result<AuthenticateResult> {
+        if let Some(result) = self.result.get() {
+            return Ok(result.clone());
+        }
+        let this = std::ptr::from_ref(self) as usize;
+        let mut around = AUTHENTICATING.try_with(Clone::clone).unwrap_or_default();
+        if around.contains(&this) {
+            // Would wait for itself forever.
+            return Err(Exception::invalid_operation(format!(
+                "The scheme '{}' can't be asked to authenticate while it is authenticating the same request.",
+                self.scheme.name()
+            )));
+        }
+        around.push(this);
+        let result = self.result.get_or_try_init(|| AUTHENTICATING.scope(around, self.authenticate(context)));
+        result.await.cloned()
+    }
+
     /// The scheme that does `operation` in place of this one.
     fn target(&self, operation: Operation, context: &HttpContext) -> Option<String> {
         H::scheme_options(&self.options)?.resolve_target(operation, self.scheme.name(), context)
@@ -362,21 +382,7 @@ impl<H: AuthenticationHandler> IAuthenticationHandler for SchemeHandler<H> {
                 let run = context.authenticate_async_with_scheme(&target);
                 return self.forward(Operation::Authenticate, &target, run).await;
             }
-            if let Some(result) = self.result.get() {
-                return Ok(result.clone());
-            }
-            let this = std::ptr::from_ref(self) as usize;
-            let mut around = AUTHENTICATING.try_with(Clone::clone).unwrap_or_default();
-            if around.contains(&this) {
-                // Would wait for itself forever.
-                return Err(Exception::invalid_operation(format!(
-                    "The scheme '{}' can't be asked to authenticate while it is authenticating the same request.",
-                    self.scheme.name()
-                )));
-            }
-            around.push(this);
-            let result = self.result.get_or_try_init(|| AUTHENTICATING.scope(around, self.authenticate(context)));
-            result.await.cloned()
+            self.authenticate_once(context).await
         })
     }
 
@@ -391,7 +397,7 @@ impl<H: AuthenticationHandler> IAuthenticationHandler for SchemeHandler<H> {
                 return self.forward(Operation::Challenge, &target, run).await;
             }
             let result = if H::AUTHENTICATES_BEFORE_CHALLENGE {
-                Some(self.authenticate_async(context).await.unwrap_or_else(AuthenticateResult::fail))
+                Some(self.authenticate_once(context).await.unwrap_or_else(AuthenticateResult::fail))
             } else {
                 None
             };

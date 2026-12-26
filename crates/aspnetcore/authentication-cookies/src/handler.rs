@@ -99,7 +99,8 @@ impl State {
         let (Some(issued), Some(expires)) = (properties.issued_utc, properties.expires_utc) else { return Ok(()) };
         let now = context.options().utc_now();
         properties.issued_utc = Some(now);
-        properties.expires_utc = Some(now.add(expires.subtract_offset(issued))?);
+        // Past the last date there is, for a sign-in that never expires.
+        properties.expires_utc = Some(now.add(expires.subtract_offset(issued)).unwrap_or(expires));
         let scheme = ticket.authentication_scheme();
         let ticket = AuthenticationTicket::with_properties(ticket.principal().clone(), properties, scheme);
 
@@ -130,6 +131,9 @@ impl State {
         }
         let session = self.session.lock().as_ref().map(|(key, _)| key.clone());
         if let (Some(store), Some(key)) = (&options.session_store, session) {
+            if store.retrieve_async(http, &key).await?.is_none() {
+                return Ok(()); // Another request signed the user out meanwhile.
+            }
             store.renew_async(http, &key, ticket).await?;
             ticket = session_ticket(key, options, scheme);
         }
@@ -175,14 +179,11 @@ fn is_expired(ticket: &AuthenticationTicket, options: &Options) -> bool {
     ticket.properties().expires_utc.is_some_and(|expires| expires < options.utc_now())
 }
 
-/// Whether both have the same identifier, or else the same name. Without
-/// either, nobody can tell.
+/// Whether both have the same identifier. A name doesn't count: two users can
+/// share one.
 fn is_same_user(first: &ClaimsPrincipal, second: &ClaimsPrincipal) -> bool {
-    fn identifier(user: &ClaimsPrincipal) -> Option<&Claim> {
-        let name = |identity: &ClaimsIdentity| identity.name_claim_type().to_owned();
-        user.find_first(ClaimTypes::NAME_IDENTIFIER).or_else(|| user.identity()?.find_first(&name(user.identity()?)))
-    }
-    identifier(first).is_some_and(|claim| Some(claim) == identifier(second))
+    let identifier = first.find_first(ClaimTypes::NAME_IDENTIFIER);
+    identifier.is_some() && identifier == second.find_first(ClaimTypes::NAME_IDENTIFIER)
 }
 
 /// The ticket for the cookie when the real one is in the store.

@@ -138,7 +138,9 @@ pub trait AuthAppBuilderExtensions: IApplicationBuilder {
     /// with bad ones, goes on with an anonymous user.
     ///
     /// `WebApplication` adds this by itself, after routing, once
-    /// `add_authentication` was called. Call it to choose the place.
+    /// `add_authentication` was called. Call it to choose the place: after
+    /// `use_path_base`, or redirects and cookies leave out the base path, as
+    /// in .NET.
     fn use_authentication(&self) -> &Self {
         let builder = self.application_builder();
         builder.set_property(Arc::new(AuthenticationAdded));

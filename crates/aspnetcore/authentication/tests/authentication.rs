@@ -398,6 +398,52 @@ async fn schemes_forward_to_others() {
     assert_eq!(policy.await, expected(["A", "A", "A", "B", "A"]));
 }
 
+#[tokio::test]
+async fn a_challenge_reports_the_schemes_own_failure() {
+    #[derive(Default)]
+    struct Options {
+        base: AuthenticationSchemeOptions,
+    }
+
+    #[derive(Injectable)]
+    struct FailingHandler {}
+
+    impl AuthenticationHandler for FailingHandler {
+        type Options = Options;
+
+        fn scheme_options(options: &Options) -> Option<&AuthenticationSchemeOptions> {
+            Some(&options.base)
+        }
+
+        async fn handle_authenticate_async(
+            &self,
+            context: &AuthenticationHandlerContext<Options>,
+        ) -> Result<AuthenticateResult> {
+            Ok(AuthenticateResult::fail_with_message(context.scheme().name()))
+        }
+
+        async fn handle_challenge_async(
+            &self,
+            context: &AuthenticationHandlerContext<Options>,
+            _: &AuthenticationProperties,
+        ) -> Result<()> {
+            let failure = context.authenticate_result().unwrap().failure().unwrap().message();
+            context.http_context().response().headers().set("X-Result", &failure)
+        }
+    }
+
+    let app = start(
+        |services| {
+            services
+                .add_authentication_with_scheme("A")
+                .add_scheme::<FailingHandler>("A", |options| options.base.forward_authenticate = Some("B".into()))
+                .add_scheme::<FailingHandler>("B", |_| {});
+        },
+        |context| async move { context.challenge_async().await },
+    );
+    assert_eq!(app.result(&[]).await, "A");
+}
+
 /// The error of `run`, for schemes that `services` adds.
 async fn error_of<F, Fut>(services: impl FnOnce(&mut ServiceCollection), run: F) -> String
 where

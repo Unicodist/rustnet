@@ -37,7 +37,10 @@ struct App {
 }
 
 fn user(name: &str) -> ClaimsPrincipal {
-    ClaimsIdentity::new([Claim::new(ClaimTypes::NAME, name)], "Cookies").into()
+    // "Ada2" is another user who is called "Ada".
+    let claims =
+        [Claim::new(ClaimTypes::NAME, name.trim_end_matches('2')), Claim::new(ClaimTypes::NAME_IDENTIFIER, name)];
+    ClaimsIdentity::new(claims, "Cookies").into()
 }
 
 fn start(configure: impl Fn(&mut CookieAuthenticationOptions) + Send + Sync + 'static) -> App {
@@ -468,6 +471,7 @@ impl ITicketStore for Store {
         ticket: AuthenticationTicket,
     ) -> AuthenticationFuture<'a, ()> {
         self.renewed.fetch_add(1, Ordering::SeqCst);
+        // As a careless store does it.
         self.tickets.lock().unwrap().insert(key.to_owned(), ticket);
         Box::pin(async { Ok(()) })
     }
@@ -506,6 +510,10 @@ async fn session_store() {
     // The same user keeps the session; another one gets a new one.
     app.get(&mut client, "/in/Ada").await;
     assert_eq!(store.keys(), first);
+    let mut planted = client.clone();
+    app.get(&mut client, "/in/Ada2").await;
+    assert_eq!(app.who(&mut planted).await, "-");
+    assert!(store.keys().len() == 1 && store.keys() != first);
     let mut planted = client.clone();
     app.get(&mut client, "/in/Bob").await;
     assert_eq!(app.who(&mut client).await, "Bob");
@@ -581,4 +589,45 @@ async fn a_rejected_user_can_be_signed_out() {
     assert_eq!(app.who(&mut client).await, "-");
     assert_eq!(client.set_cookies().len(), 1);
     assert!(client.cookies.is_empty());
+}
+
+#[tokio::test]
+async fn a_renewal_does_not_undo_a_sign_out() {
+    let store = Arc::new(Store::default());
+    let sessions = store.clone();
+    let app = start(move |options| {
+        options.session_store = Some(sessions.clone());
+        let sessions = sessions.clone();
+        // While this request runs, another one signs the user out.
+        options.events.on_validate_principal(move |_| {
+            sessions.tickets.lock().unwrap().clear();
+            async { Ok(()) }
+        });
+    });
+    let mut client = app.signed_in().await;
+    app.clock.set(HOUR - 1);
+    assert_eq!(app.who(&mut client).await, "Ada");
+    assert!(client.set_cookies().is_empty() && store.keys().is_empty());
+}
+
+#[tokio::test]
+async fn sign_ins_that_never_expire_can_be_renewed() {
+    let app = start(|options| {
+        options.events.on_signing_in(|context| async move {
+            let mut properties = context.properties();
+            properties.expires_utc = Some(DateTimeOffset::MAX_VALUE);
+            context.set_properties(properties);
+            Ok(())
+        });
+        options.events.on_validate_principal(|context| async move {
+            context.set_should_renew(true);
+            Ok(())
+        });
+    });
+    let mut client = app.signed_in().await;
+    app.clock.set(HOUR);
+    for _ in 0..2 {
+        assert_eq!(app.who(&mut client).await, "Ada");
+        assert_eq!(client.set_cookies().len(), 1);
+    }
 }

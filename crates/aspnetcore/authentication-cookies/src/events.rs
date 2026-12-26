@@ -257,7 +257,9 @@ shared!(CookieSigningInContext {
     /// cookie expires.
     properties, set_properties: AuthenticationProperties;
     /// `CookieOptions`: the attributes of the cookie. `expires` is set
-    /// afterwards, from the properties.
+    /// afterwards, from the properties. Set another domain or path in the
+    /// scheme's options: a cookie that is renewed later only has those, and
+    /// would be a second one next to this.
     cookie_options, set_cookie_options: CookieOptions;
 });
 
