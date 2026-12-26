@@ -6,14 +6,16 @@ use std::sync::Arc;
 
 use rustnet_system::{Exception, Result};
 
-use crate::entity::{Entity, MemberSelection, Tracked};
+use crate::entity::{Entity, MemberSelection};
+use crate::metadata::hierarchy::{self, DiscriminatorBuilder, DiscriminatorDraft, TypeDraft};
 use crate::metadata::index::{self, IndexBuilder, IndexDraft};
 use crate::metadata::relationships::{self, Relationship, RelationshipDraft};
 use crate::metadata::{
     CollectionNavigationBuilder, DeleteBehavior, EntityDefinition, EntityType, ForeignKey, Model, Navigation, Property,
     PropertyDefinition, ReferenceNavigationBuilder, ValueGenerated,
 };
-use crate::navigation::{AnyTracked, Collection, NavigationExpression, Reference};
+use crate::navigation::{Collection, NavigationExpression, Reference};
+use crate::property_set::PropertySet;
 use crate::query::{MemberExpression, NonNullable, Nullability};
 use crate::value::{DbType, DbValue, IntoPropertyValue, PropertyValue};
 use crate::value_conversion::{AnyValueConverter, ConvertTo, ValueConverter};
@@ -51,17 +53,21 @@ use crate::value_conversion::{AnyValueConverter, ConvertTo, ValueConverter};
 /// ```
 #[derive(Debug, Default)]
 pub struct ModelBuilder {
-    entities: Vec<EntityDraft>,
+    pub(super) entities: Vec<EntityDraft>,
     pub(super) relationships: Vec<RelationshipDraft>,
     /// What applies to all properties of a type.
     types: Vec<(TypeId, PropertyDraft)>,
+    /// The first mistake that a method couldn't report.
+    error: Option<String>,
 }
 
+/// An entity type with those that derive from it.
 #[derive(Debug)]
 pub(super) struct EntityDraft {
-    pub(super) type_id: TypeId,
-    create: fn(&[DbValue]) -> Result<AnyTracked>,
-    full_name: &'static str,
+    /// The type itself and the derived ones.
+    pub(super) types: Vec<TypeDraft>,
+    pub(super) discriminator: Option<DiscriminatorDraft>,
+    /// What all types declare.
     pub(super) definition: EntityDefinition,
     /// The name of the context's `DbSet`.
     set_name: Option<&'static str>,
@@ -70,24 +76,24 @@ pub(super) struct EntityDraft {
     is_view: bool,
     /// Empty for no key.
     key: Option<Vec<usize>>,
-    properties: Vec<PropertyDraft>,
+    pub(super) properties: Vec<PropertyDraft>,
     indexes: Vec<IndexDraft>,
 }
 
 #[derive(Debug, Default, Clone)]
-struct PropertyDraft {
+pub(super) struct PropertyDraft {
     is_required: Option<bool>,
-    max_length: Option<usize>,
+    pub(super) max_length: Option<usize>,
     precision: Option<u32>,
     scale: Option<u32>,
-    column_name: Option<String>,
+    pub(super) column_name: Option<String>,
     column_type: Option<String>,
     value_generated: Option<ValueGenerated>,
     is_concurrency_token: Option<bool>,
     default_value: Option<DbValue>,
     default_value_sql: Option<String>,
     sentinel: Option<DbValue>,
-    converter: Option<AnyValueConverter>,
+    pub(super) converter: Option<AnyValueConverter>,
     /// Whether the converter is the one of the type, so that a foreign key can
     /// still take that of its key.
     is_converter_of_type: bool,
@@ -126,7 +132,7 @@ impl ModelBuilder {
     /// `Entity<T>()`: adds `T` to the model if it isn't part of it yet, and
     /// returns its configuration.
     pub fn entity<T: Entity>(&mut self) -> EntityTypeBuilder<'_, T> {
-        let index = self.entity_index::<T>();
+        let (index, _) = self.entity_index::<T>();
         EntityTypeBuilder { model: self, index, _entity: PhantomData }
     }
 
@@ -175,23 +181,31 @@ impl ModelBuilder {
 
     /// Adds the type of a `DbSet`, which gives the table its name.
     pub(crate) fn add_set<T: Entity>(&mut self, set_name: &'static str) {
-        let index = self.entity_index::<T>();
-        self.entities[index].set_name.get_or_insert(set_name);
+        let (index, ordinal) = self.entity_index::<T>();
+        // The table is that of the root.
+        if ordinal == 0 {
+            self.entities[index].set_name.get_or_insert(set_name);
+        }
     }
 
-    /// The position of the type, which is added with the types that its
-    /// navigations refer to.
-    pub(super) fn entity_index<T: Entity>(&mut self) -> usize {
-        let type_id = TypeId::of::<T>();
-        if let Some(index) = self.entities.iter().position(|e| e.type_id == type_id) {
-            return index;
+    /// Reports a mistake when the model is finished.
+    pub(super) fn fail(&mut self, message: String) {
+        self.error.get_or_insert(message);
+    }
+
+    /// The position of the type's hierarchy, and that of the type in it. It is
+    /// added with the types that its navigations refer to.
+    pub(super) fn entity_index<T: Entity>(&mut self) -> (usize, usize) {
+        let ordinal = T::START.types;
+        let type_id = TypeId::of::<T::Root>();
+        if let Some(index) = self.entities.iter().position(|e| e.types[0].type_id == type_id) {
+            return (index, ordinal);
         }
-        let definition = T::definition();
+        let (definition, types, discriminator) = hierarchy::merge::<T::Root>();
         let targets: Vec<_> = definition.navigations.iter().map(|n| n.add_target).collect();
         self.entities.push(EntityDraft {
-            type_id,
-            create: |values| Ok(AnyTracked(Tracked::new(T::from_values(values)?).as_cell())),
-            full_name: std::any::type_name::<T>(),
+            types,
+            discriminator,
             set_name: None,
             table: None,
             schema: None,
@@ -203,18 +217,22 @@ impl ModelBuilder {
         });
         let index = self.entities.len() - 1;
         targets.into_iter().for_each(|add| add(self));
-        index
+        (index, ordinal)
     }
 
     /// `FinalizeModel()`: applies the conventions, checks the configuration
     /// and returns the model.
     pub fn finalize_model(mut self) -> Result<Model> {
+        if let Some(error) = self.error {
+            return Err(Exception::invalid_operation(error));
+        }
         for entity in &mut self.entities {
             for (definition, draft) in entity.definition.properties.iter().zip(&mut entity.properties) {
                 if let Some((_, of_type)) = self.types.iter().find(|(id, _)| *id == definition.value_type) {
                     draft.inherit(of_type);
                 }
             }
+            entity.configure_discriminator()?;
         }
         let keys = self.entities.iter().map(EntityDraft::find_key).collect::<Result<Vec<_>>>()?;
         let relationships = relationships::discover(&self.entities, &keys, self.relationships)?;
@@ -228,14 +246,30 @@ impl ModelBuilder {
             configure_nullability(&mut self.entities[entity], &keys[entity], relationship)?;
         }
         inherit_converters(&mut self.entities, &keys, &relationships)?;
+        // The roots first, in the order in which they were added.
+        let mut next_position = self.entities.len();
+        let positions: Vec<Vec<usize>> = self
+            .entities
+            .iter()
+            .enumerate()
+            .map(|(index, draft)| {
+                let derived = next_position..next_position + draft.types.len() - 1;
+                next_position = derived.end;
+                std::iter::once(index).chain(derived).collect()
+            })
+            .collect();
         let mut entity_types = Vec::with_capacity(self.entities.len());
+        let mut hierarchies = Vec::with_capacity(self.entities.len());
         let drafts = self.entities.into_iter().zip(keys).zip(is_foreign_key);
         let mut navigations = Vec::with_capacity(drafts.len());
         let mut uniqueness = Vec::with_capacity(drafts.len());
-        for (index, ((draft, key), is_foreign_key)) in drafts.enumerate() {
+        for (index, ((mut draft, key), is_foreign_key)) in drafts.enumerate() {
             navigations.push(draft.definition.navigations.clone());
             uniqueness.push(draft.indexes.iter().map(IndexDraft::uniqueness).collect::<Vec<_>>());
-            entity_types.push(draft.finish(index, key, &is_foreign_key)?);
+            let discriminator = draft.discriminator.take();
+            let (entity_type, types) = draft.finish(index, key, &is_foreign_key)?;
+            entity_types.push(entity_type);
+            hierarchies.push((types, discriminator));
         }
         let foreign_keys = relationships.into_iter().enumerate().map(|(index, relationship)| {
             let dependent = &mut entity_types[relationship.dependent.entity()];
@@ -243,11 +277,21 @@ impl ModelBuilder {
             let default_behavior = if is_required { DeleteBehavior::Cascade } else { DeleteBehavior::ClientSetNull };
             let position = dependent.foreign_keys.len();
             let principal = relationship.principal.entity();
+            let types = |end: relationships::End| {
+                let (entity, ordinal) = (end.entity(), end.ordinal());
+                (positions[entity][ordinal], ordinal..hierarchies[entity].0[ordinal].end)
+            };
+            let (dependent_type, dependent_types) = types(relationship.dependent);
+            let (principal_type, principal_types) = types(relationship.principal);
             let foreign_key = Arc::new(ForeignKey {
                 index,
                 position,
                 dependent: relationship.dependent.entity(),
                 principal,
+                dependent_type,
+                principal_type,
+                dependent_types,
+                principal_types,
                 properties: relationship.properties,
                 principal_properties: entity_types[principal].key.clone(),
                 is_unique: relationship.is_unique,
@@ -275,6 +319,8 @@ impl ModelBuilder {
             entity_types[entity].principal_count = principals.into_iter().filter(|p| *p).count();
         }
         for (entity_type, uniqueness) in entity_types.iter_mut().zip(&uniqueness) {
+            entity_type.has_relationships =
+                !entity_type.foreign_keys.is_empty() || !entity_type.referencing_foreign_keys.is_empty();
             index::add_foreign_key_indexes(entity_type, uniqueness);
         }
         for (entity, definitions) in navigations.into_iter().enumerate() {
@@ -300,7 +346,18 @@ impl ModelBuilder {
             });
             entity_types[entity].navigations = finished.collect();
         }
-        Ok(Model::new(entity_types, foreign_keys))
+        let count = entity_types.len();
+        let mut all = Vec::with_capacity(next_position);
+        let mut derived = Vec::with_capacity(next_position - count);
+        for ((entity_type, (types, discriminator)), positions) in
+            entity_types.into_iter().zip(hierarchies).zip(&positions)
+        {
+            let mut types = hierarchy::expand(entity_type, &types, discriminator, positions)?.into_iter();
+            all.extend(types.next());
+            derived.extend(types);
+        }
+        all.extend(derived);
+        Ok(Model::new(all, foreign_keys))
     }
 }
 
@@ -343,10 +400,7 @@ fn inherit_converters(entities: &mut [EntityDraft], keys: &[Vec<usize>], relatio
         let is_same = converter(dependent, property) == converter(principal, key)
             && entities[dependent].stored_type(property) == entities[principal].stored_type(key);
         if !is_same {
-            let name = |entity: usize, property: usize| {
-                let definition = &entities[entity].definition;
-                format!("{}.{}", definition.name, definition.properties[property].name)
-            };
+            let name = |entity: usize, property: usize| entities[entity].describe_property(property);
             let describe = |entity: usize, property: usize| match converter(entity, property) {
                 Some(converter) => format!("with the {converter:?}"),
                 None => "without a converter".to_owned(),
@@ -378,7 +432,7 @@ fn configure_nullability(entity: &mut EntityDraft, key: &[usize], relationship: 
              property of a nullable type which is not part of a key. Any foreign key can be marked as required, but only \
              foreign keys with at least one property of a nullable type can be marked as optional.",
             names.join(", "),
-            entity.definition.name
+            entity.types[relationship.dependent.ordinal()].name
         )));
     }
     let nullable: Vec<_> = relationship.properties.iter().filter(can_be_null).copied().collect();
@@ -395,19 +449,33 @@ impl EntityDraft {
         converter.as_ref().map_or(self.definition.properties[property].db_type, AnyValueConverter::provider_type)
     }
 
-    fn finish(self, index: usize, key: Vec<usize>, is_foreign_key: &[bool]) -> Result<EntityType> {
+    /// The root of the hierarchy, still with the members of all types.
+    fn finish(self, index: usize, key: Vec<usize>, is_foreign_key: &[bool]) -> Result<(EntityType, Vec<TypeDraft>)> {
         let name = self.definition.name;
         let mut properties = Vec::with_capacity(self.properties.len());
-        for (index, (definition, draft)) in self.definition.properties.iter().zip(self.properties).enumerate() {
+        let types: Vec<_> = (0..self.properties.len()).map(|p| self.types[self.declaring_type(p)].name).collect();
+        let columns = self.column_names();
+        let drafts = self.definition.properties.iter().zip(self.properties).zip(types.iter().zip(columns));
+        for (index, ((definition, mut draft), (name, column))) in drafts.enumerate() {
+            draft.column_name = Some(column);
             properties.push(draft.finish(name, index, definition, &key, is_foreign_key[index])?);
         }
         let indexes = self.indexes.into_iter().map(|i| i.finish(name, &properties)).collect::<Result<_>>()?;
-        Ok(EntityType {
+        let all: PropertySet = (0..properties.len()).collect();
+        let root = &self.types[0];
+        let entity_type = EntityType {
             name,
-            full_name: self.full_name,
-            type_id: self.type_id,
-            create: self.create,
-            index,
+            full_name: root.full_name,
+            type_id: root.type_id,
+            create: root.create,
+            root: index,
+            position: index,
+            hierarchy: None,
+            ordinal: 0,
+            base_type: None,
+            members: all.clone(),
+            readable: all,
+            has_relationships: false,
             table_name: self
                 .table
                 .or_else(|| self.definition.table.map(str::to_owned))
@@ -428,11 +496,13 @@ impl EntityDraft {
             principal_count: 0,
             navigations: Vec::new(),
             indexes,
-        })
+        };
+        Ok((entity_type, self.types))
     }
 
     fn find_key(&self) -> Result<Vec<usize>> {
-        let properties = &self.definition.properties;
+        // Only the root of a hierarchy has a key.
+        let properties = &self.definition.properties[self.types[0].properties.clone()];
         if let Some(key) = &self.key {
             if let Some((i, _)) = key.iter().enumerate().find(|(i, p)| key[..*i].contains(p)) {
                 let names: Vec<_> = key.iter().map(|p| format!("'{}'", properties[*p].name)).collect();
@@ -540,6 +610,7 @@ impl PropertyDraft {
             default_value_sql: self.default_value_sql,
             sentinel,
             unset_value: definition.unset_value,
+            value_of_rows: None,
         };
         if let Some(value) = self.default_value {
             property.default_value = Some(property.convert_to_provider(entity, value)?);
@@ -561,39 +632,83 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
         &mut self.model.entities[self.index]
     }
 
+    /// Whether `T` is the root of its hierarchy. If not, the model gets an error,
+    /// whose text the function returns for the names of the type and the root.
+    fn check_root(&mut self, message: impl FnOnce(&str, &str) -> String) -> bool {
+        let types = &self.model.entities[self.index].types;
+        if T::START.types == 0 {
+            return true;
+        }
+        let message = message(types[T::START.types].name, types[0].name);
+        self.model.fail(message);
+        false
+    }
+
+    fn check_key_type(&mut self) -> bool {
+        // CoreStrings.DerivedEntityTypeKey
+        self.check_root(|derived, root| {
+            format!(
+                "A key cannot be configured on '{derived}' because it is a derived type. The key must be configured on \
+                 the root type '{root}'. If you did not intend for '{root}' to be included in the model, ensure that it \
+                 is not referenced by a 'DbSet' field on your context, referenced in a configuration call to \
+                 'ModelBuilder' in 'on_model_creating', or referenced from a navigation on a type that is included in \
+                 the model."
+            )
+        })
+    }
+
+    fn check_table_type(&mut self) -> bool {
+        self.check_root(|derived, root| {
+            format!(
+                "The entity type '{derived}' cannot have a table of its own, because it is in the table of '{root}' \
+                 (TPH). The mapping strategies TPT and TPC are not supported yet."
+            )
+        })
+    }
+
     /// `HasKey(b => b.Id)`: sets the primary key. Return a tuple for a
     /// composite key: `|l| (l.order_id, l.line_number)`.
     pub fn has_key<S: MemberSelection<T>>(&mut self, key: impl FnOnce(T::Properties) -> S) -> &mut Self {
-        self.draft().key = Some(key(T::properties()).indexes());
+        if self.check_key_type() {
+            self.draft().key = Some(key(T::properties()).indexes());
+        }
         self
     }
 
     /// `HasNoKey()`: the entities can be queried, but not tracked or saved.
     /// For views and tables without a key.
     pub fn has_no_key(&mut self) -> &mut Self {
-        self.draft().key = Some(Vec::new());
+        if self.check_key_type() {
+            self.draft().key = Some(Vec::new());
+        }
         self
     }
 
     /// `ToView(name)`: the entities are read from a view. They can't be saved,
     /// and `ensure_created_async` doesn't create the view.
     pub fn to_view(&mut self, name: impl Into<String>) -> &mut Self {
-        self.draft().is_view = true;
-        self.draft().table = Some(name.into());
+        if self.check_table_type() {
+            self.draft().is_view = true;
+            self.draft().table = Some(name.into());
+        }
         self
     }
 
     /// `ToTable(name)`. Without it, the table has the name of the context's
     /// `DbSet` field, or that of the type if there is none.
     pub fn to_table(&mut self, name: impl Into<String>) -> &mut Self {
-        self.draft().is_view = false;
-        self.draft().table = Some(name.into());
+        if self.check_table_type() {
+            self.draft().is_view = false;
+            self.draft().table = Some(name.into());
+        }
         self
     }
 
     /// `ToTable(name, schema)`
     pub fn to_table_with_schema(&mut self, name: impl Into<String>, schema: impl Into<String>) -> &mut Self {
-        self.draft().schema = Some(schema.into());
+        if T::START.types == 0 {
+            self.draft().schema = Some(schema.into());
+        }
         self.to_table(name)
     }
 
@@ -602,8 +717,53 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
         &mut self,
         property: impl FnOnce(T::Properties) -> MemberExpression<T, P>,
     ) -> PropertyBuilder<'_, P> {
-        let draft = &mut self.draft().properties[property(T::properties()).index()];
-        PropertyBuilder { draft, _property: PhantomData }
+        PropertyBuilder::new(&mut self.draft().properties[property(T::properties()).index()])
+    }
+
+    /// `HasDiscriminator<P>(name)`: the column that says of which type of an
+    /// [inheritance](trait@Entity#inheritance) hierarchy a row is. Without this,
+    /// it is `discriminator`, and has the name of the type.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{Entity, ModelBuilder};
+    ///
+    /// #[derive(Entity)]
+    /// #[derived(RssBlog)]
+    /// struct Blog { blog_id: i32, url: String }
+    ///
+    /// #[derive(Entity)]
+    /// struct RssBlog { #[base] blog: Blog, rss_url: String }
+    ///
+    /// let mut model = ModelBuilder::new();
+    /// model
+    ///     .entity::<Blog>()
+    ///     .has_discriminator::<String>("blog_type")
+    ///     .has_value::<Blog>("blog_base")
+    ///     .has_value::<RssBlog>("blog_rss")
+    ///     .property()
+    ///     .has_max_length(200);
+    /// # let model = model.finalize_model()?;
+    /// # let blog = model.find_entity_type::<Blog>().unwrap().discriminator_property().unwrap();
+    /// # assert_eq!((blog.column_name(), blog.max_length()), ("blog_type", Some(200)));
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    ///
+    /// `P` can also be a number or an enum with `#[derive(PropertyValue)]`; then
+    /// every type that isn't abstract needs a value.
+    pub fn has_discriminator<P: NonNullable>(&mut self, name: &'static str) -> DiscriminatorBuilder<'_, P> {
+        DiscriminatorBuilder::with_column(self.model, self.index, name)
+    }
+
+    /// `HasDiscriminator(b => b.BlogType)`: like
+    /// [`has_discriminator`](Self::has_discriminator), for a property of the root
+    /// type. The context sets it when an entity is added, and it can't change
+    /// afterwards.
+    pub fn has_discriminator_property<P: NonNullable>(
+        &mut self,
+        property: impl FnOnce(T::Properties) -> MemberExpression<T, P>,
+    ) -> DiscriminatorBuilder<'_, P> {
+        let property = property(T::properties()).index();
+        DiscriminatorBuilder::with_property(self.model, self.index, property)
     }
 
     /// `HasIndex(b => b.Url)`: configures an index. Return a tuple for an index
@@ -690,12 +850,12 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
         navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, Reference<P>>,
     ) -> ReferenceNavigationBuilder<'_, T, P> {
         let navigation = navigation(T::properties()).index();
-        ReferenceNavigationBuilder::new(self.model, self.index, Some(navigation))
+        ReferenceNavigationBuilder::new(self.model, (self.index, T::START.types), Some(navigation))
     }
 
     /// `HasOne<P>()`: a relationship to `P` without a navigation in this type.
     pub fn has_one_of<P: Entity>(&mut self) -> ReferenceNavigationBuilder<'_, T, P> {
-        ReferenceNavigationBuilder::new(self.model, self.index, None)
+        ReferenceNavigationBuilder::new(self.model, (self.index, T::START.types), None)
     }
 
     /// `HasMany(b => b.Posts)`: configures the relationship of a
@@ -705,7 +865,7 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
         navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, Collection<D>>,
     ) -> CollectionNavigationBuilder<'_, T, D> {
         let navigation = navigation(T::properties()).index();
-        CollectionNavigationBuilder::new(self.model, self.index, Some(navigation))
+        CollectionNavigationBuilder::new(self.model, (self.index, T::START.types), Some(navigation))
     }
 }
 
@@ -716,7 +876,11 @@ pub struct PropertyBuilder<'a, P> {
     _property: PhantomData<fn() -> P>,
 }
 
-impl<P: PropertyValue> PropertyBuilder<'_, P> {
+impl<'a, P: PropertyValue> PropertyBuilder<'a, P> {
+    pub(super) fn new(draft: &'a mut PropertyDraft) -> Self {
+        Self { draft, _property: PhantomData }
+    }
+
     /// `IsRequired(required)`: whether the column rejects null. `Option`
     /// properties accept it by default, others never do.
     pub fn is_required(&mut self, required: bool) -> &mut Self {

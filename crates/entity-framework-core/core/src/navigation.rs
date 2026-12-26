@@ -4,12 +4,11 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use hashbrown::{HashMap, HashSet};
-use parking_lot::RwLock;
 
-use crate::entity::{Entity, EntityCell, Tracked, address_of};
+use crate::entity::{Entity, EntityCell, IntoTracked, Tracked, WeakTracked, address_of};
 
 /// A reference navigation, such as `Blog? Blog` of a post: the one entity on
 /// the other side of a relationship, or nothing.
@@ -84,18 +83,18 @@ pub struct Collection<T: 'static> {
 /// entities otherwise; see [`break_cycles`].
 enum Link<T: 'static> {
     Strong(Strong<T>),
-    Weak(Weak<RwLock<T>>),
+    Weak(WeakTracked<T>),
 }
 
 /// Always has a value, except while it is dropped.
-struct Strong<T: 'static>(Option<Arc<RwLock<T>>>);
+struct Strong<T: 'static>(Option<Tracked<T>>);
 
 impl<T: 'static> Drop for Strong<T> {
     fn drop(&mut self) {
         if let Some(entity) = self.0.take() {
             // Otherwise this only lowers the count.
-            if Arc::strong_count(&entity) == 1 {
-                drop_flat(entity);
+            if entity.strong_count() == 1 {
+                drop_flat(entity.into_any());
             }
         }
     }
@@ -131,33 +130,33 @@ fn drop_flat(entity: Arc<dyn Any>) {
 
 impl<T: 'static> Link<T> {
     fn new(entity: Tracked<T>) -> Self {
-        Self::Strong(Strong(Some(entity.into_arc())))
+        Self::Strong(Strong(Some(entity)))
     }
 
     fn get(&self) -> Option<Tracked<T>> {
         match self {
-            Self::Strong(entity) => entity.0.clone().map(Tracked::from_arc),
-            Self::Weak(entity) => entity.upgrade().map(Tracked::from_arc),
+            Self::Strong(entity) => entity.0.clone(),
+            Self::Weak(entity) => entity.upgrade(),
         }
     }
 
     fn address(&self) -> usize {
         match self {
-            Self::Strong(entity) => entity.0.as_ref().map_or(0, |e| Arc::as_ptr(e).cast::<()>() as usize),
-            Self::Weak(entity) => entity.as_ptr().cast::<()>() as usize,
+            Self::Strong(entity) => entity.0.as_ref().map_or(0, Tracked::address),
+            Self::Weak(entity) => entity.address(),
         }
     }
 
     fn is_alive(&self) -> bool {
         match self {
             Self::Strong(_) => true,
-            Self::Weak(entity) => entity.strong_count() > 0,
+            Self::Weak(entity) => entity.is_alive(),
         }
     }
 
     fn weaken(&mut self) {
         if let Self::Strong(Strong(Some(entity))) = self {
-            *self = Self::Weak(Arc::downgrade(entity));
+            *self = Self::Weak(entity.downgrade());
         }
     }
 }
@@ -184,8 +183,8 @@ impl<T: 'static> Reference<T> {
 
     /// `post.Blog = blog`. The context sets the foreign key when it looks for
     /// changes.
-    pub fn set(&mut self, entity: impl Into<Tracked<T>>) {
-        self.link = Some(Link::new(entity.into()));
+    pub fn set(&mut self, entity: impl IntoTracked<T>) {
+        self.link = Some(Link::new(entity.into_tracked()));
     }
 
     /// `post.Blog = null`: ends the relationship. If the foreign key can't be
@@ -220,16 +219,17 @@ impl<T: 'static> Collection<T> {
     /// `Add(entity)`. The context sets the foreign key of the entity, and
     /// tracks it if it is new, when it looks for changes. Then it also removes an
     /// entity that was added twice.
-    pub fn add(&mut self, entity: impl Into<Tracked<T>>) {
-        self.links.push(Link::new(entity.into()));
+    pub fn add(&mut self, entity: impl IntoTracked<T>) {
+        self.links.push(Link::new(entity.into_tracked()));
     }
 
     /// `Remove(entity)`: whether it was in the collection. If its foreign key
     /// can't be null, that deletes the entity, unless
     /// [`on_delete`](crate::metadata::RelationshipBuilder::on_delete) says
     /// otherwise.
-    pub fn remove(&mut self, entity: &Tracked<T>) -> bool {
-        let position = self.links.iter().position(|l| l.address() == entity.address());
+    pub fn remove(&mut self, entity: impl IntoTracked<T>) -> bool {
+        let address = entity.into_tracked().address();
+        let position = self.links.iter().position(|l| l.address() == address);
         position.map(|i| self.links.remove(i)).is_some()
     }
 
@@ -249,8 +249,9 @@ impl<T: 'static> Collection<T> {
     }
 
     /// `Contains(entity)`: whether this instance is in the collection.
-    pub fn contains(&self, entity: &Tracked<T>) -> bool {
-        self.links.iter().any(|l| l.address() == entity.address())
+    pub fn contains(&self, entity: impl IntoTracked<T>) -> bool {
+        let address = entity.into_tracked().address();
+        self.links.iter().any(|l| l.address() == address)
     }
 
     /// `ElementAtOrDefault(index)`
@@ -324,20 +325,20 @@ impl<T: 'static> fmt::Debug for Collection<T> {
     }
 }
 
-impl<T: 'static> From<T> for Reference<T> {
-    fn from(entity: T) -> Self {
-        Tracked::new(entity).into()
+impl<T: Entity, D: Entity<Root = T::Root>> From<D> for Reference<T> {
+    fn from(entity: D) -> Self {
+        Self { link: Some(Link::new(entity.into_tracked())) }
     }
 }
 
-impl<T: 'static> From<Tracked<T>> for Reference<T> {
-    fn from(entity: Tracked<T>) -> Self {
-        Self { link: Some(Link::new(entity)) }
+impl<T: Entity, D: Entity<Root = T::Root>> From<Tracked<D>> for Reference<T> {
+    fn from(entity: Tracked<D>) -> Self {
+        Self { link: Some(Link::new(entity.into_tracked())) }
     }
 }
 
-impl<T: 'static> From<&Tracked<T>> for Reference<T> {
-    fn from(entity: &Tracked<T>) -> Self {
+impl<T: Entity, D: Entity<Root = T::Root>> From<&Tracked<D>> for Reference<T> {
+    fn from(entity: &Tracked<D>) -> Self {
         entity.clone().into()
     }
 }
@@ -348,28 +349,28 @@ impl<T: 'static> From<Option<Tracked<T>>> for Reference<T> {
     }
 }
 
-impl<T: 'static, E: Into<Tracked<T>>> From<Vec<E>> for Collection<T> {
+impl<T: 'static, E: IntoTracked<T>> From<Vec<E>> for Collection<T> {
     fn from(entities: Vec<E>) -> Self {
         entities.into_iter().collect()
     }
 }
 
-impl<T: 'static, E: Into<Tracked<T>>, const COUNT: usize> From<[E; COUNT]> for Collection<T> {
+impl<T: 'static, E: IntoTracked<T>, const COUNT: usize> From<[E; COUNT]> for Collection<T> {
     fn from(entities: [E; COUNT]) -> Self {
         entities.into_iter().collect()
     }
 }
 
-impl<T: 'static, E: Into<Tracked<T>>> FromIterator<E> for Collection<T> {
+impl<T: 'static, E: IntoTracked<T>> FromIterator<E> for Collection<T> {
     fn from_iter<I: IntoIterator<Item = E>>(entities: I) -> Self {
-        Self { links: entities.into_iter().map(|e| Link::new(e.into())).collect() }
+        Self { links: entities.into_iter().map(|e| Link::new(e.into_tracked())).collect() }
     }
 }
 
-impl<T: 'static, E: Into<Tracked<T>>> Extend<E> for Collection<T> {
+impl<T: 'static, E: IntoTracked<T>> Extend<E> for Collection<T> {
     /// `AddRange(entities)`
     fn extend<I: IntoIterator<Item = E>>(&mut self, entities: I) {
-        self.links.extend(entities.into_iter().map(|e| Link::new(e.into())));
+        self.links.extend(entities.into_iter().map(|e| Link::new(e.into_tracked())));
     }
 }
 
@@ -518,6 +519,33 @@ pub trait NavigationValue: Any + Send + Sync {
     /// Makes the links of a collection to some entities weak.
     fn weaken_collection(&mut self, _addresses: &HashSet<usize>) {}
     fn as_any(&self) -> &dyn Any;
+}
+
+/// A navigation that another type of the hierarchy has: it is always empty.
+pub(crate) struct NoNavigation;
+
+impl NavigationValue for NoNavigation {
+    fn matches(&self, _: &Snapshot) -> bool {
+        true
+    }
+
+    fn entities(&self) -> Vec<AnyTracked> {
+        Vec::new()
+    }
+
+    fn owned_entities(&self) -> Vec<AnyTracked> {
+        Vec::new()
+    }
+
+    fn set_entities(&mut self, _: Vec<AnyTracked>) {}
+
+    fn apply(&mut self, _: &[LinkChange], _: Option<&mut Snapshot>) {}
+
+    fn weaken(&mut self, _: usize) {}
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 fn link_to<T: Entity>(entity: &Arc<dyn EntityCell>) -> Option<Link<T>> {

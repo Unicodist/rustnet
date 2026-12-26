@@ -51,7 +51,7 @@ impl fmt::Debug for InMemoryDatabaseRoot {
 /// `InMemoryStore`: a database.
 #[derive(Default)]
 pub(crate) struct Store {
-    /// By the full name of the entity type.
+    /// By the full name of the entity type at the top of the hierarchy.
     tables: HashMap<String, Table>,
     is_created: bool,
     /// The last row version, for the whole database like in SQL Server.
@@ -97,7 +97,7 @@ impl Store {
     pub(crate) fn query(&self, query: &Query) -> Result<Vec<Row>> {
         match (&query.key, &query.source) {
             (Some(key), QuerySource::Table(entity_type)) => {
-                let table = self.tables.get(entity_type.full_name());
+                let table = self.tables.get(entity_type.root_type_name());
                 let row = table.and_then(|t| Some(t.rows[t.by_key.get(key)?].clone()));
                 Ok(row.into_iter().collect())
             }
@@ -107,7 +107,7 @@ impl Store {
 
     /// The rows of a table, in the order they were added.
     pub(crate) fn rows(&self, entity_type: &EntityType) -> impl Iterator<Item = &Row> {
-        self.tables.get(entity_type.full_name()).into_iter().flat_map(|t| t.rows.values())
+        self.tables.get(entity_type.root_type_name()).into_iter().flat_map(|t| t.rows.values())
     }
 
     /// `InMemoryIntegerValueGenerator.Next`
@@ -127,10 +127,10 @@ impl Store {
     }
 
     fn table(&mut self, entity_type: &EntityType) -> &mut Table {
-        if !self.tables.contains_key(entity_type.full_name()) {
-            self.tables.insert(entity_type.full_name().to_owned(), Table::default());
+        if !self.tables.contains_key(entity_type.root_type_name()) {
+            self.tables.insert(entity_type.root_type_name().to_owned(), Table::default());
         }
-        self.tables.get_mut(entity_type.full_name()).expect("inserted above")
+        self.tables.get_mut(entity_type.root_type_name()).expect("inserted above")
     }
 
     /// `ExecuteTransaction`: applies all entries, or none.
@@ -206,6 +206,9 @@ impl Store {
                 row[setter.property] = query::convert(value, properties[setter.property].db_type())?;
             }
             for property in &versions {
+                if row[property.index()].is_null() && !entity_type.has_property(property) {
+                    continue; // of another type in the hierarchy
+                }
                 if let Some(version) = self.next_generated(entity_type, property)? {
                     row[property.index()] = version;
                 }
@@ -432,7 +435,8 @@ impl Table {
         let conflicts: Vec<_> = entity_type
             .properties()
             .iter()
-            .filter(|p| p.is_concurrency_token() && row[p.index()] != original[p.index()])
+            .filter(|p| p.is_concurrency_token() && entry.original_entity_type().has_property(p))
+            .filter(|p| row[p.index()] != original[p.index()])
             .collect();
         if conflicts.is_empty() {
             return Ok(id);

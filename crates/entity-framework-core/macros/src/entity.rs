@@ -40,9 +40,19 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut properties = Vec::new();
     let mut navigations = Vec::new();
     let mut not_mapped = Vec::new();
+    let mut base = None;
     for field in &fields.named {
         let ident = field.ident.as_ref().expect("fields are named");
-        if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("not_mapped")) {
+        if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("base")) {
+            attr.meta.require_path_only()?;
+            let names = PROPERTY_ATTRIBUTES.iter().chain(&NAVIGATION_ATTRIBUTES).chain(&["not_mapped"]);
+            if let Some(other) = field.attrs.iter().find(|a| names.clone().any(|name| a.path().is_ident(name))) {
+                return Err(syn::Error::new_spanned(other, "the `#[base]` field can't have a mapping of its own"));
+            }
+            if base.replace((ident, &field.vis, &field.ty)).is_some() {
+                return Err(syn::Error::new_spanned(attr, "an entity type has only one `#[base]`"));
+            }
+        } else if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("not_mapped")) {
             attr.meta.require_path_only()?;
             let names = PROPERTY_ATTRIBUTES.iter().chain(&NAVIGATION_ATTRIBUTES);
             if let Some(other) = field.attrs.iter().find(|a| names.clone().any(|name| a.path().is_ident(name))) {
@@ -56,8 +66,20 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     }
 
+    let derived = derived(&input.attrs)?;
+    if base.is_some() {
+        check_derived_type(&input, fields)?;
+    }
+    let is_abstract = is_abstract(&input.attrs)?;
+    if let (Some(attr), true) = (is_abstract, derived.is_empty()) {
+        // CoreStrings.AbstractLeafEntityType
+        return Err(syn::Error::new_spanned(
+            attr,
+            "no type derives from this one, so there would be no entities: add `#[derived(...)]`, or remove `abstract`",
+        ));
+    }
     let table = table(&input.attrs)?;
-    let indexes = indexes(&input.attrs, &properties, &krate)?;
+    let indexes = indexes(&input.attrs, &properties, base.is_some(), &krate)?;
     if input.attrs.iter().any(|a| a.path().is_ident("keyless")) {
         let mut attributes = fields.named.iter().flat_map(|f| &f.attrs);
         if let Some(key) = attributes.find(|a| a.path().is_ident("key")) {
@@ -83,6 +105,76 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let own_members = scoped(quote!(Self));
     let other_members = scoped(quote!(__S));
     let property_count = properties.len();
+    let entity = quote!(<Self as #krate::Entity>);
+    let base_ident = base.map(|(ident, ..)| ident);
+    let base_type = base.map(|(.., ty)| ty);
+    let base_member =
+        base.map(|(ident, vis, ty)| quote!(#vis #ident: <#ty as #krate::query::QueryElement>::Expressions<__Scope>,));
+    let Hierarchy { items: hierarchy, impls: hierarchy_impls } =
+        hierarchy(&input, base_ident, base_type, &derived, property_count, navigations.len(), &krate);
+    let definition_calls = {
+        let is_abstract = is_abstract.map(|_| quote!(.is_abstract()));
+        // Spanned to the type, which may not have the right `#[base]`.
+        let derived = derived.iter().map(|ty| quote_spanned!(ty.span()=> .derived::<Self, #ty>()));
+        quote!(#is_abstract #(#derived)*)
+    };
+    // `TypeId`s and downcasts need nothing of the other types.
+    let type_tests = (!derived.is_empty()).then(|| {
+        let scoped_members = scoped(quote!(__Scope));
+        let methods = type_tests(name, &ty_generics.to_token_stream(), &krate);
+        quote! {
+            #[allow(dead_code)]
+            impl #member_impl_generics #scoped_members #where_clause {
+                #methods
+            }
+        }
+    });
+    let deref = base.map(|(ident, _, ty)| {
+        quote! {
+            impl #member_impl_generics ::core::ops::Deref for #members #member_ty_generics #where_clause {
+                type Target = <#ty as #krate::query::QueryElement>::Expressions<__Scope>;
+
+                fn deref(&self) -> &Self::Target {
+                    &self.#ident
+                }
+            }
+
+            impl #impl_generics ::core::ops::Deref for #name #ty_generics #where_clause {
+                type Target = #ty;
+
+                fn deref(&self) -> &#ty {
+                    &self.#ident
+                }
+            }
+
+            impl #impl_generics ::core::ops::DerefMut for #name #ty_generics #where_clause {
+                fn deref_mut(&mut self) -> &mut #ty {
+                    &mut self.#ident
+                }
+            }
+        }
+    });
+    let base_expressions = base.map(
+        |(ident, _, ty)| quote!(#ident: <#ty as #krate::query::QueryElement>::expressions::<__S>(&mut { first }),),
+    );
+    // What the type doesn't have itself is in its base, or another type of the
+    // hierarchy has it.
+    let (other_value, set_other_value, other_navigation, other_navigation_mut) = match base_ident {
+        Some(base) => (
+            quote!(#krate::Entity::get_value(&self.#base, index)),
+            quote!(return #krate::Entity::set_value(&mut self.#base, index, value)),
+            quote!(#krate::Entity::navigation(&self.#base, index)),
+            quote!(#krate::Entity::navigation_mut(&mut self.#base, index)),
+        ),
+        None => (
+            quote!(#krate::__private::no_property::<Self>(index)),
+            quote!({ #krate::__private::no_property::<Self>(index); }),
+            quote!(#krate::__private::no_navigation::<Self>(index)),
+            quote!(#krate::__private::no_navigation_mut::<Self>(index)),
+        ),
+    };
+    let detect_base = base_ident.map(|base| quote!(#krate::Entity::detect_changes(&self.#base, original, changed);));
+    let read_base = base_ident.map(|base| quote!(#base: #krate::Entity::from_values(values)?,));
     let index: Vec<usize> = (0..properties.len()).collect();
     let ident: Vec<_> = properties.iter().map(|p| p.ident).collect();
     let vis: Vec<_> = properties.iter().map(|p| p.vis).collect();
@@ -98,28 +190,25 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         let Property { ty, name, config, .. } = n;
         quote_spanned!(ty.span()=> #krate::metadata::NavigationDefinition::new::<#ty>(#name) #config)
     });
-    let navigation_count = navigations.len();
     let navigation_index: Vec<usize> = (0..navigations.len()).collect();
     let navigation_ident: Vec<_> = navigations.iter().map(|n| n.0.ident).collect();
     let navigation_vis: Vec<_> = navigations.iter().map(|n| n.0.vis).collect();
     let navigation_ty: Vec<_> = navigations.iter().map(|n| n.0.ty).collect();
     let navigation_name: Vec<_> = navigations.iter().map(|n| &n.0.name).collect();
     // The defaults are right for a type without navigations.
-    let navigation_access = (!navigations.is_empty()).then(|| {
+    let navigation_access = (!navigations.is_empty() || base.is_some()).then(|| {
         quote! {
-            const NAVIGATIONS: usize = #navigation_count;
-
             fn navigation(&self, index: usize) -> &dyn #krate::__private::NavigationValue {
-                match index {
+                match index.wrapping_sub(#entity::START.navigations) {
                     #(#navigation_index => &self.#navigation_ident,)*
-                    _ => ::core::panic!("'{}' has no navigation with index {}", #name_text, index),
+                    _ => #other_navigation,
                 }
             }
 
             fn navigation_mut(&mut self, index: usize) -> &mut dyn #krate::__private::NavigationValue {
-                match index {
+                match index.wrapping_sub(#entity::START.navigations) {
                     #(#navigation_index => &mut self.#navigation_ident,)*
-                    _ => ::core::panic!("'{}' has no navigation with index {}", #name_text, index),
+                    _ => #other_navigation_mut,
                 }
             }
         }
@@ -131,6 +220,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             #[doc = #members_doc]
             #[allow(dead_code, missing_docs)]
             #struct_vis struct #members #member_impl_generics #where_clause {
+                #base_member
                 #(#vis #ident: #krate::MemberExpression<__Scope, #ty>,)*
                 #(#navigation_vis #navigation_ident: #krate::NavigationExpression<__Scope, #navigation_ty>,)*
                 __offset: usize,
@@ -151,22 +241,29 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 type Element = #name #ty_generics;
 
                 fn append_nodes(self, nodes: &mut ::std::vec::Vec<#krate::query::ExpressionNode>) {
-                    nodes.extend((0..#property_count).map(|i| {
+                    let count = <#name #ty_generics as #krate::Entity>::TOTAL.properties;
+                    nodes.extend((0..count).map(|i| {
                         #krate::query::ExpressionNode::Property(self.__offset + i)
                     }));
                 }
             }
+
+            #hierarchy_impls
+            #type_tests
+            #deref
 
             impl #impl_generics #krate::query::QueryElement for #name #ty_generics #where_clause {
                 type Expressions<__S> = #other_members;
 
                 fn expressions<__S>(offset: &mut usize) -> Self::Expressions<__S> {
                     let first = *offset;
-                    *offset += #property_count;
+                    *offset += #entity::TOTAL.properties;
                     #members {
-                        #(#ident: #krate::MemberExpression::new(first + #index, #property_name),)*
-                        #(#navigation_ident:
-                            #krate::NavigationExpression::new(#navigation_index, #navigation_name),)*
+                        #base_expressions
+                        #(#ident: #krate::MemberExpression::new(
+                            first + #entity::START.properties + #index, #property_name),)*
+                        #(#navigation_ident: #krate::NavigationExpression::new(
+                            #entity::START.navigations + #navigation_index, #navigation_name),)*
                         __offset: first,
                         __types: ::core::marker::PhantomData,
                     }
@@ -198,6 +295,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
             impl #impl_generics #krate::Entity for #name #ty_generics #where_clause {
                 type Properties = #own_members;
+                #hierarchy
 
                 fn properties() -> Self::Properties {
                     <Self as #krate::query::QueryElement>::expressions(&mut 0)
@@ -208,24 +306,25 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                         .navigations(::std::vec![#(#navigation_definitions),*])
                         .indexes(::std::vec![#(#indexes),*])
                         #table
+                        #definition_calls
                 }
 
                 #navigation_access
 
                 fn get_value(&self, index: usize) -> #krate::DbValue {
-                    match index {
+                    match index.wrapping_sub(#entity::START.properties) {
                         #(#index => <#ty as #krate::PropertyValue>::to_db_value(&self.#ident),)*
-                        _ => ::core::panic!("'{}' has no property with index {}", #name_text, index),
+                        _ => #other_value,
                     }
                 }
 
                 #[allow(unused_variables)]
                 fn set_value(&mut self, index: usize, value: &#krate::DbValue) -> #krate::__private::Result<()> {
-                    match index {
+                    match index.wrapping_sub(#entity::START.properties) {
                         #(#index => {
                             self.#ident = #krate::__private::convert_property(value, #name_text, #property_name)?;
                         })*
-                        _ => ::core::panic!("'{}' has no property with index {}", #name_text, index),
+                        _ => #set_other_value,
                     }
                     #[allow(unreachable_code)]
                     ::core::result::Result::Ok(())
@@ -233,9 +332,11 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
                 #[allow(unused_variables)]
                 fn detect_changes(&self, original: &[#krate::DbValue], changed: &mut #krate::PropertySet) {
+                    #detect_base
                     #(
-                        if !<#ty as #krate::PropertyValue>::equals_db_value(&self.#ident, &original[#index]) {
-                            changed.insert(#index);
+                        let index = #entity::START.properties + #index;
+                        if !<#ty as #krate::PropertyValue>::equals_db_value(&self.#ident, &original[index]) {
+                            changed.insert(index);
                         }
                     )*
                 }
@@ -243,7 +344,9 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 #[allow(unused_variables)]
                 fn from_values(values: &[#krate::DbValue]) -> #krate::__private::Result<Self> {
                     ::core::result::Result::Ok(Self {
-                        #(#ident: #krate::__private::read_property(values, #index, #name_text, #property_name)?,)*
+                        #read_base
+                        #(#ident: #krate::__private::read_property(
+                            values, #entity::START.properties + #index, #name_text, #property_name)?,)*
                         #(#navigation_ident: ::core::default::Default::default(),)*
                         #(#not_mapped: ::core::default::Default::default(),)*
                     })
@@ -251,6 +354,174 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         };
     })
+}
+
+/// `#[derived(Cat, Dog)]`
+fn derived(attrs: &[Attribute]) -> syn::Result<Vec<Type>> {
+    let mut types: Vec<Type> = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("derived")) {
+        let list = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
+        if list.is_empty() {
+            return Err(syn::Error::new_spanned(attr, "expected the types that derive from this one"));
+        }
+        for ty in list {
+            if types.contains(&ty) {
+                return Err(syn::Error::new_spanned(ty, "this type is in the list already"));
+            }
+            types.push(ty);
+        }
+    }
+    Ok(types)
+}
+
+/// `abstract` of `#[entity(abstract)]`
+fn is_abstract(attrs: &[Attribute]) -> syn::Result<Option<&Attribute>> {
+    let mut found = None;
+    for attr in attrs.iter().filter(|a| a.path().is_ident("entity")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("abstract") {
+                found = Some(attr);
+            } else {
+                // `crate = path`, which is checked where it is used.
+                meta.value()?.parse::<proc_macro2::TokenTree>()?;
+                while !meta.input.is_empty() && !meta.input.peek(Token![,]) {
+                    meta.input.parse::<proc_macro2::TokenTree>()?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(found)
+}
+
+/// What only the type at the top of a hierarchy can say.
+fn check_derived_type(input: &DeriveInput, fields: &syn::FieldsNamed) -> syn::Result<()> {
+    let find = |attrs: &[Attribute], name: &str| attrs.iter().find(|a| a.path().is_ident(name)).cloned();
+    if let Some(attr) = find(&input.attrs, "keyless") {
+        return Err(syn::Error::new_spanned(attr, "`#[keyless]` belongs on the type at the top of the hierarchy"));
+    }
+    if let Some(attr) = find(&input.attrs, "table") {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "all types of a hierarchy are in one table, so `#[table]` belongs on the type at the top; tables for \
+             derived types (TPT and TPC) are not supported yet",
+        ));
+    }
+    if let Some(attr) = fields.named.iter().find_map(|f| find(&f.attrs, "key")) {
+        // CoreStrings.KeyAttributeOnDerivedEntity
+        return Err(syn::Error::new_spanned(
+            attr,
+            "a derived type has the key of the type at the top of the hierarchy, so `#[key]` belongs there",
+        ));
+    }
+    Ok(())
+}
+
+/// The place of the type in its hierarchy: items of the `Entity` trait. The
+/// other traits are implemented next to it.
+fn hierarchy(
+    input: &DeriveInput,
+    base: Option<&Ident>,
+    base_type: Option<&Type>,
+    derived: &[Type],
+    properties: usize,
+    navigations: usize,
+    krate: &Path,
+) -> Hierarchy {
+    let shape = quote!(#krate::__private::Shape);
+    let entity = quote!(<Self as #krate::Entity>);
+    let root = match base_type {
+        Some(base) => quote!(<#base as #krate::Entity>::Root),
+        None => quote!(Self),
+    };
+    let subtree = (!derived.is_empty()).then(|| {
+        let derived = derived.iter().map(|ty| quote_spanned!(ty.span()=> <#ty as #krate::Entity>::SUBTREE));
+        quote!(const SUBTREE: #shape = #entity::OWN #(.plus(#derived))*;)
+    });
+    let as_base = base.zip(base_type).map(|(base, base_type)| {
+        quote! {
+            const START: #shape = <#base_type as #krate::__private::HasDerived<Self>>::START;
+
+            fn derives_from(type_id: ::core::any::TypeId) -> bool {
+                type_id == ::core::any::TypeId::of::<Self>() || <#base_type as #krate::Entity>::derives_from(type_id)
+            }
+
+            fn as_type(&self, type_id: ::core::any::TypeId) -> ::core::option::Option<&dyn ::core::any::Any> {
+                if type_id == ::core::any::TypeId::of::<Self>() {
+                    return ::core::option::Option::Some(self);
+                }
+                #krate::Entity::as_type(&self.#base, type_id)
+            }
+
+            fn as_type_mut(
+                &mut self,
+                type_id: ::core::any::TypeId,
+            ) -> ::core::option::Option<&mut dyn ::core::any::Any> {
+                if type_id == ::core::any::TypeId::of::<Self>() {
+                    return ::core::option::Option::Some(self);
+                }
+                #krate::Entity::as_type_mut(&mut self.#base, type_id)
+            }
+        }
+    });
+    let items = quote! {
+        type Root = #root;
+        const OWN: #shape = #shape::new(#properties, #navigations);
+        #subtree
+        #as_base
+    };
+
+    let name = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let base_impl = base_type.map(|base| {
+        quote! {
+            impl #impl_generics #krate::__private::DerivedEntity for #name #ty_generics #where_clause {
+                type Base = #base;
+            }
+        }
+    });
+    let derived_impls = derived.iter().enumerate().map(|(position, ty)| {
+        let before = derived[..position].iter().map(|ty| quote!(<#ty as #krate::Entity>::SUBTREE));
+        quote! {
+            impl #impl_generics #krate::__private::HasDerived<#ty> for #name #ty_generics #where_clause {
+                const START: #shape = #entity::START.plus(#entity::OWN) #(.plus(#before))*;
+            }
+        }
+    });
+    let impls = quote!(#base_impl #(#derived_impls)*);
+    Hierarchy { items, impls }
+}
+
+struct Hierarchy {
+    items: TokenStream,
+    impls: TokenStream,
+}
+
+/// Methods of the members of a type that others derive from.
+fn type_tests(name: &Ident, generics: &TokenStream, krate: &Path) -> TokenStream {
+    let entity = quote!(<#name #generics as #krate::Entity>);
+    quote! {
+        /// `a is Cat`: whether the entity is of type `D`, or of one that
+        /// derives from it.
+        pub fn is<D: #krate::Entity<Root = #entity::Root>>(self) -> #krate::Expression<__Scope, bool> {
+            #krate::__private::is_type::<__Scope, D>(self.__offset)
+        }
+
+        /// `(Cat)a`: the members of the type `D`. They are null for an entity
+        /// that isn't a `D`.
+        pub fn cast<D: #krate::Entity<Root = #entity::Root>>(
+            self,
+        ) -> <D as #krate::query::QueryElement>::Expressions<__Scope> {
+            <D as #krate::query::QueryElement>::expressions::<__Scope>(&mut { self.__offset })
+        }
+
+        /// `a as Cat`: the entity as the type `D`, or null if it isn't one.
+        pub fn as_type<D: #krate::Entity<Root = #entity::Root>>(
+            self,
+        ) -> #krate::query::OptionalExpressions<__Scope, D> {
+            #krate::__private::as_type::<__Scope, D>(self.__offset)
+        }
+    }
 }
 
 /// `#[table("name", schema = "name")]` as calls on `EntityDefinition`.
@@ -277,6 +548,8 @@ fn table(attrs: &[Attribute]) -> syn::Result<TokenStream> {
                 calls.extend(quote!(.schema(#schema)));
                 Ok(())
             })?;
+        } else if attr.path().is_ident("base") {
+            return Err(syn::Error::new_spanned(attr, "`#[base]` belongs on the field that has the base type"));
         } else if let Some(name) =
             PROPERTY_ATTRIBUTES.iter().chain(&NAVIGATION_ATTRIBUTES).find(|name| attr.path().is_ident(name))
         {
@@ -288,7 +561,12 @@ fn table(attrs: &[Attribute]) -> syn::Result<TokenStream> {
 
 /// `#[index(a, b, is_unique = true, name = "...", is_descending(true, false))]`,
 /// or `all_descending = true`, as `IndexDefinition`s.
-fn indexes(attrs: &[Attribute], properties: &[Property<'_>], krate: &Path) -> syn::Result<Vec<TokenStream>> {
+fn indexes(
+    attrs: &[Attribute],
+    properties: &[Property<'_>],
+    is_derived: bool,
+    krate: &Path,
+) -> syn::Result<Vec<TokenStream>> {
     let mut indexes = Vec::new();
     for attr in attrs.iter().filter(|a| a.path().is_ident("index")) {
         attr.parse_args_with(|input: syn::parse::ParseStream| {
@@ -332,13 +610,14 @@ fn indexes(attrs: &[Attribute], properties: &[Property<'_>], krate: &Path) -> sy
                     calls.extend(quote!(.descending(::std::vec![#(#values),*])));
                 } else {
                     let name = ident.unraw().to_string();
-                    let Some(index) = properties.iter().position(|p| p.name == name) else {
+                    // The base type can have it, too. Then the compiler checks it.
+                    if !is_derived && !properties.iter().any(|p| p.name == name) {
                         return Err(syn::Error::new_spanned(ident, format!("there is no property `{name}`")));
-                    };
-                    if columns.contains(&index) {
+                    }
+                    if columns.contains(&ident) {
                         return Err(syn::Error::new_spanned(ident, "the index has this property already"));
                     }
-                    columns.push(index);
+                    columns.push(ident);
                 }
                 if !input.is_empty() {
                     input.parse::<Token![,]>()?;
@@ -347,6 +626,10 @@ fn indexes(attrs: &[Attribute], properties: &[Property<'_>], krate: &Path) -> sy
             if columns.is_empty() {
                 return Err(input.error("expected the name of a property"));
             }
+            let columns = columns.iter().map(|ident| {
+                quote_spanned!(ident.span()=>
+                    #krate::__private::property_index::<Self, _>(<Self as #krate::Entity>::properties().#ident))
+            });
             indexes.push(quote!(#krate::metadata::IndexDefinition::new(::std::vec![#(#columns),*]) #calls));
             Ok(())
         })?;
@@ -430,6 +713,8 @@ fn property<'a>(field: &'a Field, ident: &'a Ident, krate: &Path) -> syn::Result
             return Err(syn::Error::new_spanned(attr, "`#[keyless]` belongs on the struct"));
         } else if path.is_ident("table") {
             return Err(syn::Error::new_spanned(attr, "`#[table]` belongs on the struct"));
+        } else if path.is_ident("derived") {
+            return Err(syn::Error::new_spanned(attr, "`#[derived(...)]` belongs on the struct"));
         } else if path.is_ident("index") {
             return Err(syn::Error::new_spanned(attr, "`#[index(...)]` belongs on the struct"));
         }

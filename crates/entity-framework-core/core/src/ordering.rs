@@ -59,7 +59,7 @@ pub(crate) fn sort_entries(mut entries: Vec<UpdateEntry>) -> Result<Vec<UpdateEn
         let (x, y) = (&entries[*a], &entries[*b]);
         place(*a)
             .cmp(&place(*b))
-            .then_with(|| x.entity_type.index.cmp(&y.entity_type.index))
+            .then_with(|| x.entity_type.root.cmp(&y.entity_type.root))
             .then_with(|| rank(x).cmp(&rank(y)))
             .then_with(|| if rank(x) == INSERT { Ordering::Equal } else { compare_keys(x, y) })
             .then_with(|| a.cmp(b))
@@ -141,10 +141,10 @@ fn dependencies(
         }
         match entry.state {
             EntityState::Added => {
-                added.insert((entry.entity_type.index, Key::of(&entry.entity_type, &entry.current)), position)
+                added.insert((entry.entity_type.root, Key::of(&entry.entity_type, &entry.current)), position)
             }
             EntityState::Deleted => {
-                deleted.insert((entry.entity_type.index, Key::of(&entry.entity_type, &entry.original)), position)
+                deleted.insert((entry.entity_type.root, Key::of(&entry.entity_type, &entry.original)), position)
             }
             _ => None,
         };
@@ -171,8 +171,11 @@ fn dependencies(
                     }
                 }
             }
-            let stored =
-                if entry.state == EntityState::Added { entry.replaced.as_ref() } else { Some(&entry.original) };
+            let stored = if entry.state == EntityState::Added {
+                entry.replaced.as_ref().map(|(_, r)| r)
+            } else {
+                Some(&entry.original)
+            };
             if let Some(key) = stored.and_then(|values| foreign_key_of(foreign_key, values)) {
                 if let Some(&principal) = deleted.get(&(foreign_key.principal, key.clone())) {
                     graph.add(position, principal);

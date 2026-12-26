@@ -11,7 +11,7 @@ use rustnet_threading::CancellationToken;
 use crate::change_tracking::EntityEntry;
 use crate::change_tracking::state_manager::Key;
 use crate::context::{ContextInner, DbContext};
-use crate::entity::{Entity, Tracked};
+use crate::entity::{Entity, IntoTracked, Tracked};
 use crate::errors::check_has_key;
 use crate::metadata::EntityType;
 use crate::query::{Queryable, TrackAll};
@@ -43,44 +43,44 @@ impl<T: Entity> DbSet<T> {
     }
 
     /// `Add(entity)`; see [`DbContext::add`].
-    pub fn add(&self, entity: impl Into<Tracked<T>>) -> Result<EntityEntry<T>> {
-        self.context.add(entity)
+    pub fn add(&self, entity: impl IntoTracked<T>) -> Result<EntityEntry<T>> {
+        self.context.add(entity.into_tracked())
     }
 
     /// `AddRange(entities)`. If one can't be added, the ones before it stay
     /// added.
-    pub fn add_range(&self, entities: impl IntoIterator<Item = impl Into<Tracked<T>>>) -> Result<()> {
-        entities.into_iter().try_for_each(|e| self.context.add(e).map(drop))
+    pub fn add_range(&self, entities: impl IntoIterator<Item = impl IntoTracked<T>>) -> Result<()> {
+        entities.into_iter().try_for_each(|e| self.add(e).map(drop))
     }
 
     /// `Attach(entity)`; see [`DbContext::attach`].
-    pub fn attach(&self, entity: impl Into<Tracked<T>>) -> Result<EntityEntry<T>> {
-        self.context.attach(entity)
+    pub fn attach(&self, entity: impl IntoTracked<T>) -> Result<EntityEntry<T>> {
+        self.context.attach(entity.into_tracked())
     }
 
     /// `AttachRange(entities)`
-    pub fn attach_range(&self, entities: impl IntoIterator<Item = impl Into<Tracked<T>>>) -> Result<()> {
-        entities.into_iter().try_for_each(|e| self.context.attach(e).map(drop))
+    pub fn attach_range(&self, entities: impl IntoIterator<Item = impl IntoTracked<T>>) -> Result<()> {
+        entities.into_iter().try_for_each(|e| self.attach(e).map(drop))
     }
 
     /// `Update(entity)`; see [`DbContext::update`].
-    pub fn update(&self, entity: impl Into<Tracked<T>>) -> Result<EntityEntry<T>> {
-        self.context.update(entity)
+    pub fn update(&self, entity: impl IntoTracked<T>) -> Result<EntityEntry<T>> {
+        self.context.update(entity.into_tracked())
     }
 
     /// `UpdateRange(entities)`
-    pub fn update_range(&self, entities: impl IntoIterator<Item = impl Into<Tracked<T>>>) -> Result<()> {
-        entities.into_iter().try_for_each(|e| self.context.update(e).map(drop))
+    pub fn update_range(&self, entities: impl IntoIterator<Item = impl IntoTracked<T>>) -> Result<()> {
+        entities.into_iter().try_for_each(|e| self.update(e).map(drop))
     }
 
     /// `Remove(entity)`; see [`DbContext::remove`].
-    pub fn remove(&self, entity: impl Into<Tracked<T>>) -> Result<EntityEntry<T>> {
-        self.context.remove(entity)
+    pub fn remove(&self, entity: impl IntoTracked<T>) -> Result<EntityEntry<T>> {
+        self.context.remove(entity.into_tracked())
     }
 
     /// `RemoveRange(entities)`
-    pub fn remove_range(&self, entities: impl IntoIterator<Item = impl Into<Tracked<T>>>) -> Result<()> {
-        entities.into_iter().try_for_each(|e| self.context.remove(e).map(drop))
+    pub fn remove_range(&self, entities: impl IntoIterator<Item = impl IntoTracked<T>>) -> Result<()> {
+        entities.into_iter().try_for_each(|e| self.remove(e).map(drop))
     }
 
     /// `Entry(entity)`; see [`DbContext::entry`].

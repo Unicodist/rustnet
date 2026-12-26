@@ -43,6 +43,8 @@
 //! | `DbSet<Blog>`: `Add`, `Attach`, `Update`, `Remove`, `FindAsync`, `ToListAsync` | [`DbSet<Blog>`](DbSet), same names |
 //! | `db.Blogs.Where(b => b.Rating > 3).OrderBy(b => b.Url).ToListAsync()` | `db.blogs.where_(\|b\| b.rating.gt(3)).order_by(\|b\| b.url).to_list_async()`; see [`Queryable`] and [`Expression`] |
 //! | `db.Blogs.AsNoTracking()` | [`db.blogs.as_no_tracking()`](Queryable::as_no_tracking), which returns plain `Blog`s |
+//! | `class RssBlog : Blog`, `db.Blogs.OfType<RssBlog>()` | a struct with a `#[base]` field, [`db.blogs.of_type::<RssBlog>()`](Queryable::of_type); see [Inheritance](trait@Entity#inheritance) |
+//! | `.HasDiscriminator<string>("kind").HasValue<RssBlog>("rss")` | [`.has_discriminator::<String>("kind").has_value::<RssBlog>("rss")`](metadata::EntityTypeBuilder::has_discriminator) |
 //! | `db.Blogs.CountAsync(b => ...)`, `AnyAsync(b => ...)`, `FirstAsync(b => ...)` | [`count_where_async`](Queryable::count_where_async), [`any_async`](Queryable::any_async), [`first_where_async`](Queryable::first_where_async) |
 //! | `db.Posts.Select(p => new { p.Title, Likes = p.Likes * 2 })` | [`db.posts.select(\|p\| (p.title, p.likes * 2))`](Queryable::select): a tuple, or a struct with `#[derive(Projection)]` |
 //! | `db.Posts.Select(p => p.Author).Distinct()` | [`db.posts.select(\|p\| p.author).distinct()`](Queryable::distinct) |
@@ -289,13 +291,18 @@
 //!   their own.
 //! - A query that calculates with a converted property, or calls a method on it,
 //!   is an error. .NET runs some of them on the stored values.
+//! - A base type lists the types that derive from it, and the model always has
+//!   all of them. .NET has only those that something in the context refers to.
+//! - `as_no_tracking()` on a base type returns only the members of that type,
+//!   because a Rust struct can't hold a derived one.
 //! - `ConfigureConventions` is the part of `on_model_creating` that calls
 //!   [`ModelBuilder::properties`]; its place there makes no difference.
 //! - Not implemented yet: groups with all their elements, navigations in the
 //!   expressions of a query (`p.blog.url`; use a join), `union` and other set
 //!   operations, many-to-many relationships without an entity for the join
-//!   table, filters in `include`, alternate keys, shadow properties, inheritance,
-//!   owned types and interceptors. See `ROADMAP.md`.
+//!   table, filters in `include`, alternate keys, shadow properties, tables
+//!   per type or per concrete type (TPT and TPC), owned types and interceptors.
+//!   See `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -327,7 +334,7 @@ pub mod value_conversion;
 pub use change_tracking::EntityState;
 pub use context::{DatabaseFacade, DbContext, DbContextTransaction, IDbContext};
 pub use ef::EF;
-pub use entity::{Entity, MemberSelection, Tracked};
+pub use entity::{Entity, IntoTracked, MemberSelection, Tracked};
 pub use metadata::ModelBuilder;
 pub use navigation::{Collection, CollectionIter, NavigationExpression, NavigationField, Reference};
 pub use options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
@@ -386,10 +393,14 @@ pub use rustnet_entity_framework_core_macros::sql;
 #[doc(hidden)]
 pub mod __private {
     pub use crate::context::{__add_set, DbContextDefaults};
-    pub use crate::entity::{convert_property, read_property};
+    pub use crate::entity::{
+        DerivedEntity, HasDerived, Shape, convert_property, no_navigation, no_navigation_mut, no_property,
+        property_index, read_property,
+    };
     pub use crate::navigation::NavigationValue;
     pub use crate::query::SqlQueryResult;
     pub use crate::query::{Layout, Operand, Rows, entity_layout};
+    pub use crate::query::{as_type, is_type};
     pub use crate::raw_sql::SqlArgument;
     pub use crate::storage::SqlColumn;
     pub use crate::value_conversion::enum_from_db_value;

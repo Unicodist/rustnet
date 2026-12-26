@@ -4,6 +4,7 @@
 mod builder;
 mod definition;
 mod foreign_key;
+mod hierarchy;
 mod index;
 mod model;
 mod relationships;
@@ -12,6 +13,8 @@ pub use crate::navigation::NavigationDefinition;
 pub use builder::{EntityTypeBuilder, ModelBuilder, PropertiesConfigurationBuilder, PropertyBuilder};
 pub use definition::{EntityDefinition, PropertyDefinition};
 pub use foreign_key::{DeleteBehavior, ForeignKey, Navigation};
+pub use hierarchy::DiscriminatorBuilder;
+pub(crate) use hierarchy::Hierarchy;
 pub use index::{Index, IndexBuilder, IndexDefinition};
 pub(crate) use model::storing_error;
 pub use model::{EntityType, Model, Property, ValueGenerated};

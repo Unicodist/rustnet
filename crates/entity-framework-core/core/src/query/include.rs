@@ -6,7 +6,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use hashbrown::{HashMap, HashSet};
-use rustnet_system::Result;
+use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
 use super::join::width;
@@ -14,10 +14,11 @@ use super::node::{BinaryOperator, ExpressionNode, NodeRef};
 use super::queryable::Queryable;
 use crate::change_tracking::state_manager::Key;
 use crate::context::ContextInner;
-use crate::entity::{Entity, Tracked, address_of};
+use crate::entity::{Entity, EntityCell, Tracked, address_of};
+use crate::errors::short_name;
 use crate::metadata::{EntityType, Navigation};
 use crate::navigation::{AnyTracked, NavigationExpression, NavigationField};
-use crate::storage::{Query, QueryOperator};
+use crate::storage::Query;
 use crate::value::DbValue;
 
 /// `IIncludableQueryable<T, P>`: a query after
@@ -178,31 +179,45 @@ impl IncludeRoot {
 pub(crate) struct RowSet {
     entity_type: Arc<EntityType>,
     rows: Vec<Vec<DbValue>>,
+    /// The positions of their types in the hierarchy, if the entity type has
+    /// one.
+    ordinals: Vec<usize>,
     /// The position of the rows that these belong to, and how.
     parent: Option<(usize, Navigation)>,
 }
 
 impl RowSet {
     /// The rows of entities, as the database returned them.
-    pub(super) fn new(entity_type: &Arc<EntityType>, mut rows: Vec<Vec<DbValue>>) -> Result<Self> {
-        for (index, value) in rows.iter_mut().flat_map(|row| row.iter_mut().enumerate()) {
-            entity_type.normalize(index, value)?;
+    pub(super) fn new(entity_type: &Arc<EntityType>, rows: Vec<Vec<DbValue>>) -> Result<Self> {
+        let mut set = Self { rows, ..Self::empty(entity_type, 0) };
+        for row in &mut set.rows {
+            let ordinal = entity_type.normalize_row(row)?;
+            if entity_type.hierarchy.is_some() {
+                set.ordinals.push(ordinal);
+            }
         }
-        Ok(Self { entity_type: entity_type.clone(), rows, parent: None })
+        Ok(set)
     }
 
     pub(super) fn empty(entity_type: &Arc<EntityType>, capacity: usize) -> Self {
-        Self { entity_type: entity_type.clone(), rows: Vec::with_capacity(capacity), parent: None }
+        let rows = Vec::with_capacity(capacity);
+        Self { entity_type: entity_type.clone(), rows, ordinals: Vec::new(), parent: None }
     }
 
     /// Adds a row with the next values.
     pub(super) fn push(&mut self, values: &mut std::vec::IntoIter<DbValue>) -> Result<()> {
         let mut row: Vec<_> = values.by_ref().take(self.width()).collect();
-        for (index, value) in row.iter_mut().enumerate() {
-            self.entity_type.normalize(index, value)?;
+        let ordinal = self.entity_type.normalize_row(&mut row)?;
+        if self.entity_type.hierarchy.is_some() {
+            self.ordinals.push(ordinal);
         }
         self.rows.push(row);
         Ok(())
+    }
+
+    /// The rows, each with the position of its type in the hierarchy.
+    fn rows(&self) -> impl Iterator<Item = (&Vec<DbValue>, usize)> {
+        self.rows.iter().zip(self.ordinals.iter().copied().chain(std::iter::repeat(0)))
     }
 
     pub(super) fn width(&self) -> usize {
@@ -233,18 +248,19 @@ pub(crate) async fn load(
     let mut waiting = vec![(0, includes)];
     while let Some((parent, includes)) = waiting.pop() {
         for include in includes {
-            let RowSet { entity_type, rows, .. } = &sets[parent];
-            let navigation = entity_type.navigations[include.navigation].clone();
+            let navigation = sets[parent].entity_type.navigations[include.navigation].clone();
             let target = context.model().entity_types()[navigation.target_entity_type()].clone();
             let (local, remote) = sides(&navigation);
-            let all: Vec<Key> = rows.iter().filter_map(|row| key_of(row, local)).collect();
+            // Entities of other types in the hierarchy don't have it.
+            let owners = sets[parent].rows().filter(|(_, ordinal)| navigation.owners().contains(ordinal));
+            let all: Vec<Key> = owners.filter_map(|(row, _)| key_of(row, local)).collect();
             let mut known = HashSet::with_capacity(all.len());
             let keys: Vec<&Key> = all.iter().filter(|key| known.insert(*key)).collect();
             let size = if remote.len() == 1 { KEYS_PER_QUERY } else { COMPOSITE_KEYS_PER_QUERY };
             let mut related = Vec::new();
             for keys in keys.chunks(size) {
                 let mut query = Query::all(target.clone());
-                query.operators.push(QueryOperator::Where(has_key(&target, remote, keys)));
+                query.filter(has_key(&target, remote, keys));
                 related.extend(context.execute_query(&query, token).await?);
             }
             sets.push(RowSet { parent: Some((parent, navigation)), ..RowSet::new(&target, related)? });
@@ -298,7 +314,7 @@ pub(crate) fn track<T: Entity>(context: &ContextInner, sets: Vec<RowSet>) -> Res
     let mut ids = Vec::new();
     let mut state = context.state.lock();
     let track = || -> Result<()> {
-        for (position, RowSet { entity_type, rows, .. }) in sets.into_iter().enumerate() {
+        for (position, RowSet { entity_type, rows, ordinals, .. }) in sets.into_iter().enumerate() {
             let children: Vec<_> = parents
                 .iter()
                 .enumerate()
@@ -306,22 +322,26 @@ pub(crate) fn track<T: Entity>(context: &ContextInner, sets: Vec<RowSet>) -> Res
                     parent.as_ref().filter(|(parent, _)| *parent == position).map(|(_, navigation)| (child, navigation))
                 })
                 .collect();
-            for row in rows {
+            let hierarchy = entity_type.hierarchy.as_ref();
+            for (row, ordinal) in rows.into_iter().zip(ordinals.into_iter().chain(std::iter::repeat(0))) {
+                let entity_type = match hierarchy {
+                    Some(hierarchy) => &context.model().entity_types()[hierarchy.types[ordinal].position],
+                    None => &entity_type,
+                };
                 let keys: Vec<_> = children
                     .iter()
+                    .filter(|(_, navigation)| navigation.owners().contains(&ordinal))
                     .map(|(child, navigation)| {
                         let key = navigation.is_on_dependent.then(|| key_of(&row, &navigation.foreign_key.properties));
                         (*child, key.flatten())
                     })
                     .collect();
-                let cell =
-                    state.track_row(&entity_type, row, &mut ids, |values| Ok((entity_type.create)(values)?.0))?;
+                let cell = state.track_row(entity_type, row, &mut ids, |values| Ok((entity_type.create)(values)?.0))?;
                 for (child, key) in keys {
                     loaded[child].push((address_of(&cell), key));
                 }
                 if position == 0 {
-                    let entity = Tracked::from_cell(&cell);
-                    entities.push(entity.expect("the entity type determines the type of its entities"));
+                    entities.push(Tracked::from_cell(&cell).ok_or_else(|| other_type::<T>(&*cell))?);
                 }
             }
         }
@@ -343,6 +363,29 @@ pub(crate) fn track<T: Entity>(context: &ContextInner, sets: Vec<RowSet>) -> Res
     Ok(entities)
 }
 
+fn other_type<T>(tracked: &dyn EntityCell) -> Exception {
+    Exception::invalid_operation(format!(
+        "The query has read a row of the entity type '{}', but the context already tracks an instance of the entity \
+         type '{}' with the same key.",
+        short_name(std::any::type_name::<T>()),
+        tracked.entity_type_name()
+    ))
+}
+
+/// The entities of rows without a key, which nobody tracks. They are of the type
+/// that the row says.
+pub(crate) fn create_keyless<T: Entity>(sets: Vec<RowSet>) -> Result<Vec<Tracked<T>>> {
+    let set = &sets[0];
+    let Some(hierarchy) = &set.entity_type.hierarchy else {
+        return Ok(create(sets)?.into_iter().map(Tracked::new).collect());
+    };
+    let entities = set.rows().map(|(row, ordinal)| {
+        let entity = (hierarchy.types[ordinal].create)(row)?.0;
+        Ok(Tracked::from_cell(&entity).expect("the row is of a type that derives from this one"))
+    });
+    entities.collect()
+}
+
 /// The entities of rows, which the context doesn't track.
 pub(crate) fn create<T: Entity>(sets: Vec<RowSet>) -> Result<Vec<T>> {
     /// The entities of a navigation, by the key of those that they belong to.
@@ -350,28 +393,32 @@ pub(crate) fn create<T: Entity>(sets: Vec<RowSet>) -> Result<Vec<T>> {
     let mut related: Vec<Vec<Related>> = sets.iter().map(|_| Vec::new()).collect();
     let mut entities = Vec::new();
     // From the last navigations to the entities of the query.
-    for (position, RowSet { entity_type, rows, parent }) in sets.into_iter().enumerate().rev() {
+    for (position, mut set) in sets.into_iter().enumerate().rev() {
         let navigations = std::mem::take(&mut related[position]);
-        let targets = |row: &[DbValue], (navigation, related): &Related| {
+        let targets = |row: &[DbValue], ordinal: usize, (navigation, related): &Related| {
+            if !navigation.owners().contains(&ordinal) {
+                return Vec::new();
+            }
             let key = key_of(row, sides(navigation).0);
             key.and_then(|key| related.get(&key)).cloned().unwrap_or_default()
         };
-        let Some((parent, navigation)) = parent else {
-            entities.reserve(rows.len());
-            for row in &rows {
+        let Some((parent, navigation)) = set.parent.take() else {
+            entities.reserve(set.rows.len());
+            for (row, ordinal) in set.rows() {
                 let mut entity = T::from_values(row)?;
                 for related in &navigations {
-                    entity.navigation_mut(related.0.index).set_entities(targets(row, related));
+                    entity.navigation_mut(related.0.index).set_entities(targets(row, ordinal, related));
                 }
                 entities.push(entity);
             }
             continue;
         };
         let mut by_key: HashMap<Key, Vec<AnyTracked>> = HashMap::new();
-        for row in &rows {
-            let entity = (entity_type.create)(row)?;
+        for (row, ordinal) in set.rows() {
+            let create = set.entity_type.hierarchy.as_ref().map_or(set.entity_type.create, |h| h.types[ordinal].create);
+            let entity = create(row)?;
             for related in &navigations {
-                entity.0.set_navigation(related.0.index, targets(row, related))?;
+                entity.0.set_navigation(related.0.index, targets(row, ordinal, related))?;
             }
             if let Some(key) = key_of(row, sides(&navigation).1) {
                 by_key.entry(key).or_default().push(entity);

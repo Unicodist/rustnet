@@ -1,6 +1,7 @@
 //! What a query returns: the `T` of `IQueryable<T>`, what lambdas get for it
 //! and how it is read.
 
+use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -268,7 +269,7 @@ impl<'a> Rows<'a> {
     pub fn tracked_entities<T: Entity>(self) -> Result<Vec<Tracked<T>>> {
         let Data::Entities(sets) = self.data else { Self::unexpected() };
         if sets[0].is_keyless() {
-            return Ok(include::create(sets)?.into_iter().map(Tracked::new).collect());
+            return include::create_keyless(sets);
         }
         include::track(self.context, sets)
     }
@@ -399,6 +400,8 @@ pub(super) enum Marker {
     NotNull(usize),
     /// The column is a boolean.
     Column(usize),
+    /// The column is the discriminator, which has a value for the type.
+    IsType(usize, TypeId),
 }
 
 impl Marker {
@@ -409,8 +412,28 @@ impl Marker {
                 ExpressionNode::unary(UnaryOperator::Not, is_null)
             }
             Self::Column(index) => ExpressionNode::Property(index),
+            Self::IsType(index, type_id) => {
+                ExpressionNode::unary(UnaryOperator::IsType(type_id), ExpressionNode::Property(index))
+            }
         }
     }
+}
+
+/// The last column of an entity in a hierarchy, for its type.
+fn type_marker<D: Entity>(offset: usize) -> Marker {
+    Marker::IsType(offset + D::TOTAL.properties - 1, TypeId::of::<D>())
+}
+
+/// `a is D`, for an entity whose columns start at `offset`; used by the derive.
+#[doc(hidden)]
+pub fn is_type<S, D: Entity>(offset: usize) -> Expression<S, bool> {
+    Expression::from_node(type_marker::<D>(offset).node())
+}
+
+/// `a as D`, for an entity whose columns start at `offset`; used by the derive.
+#[doc(hidden)]
+pub fn as_type<S, D: Entity>(mut offset: usize) -> OptionalExpressions<S, D> {
+    OptionalExpressions::new(type_marker::<D>(offset), &mut offset)
 }
 
 /// What lambdas get for an [`Optional`]: something that can be null, such as
@@ -460,6 +483,9 @@ impl<S, T: QueryElement> OptionalExpressions<S, T> {
     /// Whether an expression is null by itself when all columns of the element
     /// are.
     fn is_null_without_row(&self, node: &ExpressionNode) -> bool {
+        if let Marker::IsType(..) = self.marker {
+            return false; // the row has the values of another type
+        }
         let mut nodes = vec![node];
         while let Some(node) = nodes.pop() {
             match node {

@@ -67,7 +67,7 @@ impl<T: Entity> EntityEntry<T> {
         let state = self.context.state.lock();
         let values = match state.find(self.entity.address()) {
             Some(entry) => entry.current_values()?,
-            None => self.entity.as_cell().values(self.entity_type.properties.len())?,
+            None => self.entity_type.values_of(&*self.entity.as_cell())?,
         };
         Ok(PropertyValues::new(self.entity_type.clone(), values))
     }
@@ -97,7 +97,9 @@ impl<T: Entity> EntityEntry<T> {
         let mut state = self.context.state.lock();
         state.check_original_key(self.entity.address(), values.values.iter().enumerate())?;
         if let Some(entry) = state.find_mut(self.entity.address()) {
-            entry.original.clone_from(&values.values);
+            for index in entry.entity_type.members.iter() {
+                entry.original[index].clone_from(&values.values[index]);
+            }
         }
         state.detect_changes_of(self.entity.address())
     }
@@ -117,9 +119,7 @@ impl<T: Entity> EntityEntry<T> {
         let key = self.entity_type.key_values(&self.original_values()?.values);
         let query = Query::by_key(self.entity_type.clone(), key);
         let Some(mut values) = self.context.query(&query, token).await?.pop() else { return Ok(None) };
-        for (index, value) in values.iter_mut().enumerate() {
-            self.entity_type.normalize(index, value)?;
-        }
+        self.entity_type.normalize_row(&mut values)?;
         Ok(Some(PropertyValues::new(self.entity_type.clone(), values)))
     }
 
@@ -332,7 +332,7 @@ impl AnyEntityEntry {
     pub fn current_values(&self) -> Result<Vec<DbValue>> {
         match self.context.state.lock().find(address_of(&self.entity)) {
             Some(entry) => entry.current_values(),
-            None => self.entity.values(self.entity_type.properties.len()),
+            None => self.entity_type.values_of(&*self.entity),
         }
     }
 }

@@ -42,6 +42,14 @@ fn is_updated(entry: &UpdateEntry, property: &Property) -> bool {
     if property.is_primary_key() {
         return false;
     }
+    let entity_type = entry.entity_type();
+    if !entity_type.has_property(property) {
+        // The row belonged to an entity of another type, which had a value for it.
+        let is_shared = |other: &&Property| other.column_name() == property.column_name();
+        return entry.replaced_values().is_some()
+            && entry.original_entity_type().has_property(property)
+            && !entity_type.properties().iter().filter(|p| entity_type.has_property(p)).any(|p| is_shared(&p));
+    }
     if entry.is_store_generated(property) {
         return replaced_default(entry, property).is_some();
     }
@@ -63,7 +71,9 @@ struct Shape {
     writes: PropertySet,
     /// The columns that are set to the expression which is their default.
     defaults: PropertySet,
-    /// The concurrency tokens that must be null.
+    /// The concurrency tokens that are compared.
+    tokens: PropertySet,
+    /// Those that must be null.
     null_tokens: PropertySet,
     /// The columns that are read back.
     reads: PropertySet,
@@ -103,14 +113,17 @@ impl<'a> UpdateSqlGenerator<'a> {
             properties.iter().filter(|p| filter(p)).map(Property::index).collect()
         };
         let original = entry.replaced_values().unwrap_or_else(|| entry.original_values());
-        let is_token = |p: &Property| kind != Kind::Insert && p.is_concurrency_token() && !p.is_primary_key();
+        let original_type = entry.original_entity_type();
+        let is_token = |p: &Property| {
+            kind != Kind::Insert && p.is_concurrency_token() && !p.is_primary_key() && original_type.has_property(p)
+        };
         let table = self.model.table(entity_type);
         let is_system_column = |p: &Property| table.system_columns.contains(p.index());
         let shape = Shape {
-            table: entity_type.index(),
+            table: entity_type.root_type(),
             kind,
             writes: select(&|p| match kind {
-                Kind::Insert => !entry.is_store_generated(p),
+                Kind::Insert => entity_type.has_property(p) && !entry.is_store_generated(p),
                 Kind::Update => is_updated(entry, p) && !is_system_column(p),
                 Kind::Delete => false,
             }),
@@ -121,6 +134,7 @@ impl<'a> UpdateSqlGenerator<'a> {
                     && !is_system_column(p)
                     && p.default_value_sql().is_some()
             }),
+            tokens: select(&is_token),
             null_tokens: select(&|p| is_token(p) && original[p.index()].is_null()),
             reads: select(&|p| entry.is_store_generated(p)),
         };
@@ -132,8 +146,8 @@ impl<'a> UpdateSqlGenerator<'a> {
             .collect();
         if kind != Kind::Insert {
             parameters.extend(entity_type.key_values(original));
-            let tokens = properties.iter().filter(|p| is_token(p) && !shape.null_tokens.contains(p.index()));
-            parameters.extend(tokens.map(|p| original[p.index()].clone()));
+            let tokens = shape.tokens.iter().filter(|i| !shape.null_tokens.contains(*i));
+            parameters.extend(tokens.map(|i| original[i].clone()));
         }
 
         let (text, columns) = match &self.last {
@@ -198,13 +212,11 @@ impl<'a> UpdateSqlGenerator<'a> {
             Kind::Delete => format!("DELETE FROM {name}"),
         };
         if shape.kind != Kind::Insert {
-            let properties = table.entity_type().properties();
-            let key = table.entity_type().key_properties();
-            let tokens = properties.iter().filter(|p| p.is_concurrency_token() && !p.is_primary_key());
-            for (position, property) in key.chain(tokens).enumerate() {
+            let key = table.entity_type().key_properties().map(Property::index);
+            for (position, index) in key.chain(shape.tokens.iter()).enumerate() {
                 sql.push_str(if position == 0 { "\nWHERE " } else { " AND " });
-                sql.push_str(&table.columns[property.index()]);
-                if shape.null_tokens.contains(property.index()) {
+                sql.push_str(&table.columns[index]);
+                if shape.null_tokens.contains(index) {
                     sql.push_str(" IS NULL");
                 } else {
                     sql.push_str(" = ");

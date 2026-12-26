@@ -1,5 +1,6 @@
 //! The untyped tree behind an `Expression`.
 
+use std::any::TypeId;
 use std::mem;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -138,6 +139,9 @@ pub enum UnaryOperator {
     Negate,
     /// `a == null`
     IsNull,
+    /// `a is T`, for a discriminator. Providers never get this one: it becomes a
+    /// comparison with the values of the type.
+    IsType(TypeId),
 }
 
 /// `System.Linq.Expressions.ExpressionType`: the operators of

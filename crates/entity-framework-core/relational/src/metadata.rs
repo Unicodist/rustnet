@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use rustnet_entity_framework_core::metadata::{EntityType, ForeignKey, Model, Property};
+use rustnet_entity_framework_core::metadata::{EntityType, ForeignKey, Index, Model, Property};
 use rustnet_entity_framework_core::{DbType, PropertySet};
 use rustnet_system::{Exception, Result};
 
@@ -17,10 +17,19 @@ use crate::storage::IRelationalProvider;
 #[derive(Debug)]
 pub struct RelationalModel {
     tables: Vec<Table>,
-    foreign_keys: Vec<Arc<ForeignKey>>,
+    foreign_keys: Vec<TableForeignKey>,
 }
 
-/// `ITable`: the table of an entity type.
+/// A foreign key between tables.
+#[derive(Debug)]
+struct TableForeignKey {
+    /// The positions of the tables.
+    dependent: usize,
+    principal: usize,
+    foreign_key: Arc<ForeignKey>,
+}
+
+/// `ITable`: the table of an entity type, and of all that derive from it.
 #[derive(Debug)]
 pub struct Table {
     entity_type: Arc<EntityType>,
@@ -28,6 +37,8 @@ pub struct Table {
     pub(crate) delimited_name: String,
     /// Quoted, by the index of the property.
     pub(crate) columns: Vec<String>,
+    /// The properties that have a column.
+    pub(crate) mapped: PropertySet,
     /// Those that nobody can write.
     pub(crate) system_columns: PropertySet,
     pub(crate) column_types: Arc<[DbType]>,
@@ -42,7 +53,8 @@ impl RelationalModel {
             |name: &str| if sql.are_identifiers_case_sensitive() { name.to_owned() } else { name.to_ascii_lowercase() };
         let mut by_name: HashMap<String, &EntityType> = HashMap::new();
         let mut tables = Vec::with_capacity(model.entity_types().len());
-        for entity_type in model.entity_types() {
+        // The ones that derive from others come after them.
+        for entity_type in model.entity_types().iter().take_while(|e| e.base_type().is_none()) {
             let table = Table::new(entity_type, provider);
             // Several types can read from one view, or with `to_view` from the
             // table of another type.
@@ -60,40 +72,37 @@ impl RelationalModel {
                 )));
             }
             let mut columns: HashMap<String, &Property> = HashMap::new();
-            for property in entity_type.properties() {
-                if let Some(other) = columns.insert(normalize(provider.column_name(entity_type, property)), property) {
-                    // RelationalStrings.DuplicateColumnNameSameHierarchy
-                    let name = entity_type.name();
-                    return Err(Exception::invalid_operation(format!(
-                        "'{name}.{}' and '{name}.{}' are both mapped to column '{}' in '{}', but the properties are \
-                         contained within the same hierarchy. All properties on an entity type must be mapped to \
-                         different columns.",
-                        other.name(),
-                        property.name(),
-                        provider.column_name(entity_type, property),
-                        entity_type.table_name()
-                    )));
+            for property in table.mapped_properties() {
+                let name = provider.column_name(entity_type, property);
+                match columns.get(&normalize(name)) {
+                    Some(other) => check_shared_column(model, provider, entity_type, name, other, property)?,
+                    None => drop(columns.insert(normalize(name), property)),
                 }
             }
             tables.push(table);
         }
-        let is_table = |entity_type: usize| !tables[entity_type].entity_type.is_view();
-        let foreign_keys = model.foreign_keys().iter();
+        let foreign_keys = model.foreign_keys().iter().map(|foreign_key| {
+            let table_of = |entity_type: usize| model.entity_types()[entity_type].root_type();
+            TableForeignKey {
+                dependent: table_of(foreign_key.declaring_entity_type()),
+                principal: table_of(foreign_key.principal_entity_type()),
+                foreign_key: foreign_key.clone(),
+            }
+        });
         // A view has no constraints, and nothing can refer to one.
-        let foreign_keys =
-            foreign_keys.filter(|fk| is_table(fk.declaring_entity_type()) && is_table(fk.principal_entity_type()));
-        let foreign_keys = foreign_keys.cloned().collect();
+        let is_table = |table: usize| !tables[table].entity_type.is_view();
+        let foreign_keys = foreign_keys.filter(|fk| is_table(fk.dependent) && is_table(fk.principal)).collect();
         Ok(Self { tables, foreign_keys })
     }
 
-    /// `Tables`, in the order of the entity types.
+    /// `Tables`, in the order of the entity types that don't derive from others.
     pub fn tables(&self) -> &[Table] {
         &self.tables
     }
 
     /// `GetTableMappings()`: the table of an entity type.
     pub(crate) fn table(&self, entity_type: &EntityType) -> &Table {
-        &self.tables[entity_type.index()]
+        &self.tables[entity_type.root_type()]
     }
 
     /// The statements that create the whole model.
@@ -125,9 +134,16 @@ impl RelationalModel {
             names.clear();
             is_created[*index] = true;
             let mut table = self.tables[*index].create_table(provider);
-            for foreign_key in self.foreign_keys.iter().filter(|fk| fk.declaring_entity_type() == *index) {
-                let constraint = self.constraint(foreign_key, provider, &mut names);
-                if is_created[foreign_key.principal_entity_type()] {
+            let mut constraints: Vec<DatabaseForeignKey> = Vec::new();
+            for foreign_key in self.foreign_keys.iter().filter(|fk| fk.dependent == *index) {
+                let mut constraint = self.constraint(foreign_key);
+                // Types of a hierarchy can share the column of a foreign key.
+                if constraints.iter().any(|c| DatabaseForeignKey { name: c.name.clone(), ..constraint.clone() } == *c) {
+                    continue;
+                }
+                constraint.name = self.constraint_name(foreign_key, &constraint, provider, &mut names);
+                constraints.push(constraint.clone());
+                if is_created[foreign_key.principal] {
                     table.foreign_keys.push(constraint);
                 } else {
                     // The tables refer to each other.
@@ -143,7 +159,20 @@ impl RelationalModel {
         let mut names: HashSet<_> = indexes.filter_map(|i| Some(i.database_name()?.to_lowercase())).collect();
         for index in order {
             let table = &self.tables[index];
+            let mut created: Vec<&Index> = Vec::new();
             for index in table.entity_type.indexes() {
+                let is_same = |other: &&Index| {
+                    let columns = |index: &Index| table.column_names(index.properties());
+                    columns(other) == columns(index)
+                        && other.database_name() == index.database_name()
+                        && other.is_unique() == index.is_unique()
+                        && other.filter() == index.filter()
+                        && other.is_descending() == index.is_descending()
+                };
+                if created.iter().any(is_same) {
+                    continue; // it is of a column that two types share
+                }
+                created.push(index);
                 let name = index.database_name().map_or_else(
                     || {
                         let name = format!("IX_{}_{}", table.name(), table.column_names(index.properties()).join("_"));
@@ -171,11 +200,8 @@ impl RelationalModel {
         let mut order = Vec::with_capacity(waiting.len());
         while !waiting.is_empty() {
             let is_ready = |table: &usize| {
-                let mut foreign_keys = self.foreign_keys.iter().filter(|fk| fk.declaring_entity_type() == *table);
-                foreign_keys.all(|fk| {
-                    let principal = fk.principal_entity_type();
-                    principal == *table || !waiting.contains(&principal)
-                })
+                let mut foreign_keys = self.foreign_keys.iter().filter(|fk| fk.dependent == *table);
+                foreign_keys.all(|fk| fk.principal == *table || !waiting.contains(&fk.principal))
             };
             let next = waiting.iter().position(is_ready).unwrap_or(0);
             order.push(waiting.remove(next));
@@ -183,28 +209,96 @@ impl RelationalModel {
         order
     }
 
-    fn constraint(
-        &self,
-        foreign_key: &ForeignKey,
-        provider: &dyn IRelationalProvider,
-        names: &mut HashSet<String>,
-    ) -> DatabaseForeignKey {
-        let table = &self.tables[foreign_key.declaring_entity_type()];
-        let principal = &self.tables[foreign_key.principal_entity_type()];
-        let columns = table.column_names(foreign_key.properties());
-        let name = foreign_key.constraint_name().map_or_else(
-            || {
-                let name = format!("FK_{}_{}_{}", table.name(), principal.name(), columns.join("_"));
-                unique_name(&name, provider.max_identifier_length(), names)
-            },
-            str::to_owned,
-        );
+    /// The constraint of a foreign key, still without a name.
+    fn constraint(&self, foreign_key: &TableForeignKey) -> DatabaseForeignKey {
+        let TableForeignKey { dependent, principal, foreign_key } = foreign_key;
+        let columns = self.tables[*dependent].column_names(foreign_key.properties());
+        let principal = &self.tables[*principal];
         let principal_columns = principal.column_names(foreign_key.principal_properties());
         DatabaseForeignKey {
             on_delete: foreign_key.delete_behavior().into(),
-            ..DatabaseForeignKey::new(name, columns, principal.table_name(), principal_columns)
+            ..DatabaseForeignKey::new("", columns, principal.table_name(), principal_columns)
         }
     }
+
+    fn constraint_name(
+        &self,
+        foreign_key: &TableForeignKey,
+        constraint: &DatabaseForeignKey,
+        provider: &dyn IRelationalProvider,
+        names: &mut HashSet<String>,
+    ) -> String {
+        if let Some(name) = foreign_key.foreign_key.constraint_name() {
+            return name.to_owned();
+        }
+        let (table, principal) = (&self.tables[foreign_key.dependent], &self.tables[foreign_key.principal]);
+        let name = format!("FK_{}_{}_{}", table.name(), principal.name(), constraint.columns.join("_"));
+        unique_name(&name, provider.max_identifier_length(), names)
+    }
+}
+
+/// `RelationalModelValidator.ValidateSharedColumnsCompatibility`: two properties
+/// can only have the same column if no entity has both, and if they mean the same
+/// column.
+fn check_shared_column(
+    model: &Model,
+    provider: &dyn IRelationalProvider,
+    entity_type: &EntityType,
+    column: &str,
+    first: &Property,
+    second: &Property,
+) -> Result<()> {
+    let types = || std::iter::once(entity_type.index()).chain(entity_type.derived_types());
+    let types = || types().map(|position| &model.entity_types()[position]);
+    let table = entity_type.table_name();
+    // The type that declares a property comes before those that derive from it.
+    let describe = |property: &Property| {
+        let declaring = types().find(|t| t.has_property(property)).map_or(entity_type.name(), |t| t.name());
+        format!("'{declaring}.{}'", property.name())
+    };
+    let both =
+        format!("{} and {} are both mapped to column '{column}' in '{table}'", describe(first), describe(second));
+    if types().any(|t| t.has_property(first) && t.has_property(second)) {
+        // RelationalStrings.DuplicateColumnNameSameHierarchy
+        return Err(Exception::invalid_operation(format!(
+            "{both}, but the properties are contained within the same hierarchy. All properties on an entity type must \
+             be mapped to different columns."
+        )));
+    }
+    if provider.column_name(entity_type, first) != column {
+        return Err(Exception::invalid_operation(format!(
+            "{both}, but its name isn't written in the same way. Use the same case for both."
+        )));
+    }
+    let definition = |property| DatabaseColumn {
+        is_identity: provider.is_identity(entity_type, property),
+        ..DatabaseColumn::from_property(property)
+    };
+    let (a, b) = (definition(first), definition(second));
+    let store_types = [&a, &b].map(|c| c.column_type.clone().unwrap_or_else(|| provider.store_type(c)));
+    if a.db_type != b.db_type || store_types[0] != store_types[1] {
+        // RelationalStrings.DuplicateColumnNameDataTypeMismatch
+        let types = match store_types[0] == store_types[1] {
+            true => [a.db_type, b.db_type].map(|t| t.type_name().to_owned()),
+            false => store_types,
+        };
+        return Err(Exception::invalid_operation(format!(
+            "{both}, but are configured to use different data types ('{}' and '{}').",
+            types[0], types[1]
+        )));
+    }
+    if first.is_concurrency_token() != second.is_concurrency_token() {
+        // RelationalStrings.DuplicateColumnNameConcurrencyTokenMismatch
+        return Err(Exception::invalid_operation(format!(
+            "{both}, but have different concurrency token configurations."
+        )));
+    }
+    if (DatabaseColumn { name: a.name.clone(), ..b }) != a {
+        return Err(Exception::invalid_operation(format!(
+            "{both}, but are configured with different lengths, precisions or default values."
+        )));
+    }
+    Ok(())
 }
 
 /// `Uniquifier.Uniquify`: adds a number to a name that is taken, and shortens
@@ -244,7 +338,11 @@ impl Table {
             .iter()
             .map(|p| sql.delimit_identifier(provider.column_name(entity_type, p)))
             .collect();
-        let mut select_by_key = format!("SELECT {}\nFROM {delimited_name}\nWHERE ", columns.join(", "));
+        let mapped: PropertySet =
+            entity_type.properties().iter().filter(|p| entity_type.is_read(p)).map(Property::index).collect();
+        let selected: Vec<_> =
+            columns.iter().enumerate().map(|(i, c)| if mapped.contains(i) { c } else { "NULL" }).collect();
+        let mut select_by_key = format!("SELECT {}\nFROM {delimited_name}\nWHERE ", selected.join(", "));
         for (i, property) in entity_type.key_properties().enumerate() {
             if i > 0 {
                 select_by_key.push_str(" AND ");
@@ -265,10 +363,12 @@ impl Table {
             select_by_key: (select_by_key + ";").into(),
             delimited_name,
             columns,
+            mapped,
         }
     }
 
-    /// The entity type that maps to the table.
+    /// The entity type that maps to the table. If others derive from it, their
+    /// entities are in the table too.
     pub fn entity_type(&self) -> &Arc<EntityType> {
         &self.entity_type
     }
@@ -287,6 +387,11 @@ impl Table {
         TableName { name: self.name().to_owned(), schema: self.entity_type.schema().map(str::to_owned) }
     }
 
+    /// The properties that have a column.
+    pub(crate) fn mapped_properties(&self) -> impl Iterator<Item = &Property> {
+        self.entity_type.properties().iter().filter(|p| self.mapped.contains(p.index()))
+    }
+
     /// The names of the columns of some properties.
     fn column_names(&self, properties: &[usize]) -> Vec<String> {
         properties.iter().map(|p| self.entity_type.properties()[*p].column_name().to_owned()).collect()
@@ -297,8 +402,11 @@ impl Table {
         let entity_type = &*self.entity_type;
         let key = entity_type.key_properties();
         // The columns of the key come first, as in .NET.
-        let others = entity_type.properties().iter().filter(|p| !p.is_primary_key());
+        let others = self.mapped_properties().filter(|p| !p.is_primary_key());
         let columns = key.clone().chain(others).filter(|p| !provider.is_system_column(p));
+        // Types of a hierarchy can share a column.
+        let mut names = HashSet::new();
+        let columns = columns.filter(|p| names.insert(&self.columns[p.index()]));
         let columns = columns.map(|property| DatabaseColumn {
             is_nullable: provider.is_column_nullable(property),
             is_identity: provider.is_identity(entity_type, property),

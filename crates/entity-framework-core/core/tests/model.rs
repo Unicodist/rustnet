@@ -312,3 +312,196 @@ fn default_values() -> Result<()> {
     assert_eq!(property("type").value_generated(), ValueGenerated::Never);
     Ok(())
 }
+
+#[derive(Entity, Default)]
+#[derived(Cat, Dog)]
+struct Animal {
+    id: i32,
+    name: String,
+}
+
+#[derive(Entity, Default)]
+#[derived(Lion)]
+struct Cat {
+    #[base]
+    animal: Animal,
+    lives: i32,
+    weight: i32,
+}
+
+#[derive(Entity, Default)]
+struct Lion {
+    #[base]
+    cat: Cat,
+    pride: String,
+}
+
+#[derive(Entity, Default)]
+#[index(breed, name)]
+struct Dog {
+    #[base]
+    animal: Animal,
+    breed: String,
+    weight: i32,
+}
+
+#[test]
+fn hierarchies() -> Result<()> {
+    // Any type of the hierarchy brings the others, but only once.
+    let model = build(|m| {
+        m.entity::<Lion>().property(|l| l.pride).has_max_length(20);
+        m.entity::<Blog>();
+        m.entity::<Animal>().to_table("animals");
+        m.entity::<Dog>();
+    })?;
+    let names: Vec<_> = model.entity_types().iter().map(|t| t.name()).collect();
+    assert_eq!(names, ["Animal", "Blog", "Cat", "Lion", "Dog"]);
+    let find = |name: &str| model.entity_types().iter().find(|t| t.name() == name).unwrap();
+    let (animal, cat, lion, dog) = (find("Animal"), find("Cat"), find("Lion"), find("Dog"));
+    let name_of = |index: usize| model.entity_types()[index].name();
+    assert_eq!((animal.base_type(), lion.base_type().map(name_of)), (None, Some("Cat")));
+    assert_eq!(animal.derived_types().map(name_of).collect::<Vec<_>>(), ["Cat", "Lion", "Dog"]);
+    assert_eq!(cat.derived_types().map(name_of).collect::<Vec<_>>(), ["Lion"]);
+    for entity_type in [animal, cat, lion, dog] {
+        assert_eq!((name_of(entity_type.root_type()), entity_type.table_name()), ("Animal", "animals"));
+        assert_eq!(entity_type.key_properties().map(|p| p.name()).collect::<Vec<_>>(), ["id"]);
+        assert_eq!(entity_type.discriminator_value(), Some(&DbValue::String(entity_type.name().into())));
+    }
+    assert!(find("Blog").discriminator_property().is_none() && find("Blog").base_type().is_none());
+
+    let columns = |entity_type: &metadata::EntityType| -> Vec<_> {
+        let own = entity_type.properties().iter().filter(|p| entity_type.has_property(p));
+        own.map(|p| (p.column_name().to_owned(), p.is_nullable())).collect()
+    };
+    let expect = |columns: &[&str]| -> Vec<_> { columns.iter().map(|c| ((*c).to_owned(), false)).collect() };
+    assert_eq!(columns(animal), expect(&["id", "name", "discriminator"]));
+    assert_eq!(columns(lion), expect(&["id", "name", "lives", "weight", "pride", "discriminator"]));
+    assert_eq!(columns(dog), expect(&["id", "name", "breed", "Dog_weight", "discriminator"]));
+    // Every type has the whole row, where the other types have null.
+    let weight = dog.properties().iter().find(|p| p.column_name() == "weight").unwrap();
+    assert!(!dog.has_property(weight) && weight.is_nullable());
+    assert_eq!(lion.find_property("pride").unwrap().max_length(), Some(20));
+    // "Animal" has six characters; there is room for a few more.
+    let discriminator = animal.discriminator_property().unwrap();
+    assert_eq!((discriminator.db_type(), discriminator.max_length()), (DbType::String, Some(8)));
+    let index = &dog.indexes()[0];
+    let indexed: Vec<_> = index.properties().iter().map(|p| dog.properties()[*p].name()).collect();
+    assert_eq!(indexed, ["breed", "name"]);
+    Ok(())
+}
+
+#[test]
+fn discriminators() -> Result<()> {
+    let model = build(|m| {
+        let mut animal = m.entity::<Animal>();
+        let mut kind = animal.has_discriminator::<i64>("kind");
+        kind.has_value::<Animal>(0).has_value::<Cat>(1).has_value::<Lion>(2).has_value::<Dog>(9).has_value::<Dog>(3);
+        // The same again keeps the values.
+        animal.has_discriminator::<i64>("kind").property().has_column_name("animal_kind");
+    })?;
+    let dog = model.find_entity_type::<Dog>().unwrap();
+    assert_eq!(dog.discriminator_value(), Some(&DbValue::Int64(3)));
+    let property = dog.discriminator_property().unwrap();
+    assert_eq!((property.name(), property.column_name(), property.max_length()), ("kind", "animal_kind", None));
+
+    // A field with the name is the discriminator.
+    #[derive(Entity)]
+    #[entity(abstract)]
+    #[derived(Circle, Square)]
+    struct Shape {
+        id: i32,
+        #[max_length(40)]
+        discriminator: String,
+    }
+    #[derive(Entity)]
+    struct Circle {
+        #[base]
+        shape: Shape,
+    }
+    #[derive(Entity)]
+    struct Square {
+        #[base]
+        shape: Shape,
+    }
+    let model = build_with::<Square>()?;
+    let shape = model.find_entity_type::<Shape>().unwrap();
+    assert!(shape.is_abstract() && shape.discriminator_value().is_none());
+    let property = shape.discriminator_property().unwrap();
+    assert_eq!((property.index(), property.max_length()), (1, Some(40)));
+    Ok(())
+}
+
+#[test]
+fn mistakes_in_hierarchies() {
+    let error = |configure: fn(&mut ModelBuilder)| build(configure).unwrap_err().message().to_owned();
+    let message = error(|m| {
+        m.entity::<Animal>().has_discriminator::<i32>("kind").has_value::<Cat>(1).has_value::<Dog>(2);
+    });
+    assert_eq!(
+        message,
+        "The entity type 'Animal' is part of a hierarchy, but does not have a discriminator value configured."
+    );
+    let message = error(|m| {
+        m.entity::<Animal>().has_discriminator::<String>("kind").has_value::<Lion>("Cat");
+    });
+    assert!(
+        message.starts_with("The discriminator value for 'Lion' is 'Cat' which is the same for 'Cat'."),
+        "{message}"
+    );
+    let message = error(|m| {
+        m.entity::<Animal>().has_discriminator::<String>("kind").has_value::<Blog>("Blog");
+    });
+    assert!(message.contains("type 'Blog' because it is not derived from the entity type 'Animal'"), "{message}");
+    let message = error(|m| {
+        m.entity::<Cat>().has_discriminator_property(|c| c.lives);
+    });
+    assert!(message.contains("'Cat.lives' cannot be set as the discriminator"), "{message}");
+    let message = error(|m| {
+        m.entity::<Blog>().has_discriminator::<String>("kind").has_value::<Blog>("Blog").is_complete(true);
+    });
+    assert!(message.starts_with("The entity type 'Blog' has no discriminator"), "{message}");
+
+    // Only the root has these.
+    let message = error(|m| {
+        m.entity::<Cat>().has_key(|c| c.lives);
+    });
+    assert!(message.starts_with("A key cannot be configured on 'Cat' because it is a derived type."), "{message}");
+    let message = error(|m| {
+        m.entity::<Cat>().has_no_key();
+    });
+    assert!(message.starts_with("A key cannot be configured on 'Cat'"), "{message}");
+    let message = error(|m| {
+        m.entity::<Lion>().to_table("lions");
+    });
+    assert!(message.contains("'Lion' cannot have a table of its own"), "{message}");
+
+    #[derive(Entity)]
+    #[derived(Truck)]
+    struct Car {
+        id: i32,
+        name: String,
+        discriminator: i32,
+    }
+    #[derive(Entity)]
+    struct Truck {
+        #[base]
+        car: Car,
+        name: String,
+    }
+    let message = build_with::<Car>().unwrap_err();
+    assert!(message.message().contains("'Truck' cannot have 'Car' as the base type"), "{message}");
+
+    #[derive(Entity)]
+    #[derived(Express)]
+    struct Train {
+        id: i32,
+        discriminator: i32,
+    }
+    #[derive(Entity)]
+    struct Express {
+        #[base]
+        train: Train,
+    }
+    let message = build_with::<Train>().unwrap_err();
+    assert!(message.message().contains("'Train.discriminator' has the name of the discriminator column"), "{message}");
+}
