@@ -280,6 +280,9 @@ use crate::value::{DbValue, PropertyValue};
 /// - A query for parts alone, with `select_many`, returns values, or entities
 ///   with `as_no_tracking()`: the context tracks a part only with its owner. .NET
 ///   has the same rule.
+/// - An `id` that the database counts is unique in its table on SQLite. To number
+///   the elements of each owner yourself, add
+///   `#[database_generated(none)]` to it.
 /// - The conditions of a query can't use the parts directly, as with other
 ///   navigations; use `select_many_with`.
 ///

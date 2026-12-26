@@ -490,11 +490,24 @@ async fn owners_in_a_hierarchy() -> Result<()> {
         assert!(error.message().contains("optimistic concurrency") || database.is_in_memory(), "{error}");
 
         // A delete in the database takes the parts with it.
-        if !database.is_in_memory() {
-            let db = database.context();
-            assert_eq!(db.items.where_(|i| i.number.eq(1)).execute_delete_async().await?, 1);
-            assert_eq!(db.items.select_many(|i| i.loans).count_async().await?, 0);
-        }
+        let db = database.context();
+        assert_eq!(db.items.where_(|i| i.number.eq(1)).execute_delete_async().await?, 1);
+        let mut book = Book { item: item(1), ..Default::default() };
+        book.cover.set(Cover { color: "blue".to_owned() });
+        db.items.add(book)?;
+        db.save_changes_async().await?;
+        let book = database.context().items.of_type::<Book>().as_no_tracking().single_async().await?;
+        assert!(book.loans.is_empty());
+        assert_eq!(book.cover.get().unwrap().read().color, "blue");
+        // So does removing an owner whose parts nobody has read.
+        let db = database.context();
+        db.items.remove(Book { item: item(1), ..Default::default() })?;
+        db.save_changes_async().await?;
+        let db = database.context();
+        db.items.add(Book { item: item(1), ..Default::default() })?;
+        db.save_changes_async().await?;
+        let book = database.context().items.of_type::<Book>().as_no_tracking().single_async().await?;
+        assert!(book.cover.is_none());
     }
     Ok(())
 }
@@ -739,6 +752,224 @@ async fn numbers_are_not_used_twice() -> Result<()> {
     Ok(())
 }
 
+/// A part with parts, which can be replaced as a whole.
+mod nested {
+    use super::*;
+
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    pub struct Phone {
+        pub number: String,
+    }
+
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    #[table("contacts")]
+    pub struct Contact {
+        pub name: String,
+        pub phones: Collection<Phone>,
+        pub address: Reference<Address>,
+    }
+
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    pub struct Group {
+        pub phones: Collection<Phone>,
+    }
+
+    #[derive(Debug, Default, Entity)]
+    pub struct Company {
+        pub id: i32,
+        pub note: String,
+        pub contact: Reference<Contact>,
+        pub groups: Collection<Group>,
+    }
+
+    #[derive(DbContext)]
+    pub struct Companies {
+        pub context: DbContext,
+        pub companies: DbSet<Company>,
+    }
+
+    impl Companies {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.entity::<Company>().owns_one(|c| c.contact).owns_one(|c| c.address).to_table("contact_addresses");
+            Ok(())
+        }
+    }
+
+    pub fn contact(name: &str, phones: &[&str]) -> Contact {
+        let mut contact = Contact { name: name.to_owned(), ..Default::default() };
+        contact.address.set(address(name));
+        phones.iter().for_each(|number| contact.phones.add(Phone { number: (*number).to_owned() }));
+        contact
+    }
+
+    pub async fn stored(database: &Database<Companies>) -> Result<String> {
+        let company = database.context().companies.as_no_tracking().single_async().await?;
+        let Some(contact) = company.contact.get() else { return Ok("-".to_owned()) };
+        let contact = contact.read();
+        let phones: Vec<_> = contact.phones.iter().map(|p| p.read().number.clone()).collect();
+        let city = contact.address.get().map_or("-".to_owned(), |a| a.read().city.clone());
+        Ok(format!("{} {city} {}", contact.name, phones.join(" ")))
+    }
+}
+
+#[tokio::test]
+async fn parts_with_parts_can_be_replaced() -> Result<()> {
+    use nested::*;
+    for database in databases::<Companies>().await? {
+        let db = database.context();
+        let mut company = Company::default();
+        company.contact.set(contact("Rome", &["1", "2"]));
+        let company = db.companies.add(company)?.entity();
+        db.save_changes_async().await?;
+        let rome = company.read().contact.get().unwrap();
+        // One that never gets stored takes all that it has along.
+        company.write().contact.set(contact("Oslo", &["9"]));
+        db.change_tracker().detect_changes()?;
+        company.write().contact.set(&rome);
+        assert_eq!(db.save_changes_async().await?, 0);
+        assert_eq!(nested::stored(&database).await?, "Rome Rome 1 2");
+
+        company.write().contact.set(contact("Oslo", &["9"]));
+        db.change_tracker().detect_changes()?;
+        company.write().contact.set(contact("Bern", &["7", "8"]));
+        db.save_changes_async().await?;
+        assert_eq!(nested::stored(&database).await?, "Bern Bern 7 8");
+
+        // Unless its successor gets some of it.
+        let bern = company.read().contact.get().unwrap();
+        company.write().contact.set(contact("Oslo", &["9"]));
+        db.change_tracker().detect_changes()?;
+        let nine = company.read().contact.get().unwrap().read().phones.get(0).unwrap();
+        company.write().contact.set(&bern);
+        bern.write().phones.add(&nine);
+        assert_eq!(db.save_changes_async().await?, 1);
+        assert_eq!(nested::stored(&database).await?, "Bern Bern 7 8 9");
+    }
+    Ok(())
+}
+
+/// Deleting that turns into a flag.
+#[tokio::test]
+async fn an_owner_that_is_not_deleted_after_all() -> Result<()> {
+    use nested::*;
+    for database in databases::<Companies>().await? {
+        let db = database.context();
+        let mut company = Company::default();
+        company.contact.set(contact("Rome", &["1", "2"]));
+        db.companies.add(company)?;
+        db.save_changes_async().await?;
+        for state in [EntityState::Modified, EntityState::Unchanged] {
+            let db = database.context();
+            let company = db.companies.single_async().await?;
+            db.companies.remove(&company)?;
+            let phone = company.read().contact.get().unwrap().read().phones.get(0).unwrap();
+            assert_eq!(db.entry(&phone)?.state(), EntityState::Deleted);
+            company.write().note = "deleted".to_owned();
+            db.entry(&company)?.set_state(state)?;
+            assert_eq!(db.entry(&phone)?.state(), EntityState::Unchanged);
+            db.save_changes_async().await?;
+            assert_eq!(nested::stored(&database).await?, "Rome Rome 1 2");
+        }
+
+        // The state of an owner that isn't tracked is also that of its parts.
+        let company = Tracked::new(database.context().companies.as_no_tracking().single_async().await?);
+        let contact = company.read().contact.get().unwrap();
+        contact.write().name = "Roma".to_owned();
+        contact.write().phones.clear();
+        let db = database.context();
+        db.entry(&company)?.set_state(EntityState::Modified)?;
+        assert_eq!(db.entry(&contact)?.state(), EntityState::Modified);
+        db.save_changes_async().await?;
+        assert_eq!(nested::stored(&database).await?, "Roma Rome 1 2");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn queries_that_need_the_owner() -> Result<()> {
+    use nested::*;
+    let database = sqlite::<Companies>().await?;
+    let db = database.context();
+    let mut company = Company::default();
+    let mut group = Group::default();
+    group.phones.add(Phone { number: "5".to_owned() });
+    company.groups.add(group);
+    let company = db.companies.add(company)?.entity();
+    db.save_changes_async().await?;
+    let read = database.context().companies.as_no_tracking().single_async().await?;
+    assert_eq!(read.groups.get(0).unwrap().read().phones.len(), 1);
+    // A type without properties has no columns to select.
+    let error = db.entry(&company)?.collection(|c| c.groups).query().unwrap_err();
+    assert!(error.message().contains("the owned type 'Group' has no properties"), "{error}");
+
+    let database = sqlite::<Shop>().await?;
+    let shop = database.context();
+    shop.orders.add(order("Ada", &["Tea"]))?;
+    shop.orders.add(order("Bob", &["Tea"]))?;
+    shop.save_changes_async().await?;
+    // They are equal, but not the same line.
+    let lines = shop.orders.select_many(|o| o.lines);
+    let error = lines.distinct().count_async().await.unwrap_err();
+    assert!(error.message().starts_with("'distinct' cannot compare entities of an owned type"), "{error}");
+    assert_eq!(lines.select(|l| l.product).distinct().count_async().await?, 1);
+    Ok(())
+}
+
+/// An index with a name can only be in one table.
+#[tokio::test]
+async fn names_of_indexes() -> Result<()> {
+    #[derive(Debug, Default, Entity)]
+    #[owned]
+    #[index(city, name = "IX_city")]
+    struct Place {
+        city: String,
+        #[database_generated(none)]
+        id: i32,
+    }
+    #[derive(Debug, Default, Entity)]
+    struct Tour {
+        id: i32,
+        summer: Collection<Place>,
+        winter: Collection<Place>,
+    }
+    #[derive(DbContext)]
+    struct Wrong {
+        context: DbContext,
+        #[allow(dead_code)]
+        tours: DbSet<Tour>,
+    }
+    #[derive(DbContext)]
+    struct Tours {
+        context: DbContext,
+        tours: DbSet<Tour>,
+    }
+    impl Tours {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            let mut tour = model.entity::<Tour>();
+            tour.owns_many(|t| t.winter).has_index_with_name(|p| p.city, "IX_city").has_database_name("IX_winter");
+            Ok(())
+        }
+    }
+    let options = DbContextOptionsBuilder::new().use_sqlite("Data Source=:memory:").options();
+    let error = Wrong::from_options(options).err().unwrap();
+    assert!(error.message().contains("both have an index with the name 'IX_city'"), "{error}");
+    for database in databases::<Tours>().await? {
+        // The application numbers the places of every tour itself.
+        let db = database.context();
+        for _ in 0..2 {
+            let mut tour = Tour::default();
+            tour.summer.add(Place { city: "Rome".to_owned(), id: 1 });
+            tour.winter.add(Place { city: "Oslo".to_owned(), id: 1 });
+            db.tours.add(tour)?;
+        }
+        assert_eq!(db.save_changes_async().await?, 6);
+    }
+    Ok(())
+}
+
 struct Random(u64);
 
 impl Random {
@@ -874,7 +1105,9 @@ async fn random_changes() -> Result<()> {
                     (10, Some(o)) => {
                         let is_new = shop.entry(&o)?.state() == EntityState::Added;
                         shop.orders.remove(&o)?;
-                        if is_new && random.next(2) == 0 {
+                        if !is_new && random.next(2) == 0 {
+                            shop.entry(&o)?.set_state(EntityState::Modified)?;
+                        } else if is_new && random.next(2) == 0 {
                             shop.change_tracker().detect_changes()?;
                             shop.orders.add(&o)?;
                             lines.clear();

@@ -113,6 +113,15 @@ impl<T: Entity, N: NavigationField> NavigationEntry<'_, T, N> {
     /// `Query()`: the query that [`load_async`](Self::load_async) runs, to
     /// extend it.
     pub fn query(&self) -> Result<Queryable<N::Target>> {
+        if N::Target::TOTAL.properties == 0 {
+            return Err(Exception::not_supported(format!(
+                "There is no query for the navigation '{}.{}', because the owned type '{}' has no properties. Its \
+                 entities can only be read with their owner.",
+                self.entry.entity_type.name,
+                self.metadata().name(),
+                self.target().name
+            )));
+        }
         match self.create_query()? {
             Some(query) => Ok(query),
             None => {

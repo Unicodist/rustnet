@@ -236,7 +236,7 @@ impl StateManager {
             return self.start_tracking(entity, entity_type, state, &Inherited::new()).map(drop);
         }
         let mut ids = Vec::new();
-        if let Err(error) = self.track_graph(entity, entity_type, GraphStates::all(target), None, &mut ids) {
+        if let Err(error) = self.track_graph(entity, entity_type, GraphStates::all(target), None, &mut ids, 0) {
             ids.into_iter().for_each(|id| self.remove_entry(id));
             let _ = self.flush_links();
             return Err(error);
@@ -410,6 +410,9 @@ impl StateManager {
             return self.flush_links().and(outcome);
         }
         if is_unchanged || old == EntityState::Deleted {
+            if old == EntityState::Deleted && state != EntityState::Added {
+                self.restore_parts(id)?;
+            }
             return self.restore_relationships(id);
         }
         self.flush_links()

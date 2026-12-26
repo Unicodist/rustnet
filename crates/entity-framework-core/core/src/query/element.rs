@@ -151,6 +151,16 @@ pub(crate) enum Data {
 }
 
 impl Layout {
+    /// Whether there are entities of an owned type.
+    pub(super) fn has_part(&self) -> bool {
+        match self {
+            Self::Value => false,
+            Self::Entity(entity_type) => entity_type.is_owned(),
+            Self::Group(parts) => parts.iter().any(Self::has_part),
+            Self::Optional(inner) => inner.has_part(),
+        }
+    }
+
     /// Whether entities have others that are read with them.
     pub(crate) fn has_owned(&self) -> bool {
         match self {

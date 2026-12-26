@@ -82,10 +82,18 @@ pub struct Queryable<T, M = TrackAll> {
     pub(super) query: Query,
     pub(super) includes: Vec<IncludeRoot>,
     pub(super) token: CancellationToken,
-    /// Whether a part of the query belongs to another context, which is an
-    /// error when it runs.
-    pub(super) has_other_context: bool,
+    /// A mistake in a part of the query, which is an error when it runs.
+    pub(super) mistake: Option<Mistake>,
     _types: PhantomData<fn() -> (T, M)>,
+}
+
+/// What makes a query invalid, although its types are right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mistake {
+    /// A part of it belongs to another context.
+    OtherContext,
+    /// `distinct` for entities of an owned type.
+    DistinctParts,
 }
 
 fn no_elements() -> Exception {
@@ -147,7 +155,7 @@ impl<T, M> Queryable<T, M> {
             query: Query::from_source(source),
             includes: Vec::new(),
             token: CancellationToken::default(),
-            has_other_context: false,
+            mistake: None,
             _types: PhantomData,
         }
     }
@@ -171,7 +179,7 @@ impl<T: QueryElement, M> Queryable<T, M> {
             query: self.query.clone(),
             includes: self.includes.clone(),
             token: self.token.clone(),
-            has_other_context: self.has_other_context,
+            mistake: self.mistake,
             _types: PhantomData,
         }
     }
@@ -376,7 +384,12 @@ impl<T: QueryElement, M> Queryable<T, M> {
     {
         let mut query = self.query.clone();
         query.operators.push(QueryOperator::Distinct);
-        self.with(query)
+        let mut distinct = self.with(query);
+        // An error in the model is one of the query, too.
+        if T::layout(self.context.model()).is_ok_and(|layout| layout.has_part()) {
+            distinct.mistake.get_or_insert(Mistake::DistinctParts);
+        }
+        distinct
     }
 
     /// `Skip(count)`: leaves out the first entities. Sort the query first:
@@ -404,14 +417,18 @@ impl<T: QueryElement, M> Queryable<T, M> {
     }
 
     pub(super) fn check_context(&self) -> Result<()> {
-        if self.has_other_context {
+        Err(Exception::invalid_operation(match self.mistake {
+            None => return Ok(()),
             // CoreStrings.ErrorInvalidQueryable
-            return Err(Exception::invalid_operation(
+            Some(Mistake::OtherContext) => {
                 "Cannot use multiple context instances within a single query execution. Ensure the query uses a single \
-                 context instance.",
-            ));
-        }
-        Ok(())
+                 context instance."
+            }
+            Some(Mistake::DistinctParts) => {
+                "'distinct' cannot compare entities of an owned type, because a query for them doesn't have the key of \
+                 their owner. Select the values to compare first."
+            }
+        }))
     }
 
     async fn value(&self, result: QueryResultKind) -> Result<DbValue> {
@@ -714,7 +731,7 @@ impl<T, M> Clone for Queryable<T, M> {
             query: self.query.clone(),
             includes: self.includes.clone(),
             token: self.token.clone(),
-            has_other_context: self.has_other_context,
+            mistake: self.mistake,
             _types: PhantomData,
         }
     }

@@ -73,7 +73,10 @@
 //! An integer key gets its value from SQLite (`AUTOINCREMENT`), unless it is
 //! set. SQLite can't do that for one of several columns of a key, as the table of
 //! a collection of an [owned type](trait@Entity#owned-types) has. There, the
-//! number alone is the primary key, and all columns have a unique constraint. SQLite generates no other values: a `#[timestamp]` or
+//! number alone is the primary key, and all columns have a unique constraint, so two
+//! owners can't have elements with the same number. If the application numbers the
+//! elements itself, configure the property with `value_generated_never`: then the
+//! key has all columns. SQLite generates no other values: a `#[timestamp]` or
 //! `#[database_generated(...)]` column is left out of the `INSERT` and read
 //! back, so the column needs a default value (`has_default_value_sql`) or a
 //! trigger. SQLite reads it back before an

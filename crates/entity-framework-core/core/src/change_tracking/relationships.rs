@@ -388,7 +388,8 @@ impl StateManager {
     /// to `ids`. The relationships are left to
     /// [`detect_relationships`](Self::detect_relationships).
     ///
-    /// `from` is the entry and the navigation that the entity was found in.
+    /// `from` is the entry and the navigation that the entity was found in. The
+    /// `ids` from `first_new` on are those of entities that weren't tracked before.
     pub(super) fn track_graph(
         &mut self,
         entity: Arc<dyn EntityCell>,
@@ -396,13 +397,13 @@ impl StateManager {
         states: GraphStates,
         from: Option<(u64, usize)>,
         ids: &mut Vec<u64>,
+        first_new: usize,
     ) -> Result<()> {
         // The last one is next, and principals go before their dependents,
         // because a key can have a foreign key in it.
         let mut stack = vec![Found { entity, entity_type: entity_type.clone(), from }];
         // Entities that wait for their principals.
         let mut visited = HashSet::new();
-        let first = ids.len();
         while let Some(Found { entity, entity_type, from }) = stack.pop() {
             if self.id_of(&entity).is_some() {
                 continue;
@@ -420,7 +421,7 @@ impl StateManager {
                 }
             }
             let inherited = self.inherited_key(&entity_type, &navigations, from);
-            let owner = self.owner_in_graph(&entity_type, &navigations, from, ids.get(first));
+            let owner = self.owner_in_graph(&entity_type, &navigations, from, ids.get(first_new));
             let state = self.state_in_graph(&entity, &entity_type, states, &inherited, owner)?;
             let id = self.start_tracking(entity, &entity_type, state, &inherited)?;
             ids.push(id);
@@ -586,7 +587,7 @@ impl StateManager {
             ids.split_off(tracked_before).into_iter().for_each(|id| self.remove_entry(id));
             return Err(error);
         }
-        let (changes, new) = match self.changed_navigations(&mut ids) {
+        let (changes, new) = match self.changed_navigations(&mut ids, tracked_before) {
             Ok(changes) => {
                 // One that another entity has replaced can be gone.
                 let is_tracked = |id: &u64| self.entries.contains_key(id);
@@ -777,8 +778,9 @@ impl StateManager {
     }
 
     /// The navigations of `ids` that the application has changed. Tracks the
-    /// new entities in them and adds their ids.
-    fn changed_navigations(&mut self, ids: &mut Vec<u64>) -> Result<Vec<NavigationChange>> {
+    /// new entities in them and adds their ids. The first `tracked_before` of the
+    /// ids aren't new.
+    fn changed_navigations(&mut self, ids: &mut Vec<u64>, tracked_before: usize) -> Result<Vec<NavigationChange>> {
         let mut changes = Vec::new();
         let mut position = 0;
         while let Some(&owner) = ids.get(position) {
@@ -807,7 +809,7 @@ impl StateManager {
                         }
                         let from = Some((owner, navigation));
                         let target = self.type_in(&entity_type.navigations[navigation], entity).clone();
-                        self.track_graph(entity.clone(), &target, GraphStates::DETECTED, from, ids)?;
+                        self.track_graph(entity.clone(), &target, GraphStates::DETECTED, from, ids, tracked_before)?;
                     }
                 }
                 changes.push(NavigationChange { owner, navigation, entities });
@@ -1250,10 +1252,33 @@ impl StateManager {
         let (entity_type, key) = (entry.entity_type.clone(), entry.key.clone());
         let other = self.type_of_shared(entry);
         if entry.state == EntityState::Added {
+            for dependent in self.own_new_dependents(id)? {
+                self.detach_with_dependents(dependent)?;
+            }
             self.release_dependents(&entity_type, &key, other.as_ref())?;
         }
         self.remove_entry(id);
         self.cascade(&entity_type, &key, other, true)
+    }
+
+    /// The new entities that came with an added entity, if another one has the
+    /// same key: they refer to both, but were never those of the other one.
+    fn own_new_dependents(&self, id: u64) -> Result<Vec<u64>> {
+        let entry = &self.entries[&id];
+        let Some(other) = entry.shared.map(|other| &self.entries[&other]) else { return Ok(Vec::new()) };
+        // Unless the application has added them to it meanwhile.
+        let of_other = other.entity.changed_navigations(&snapshots(&other.entity_type))?;
+        let of_other: HashSet<usize> = of_other.iter().flat_map(|(_, targets)| targets).map(address_of).collect();
+        let mut found = Vec::new();
+        for navigation in entry.entity_type.navigations.iter().filter(|n| !n.is_on_dependent) {
+            if !navigation.foreign_key.delete_behavior.is_cascade() {
+                continue;
+            }
+            let addresses = entry.links.navigations[navigation.index].addresses();
+            let ids = addresses.iter().filter(|a| !of_other.contains(*a)).filter_map(|a| self.by_address.get(a));
+            found.extend(ids.filter(|id| self.entries[*id].state == EntityState::Added));
+        }
+        Ok(found)
     }
 
     /// If two entities stand for one row, the type of the other one. It keeps
@@ -1351,6 +1376,22 @@ impl StateManager {
         }
         self.delete_orphans()?;
         self.flush_links()
+    }
+
+    /// The application undid the deletion of an entity: its parts are there again,
+    /// too.
+    pub(super) fn restore_parts(&mut self, id: u64) -> Result<()> {
+        let (entity_type, key) = (self.entries[&id].entity_type.clone(), self.entries[&id].key.clone());
+        for foreign_key in entity_type.referencing_foreign_keys.iter().filter(|fk| fk.is_ownership) {
+            for part in self.dependents(foreign_key, &key) {
+                let entry = &self.entries[&part];
+                // Another one can have taken its place.
+                if entry.state == EntityState::Deleted && entry.links.is_cascaded && entry.shared.is_none() {
+                    self.undelete(part)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The application undid the changes of an entity, or its deletion: it
