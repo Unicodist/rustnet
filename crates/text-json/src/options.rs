@@ -53,6 +53,10 @@ pub enum JsonCommentHandling {
     Disallow,
     /// `Skip`: comments are ignored.
     Skip,
+    /// `Allow`: a comment is a token of its own. Only a
+    /// [`Utf8JsonReader`](crate::Utf8JsonReader) can do that; for the others
+    /// it is an `ArgumentOutOfRangeException`.
+    Allow,
 }
 
 /// `JsonIgnoreCondition`: which properties are left out when writing.
@@ -140,6 +144,9 @@ pub struct JsonSerializerOptions {
     /// and writing. 0 stands for 64. A deeply nested value takes stack
     /// space, so don't raise it much for untrusted JSON.
     pub max_depth: usize,
+    /// `DefaultBufferSize`: about how many bytes are read from a stream and
+    /// written to it at a time, 16 KiB by default.
+    pub default_buffer_size: usize,
     /// `Encoder`: which characters are escaped in strings.
     pub encoder: JavaScriptEncoder,
 }
@@ -169,6 +176,7 @@ impl JsonSerializerOptions {
             allow_trailing_commas: false,
             allow_duplicate_properties: true,
             max_depth: 0,
+            default_buffer_size: 16 * 1024,
             encoder: JavaScriptEncoder::DEFAULT,
         }
     }
@@ -199,17 +207,57 @@ impl JsonSerializerOptions {
         if self.max_depth == 0 { 64 } else { self.max_depth }
     }
 
+    /// .NET checks it when it is set.
+    pub(crate) fn check_buffer_size(&self) -> Result<()> {
+        if self.default_buffer_size == 0 {
+            return Err(Exception::argument_out_of_range(
+                "default_buffer_size",
+                "The value must be greater than zero.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks what matters for reading a stream, before anything is read.
+    pub(crate) fn check_for_reading(&self) -> Result<()> {
+        self.check_buffer_size()?;
+        self.check_comment_handling()
+    }
+
+    /// The size of a buffer for reading, which grows if it has to. A huge
+    /// `default_buffer_size` only makes sense for writing in one piece.
+    #[cfg(feature = "threading")]
+    pub(crate) fn first_buffer_size(&self) -> usize {
+        self.default_buffer_size.min(1024 * 1024)
+    }
+
     /// .NET checks these when they are set.
     pub(crate) fn check_indentation(&self) -> Result<()> {
-        let (name, message) = if !matches!(self.indent_character, ' ' | '\t') {
-            ("indent_character", "Supported indentation characters are space and horizontal tab.")
-        } else if self.indent_size > 127 {
-            ("indent_size", "Indentation size must be between 0 and 127.")
-        } else if !matches!(self.new_line, "\n" | "\r\n") {
-            ("new_line", "New line can be only \"\\n\" or \"\\r\\n\".")
-        } else {
-            return Ok(());
-        };
-        Err(Exception::argument_out_of_range(name, message))
+        check_indentation(self.indent_character, self.indent_size, self.new_line)
     }
+
+    /// The same.
+    pub(crate) fn check_comment_handling(&self) -> Result<()> {
+        if self.read_comment_handling == JsonCommentHandling::Allow {
+            return Err(Exception::argument_out_of_range(
+                "read_comment_handling",
+                "Comments cannot be stored when deserializing objects, only the Skip and Disallow comment handling \
+                 modes are supported.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn check_indentation(indent_character: char, indent_size: usize, new_line: &str) -> Result<()> {
+    let (name, message) = if !matches!(indent_character, ' ' | '\t') {
+        ("indent_character", "Supported indentation characters are space and horizontal tab.")
+    } else if indent_size > 127 {
+        ("indent_size", "Indentation size must be between 0 and 127.")
+    } else if !matches!(new_line, "\n" | "\r\n") {
+        ("new_line", "New line can be only \"\\n\" or \"\\r\\n\".")
+    } else {
+        return Ok(());
+    };
+    Err(Exception::argument_out_of_range(name, message))
 }

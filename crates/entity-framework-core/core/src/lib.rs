@@ -44,6 +44,10 @@
 //! | `db.Blogs.Where(b => b.Rating > 3).OrderBy(b => b.Url).ToListAsync()` | `db.blogs.where_(\|b\| b.rating.gt(3)).order_by(\|b\| b.url).to_list_async()`; see [`Queryable`] and [`Expression`] |
 //! | `db.Blogs.AsNoTracking()` | [`db.blogs.as_no_tracking()`](Queryable::as_no_tracking), which returns plain `Blog`s |
 //! | `db.Blogs.CountAsync(b => ...)`, `AnyAsync(b => ...)`, `FirstAsync(b => ...)` | [`count_where_async`](Queryable::count_where_async), [`any_async`](Queryable::any_async), [`first_where_async`](Queryable::first_where_async) |
+//! | `public ICollection<Post> Posts { get; }`, `public Blog? Blog { get; set; }` | [`posts: Collection<Post>`](Collection), [`blog: Reference<Blog>`](Reference); see [Relationships](#relationships) |
+//! | `modelBuilder.Entity<Blog>().HasMany(b => b.Posts).WithOne(p => p.Blog)` | `model.entity::<Blog>().has_many(\|b\| b.posts).with_one(\|p\| p.blog)` |
+//! | `db.Blogs.Include(b => b.Posts).ThenInclude(p => p.Author)` | [`db.blogs.include(\|b\| b.posts).then_include(\|p\| p.author)`](Queryable::include) |
+//! | `context.Entry(blog).Collection(b => b.Posts).LoadAsync()` | [`context.entry(&blog)?.collection(\|b\| b.posts).load_async()`](change_tracking::NavigationEntry::load_async) |
 //! | `context.SaveChangesAsync()` | [`save_changes_async`](DbContext::save_changes_async) |
 //! | `blog.Url = "..."` | `blog.write().url = ...`; see [`Tracked`] |
 //! | `context.Entry(blog).Property(b => b.Url).IsModified = true` | `context.entry(&blog)?.property(\|b\| b.url).set_is_modified(true)?` |
@@ -59,6 +63,67 @@
 //! `add(entity)` wraps the entity and gives it back through
 //! [`entry.entity()`](change_tracking::EntityEntry::entity). Read it with
 //! `blog.read()` and change it with `blog.write()`.
+//!
+//! ## Relationships
+//!
+//! A foreign key is a property, and a navigation is a field of type
+//! [`Reference`] or [`Collection`]. The names connect them, as in .NET:
+//! `blog_id` belongs to `blog`.
+//!
+//! ```
+//! use rustnet_entity_framework_core::*;
+//! use rustnet_system::Result;
+//!
+//! #[derive(Entity, Default)]
+//! struct Blog {
+//!     blog_id: i32,
+//!     url: String,
+//!     posts: Collection<Post>,
+//! }
+//!
+//! #[derive(Entity, Default)]
+//! struct Post {
+//!     post_id: i32,
+//!     title: String,
+//!     blog_id: i32, // `Option<i32>` for an optional relationship
+//!     blog: Reference<Blog>,
+//! }
+//!
+//! #[derive(DbContext)]
+//! struct BloggingContext {
+//!     context: DbContext,
+//!     blogs: DbSet<Blog>,
+//!     posts: DbSet<Post>,
+//! }
+//!
+//! async fn example(db: &BloggingContext) -> Result<()> {
+//!     // Tracks the blog and the post, and saves them in this order.
+//!     let posts = [Post { title: "Hello".into(), ..Default::default() }].into();
+//!     let blog = db.blogs.add(Blog { url: "https://a.example".into(), posts, ..Default::default() })?.entity();
+//!     db.save_changes_async().await?;
+//!     let post = blog.read().posts.iter().next().expect("added above");
+//!     assert_eq!(post.read().blog_id, blog.read().blog_id);
+//!
+//!     // Deletes the post too, because a post needs a blog.
+//!     db.blogs.remove(&blog)?;
+//!     db.save_changes_async().await?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! The context keeps foreign keys and navigations consistent. It looks for
+//! changes when you save, or when you call
+//! [`detect_changes`](change_tracking::ChangeTracker::detect_changes): then a
+//! post with a new `blog_id` moves to `blog.posts` of the other blog, and
+//! `post.blog` follows. For that it writes to your entities, so don't hold a
+//! guard of `read()` or `write()` while you call a method of the context.
+//!
+//! Entities that refer to each other are freed when their context is dropped.
+//! In a circle, one link becomes weak then. The entities that you hold keep
+//! what they refer to: every post of a list still has its blog. But a post that
+//! you drop can disappear from `blog.posts` of a blog that you hold, so keep
+//! all entities that you need. A circle of entities that no context has ever
+//! tracked isn't freed; empty one of the navigations.
 //!
 //! ## Mistakes are compile errors
 //!
@@ -119,8 +184,15 @@
 //! - Methods that access the database are asynchronous only.
 //! - The model is built when the first context is created, not when it is
 //!   first used, so mistakes in it are errors of `new`.
-//! - Not implemented yet: `select`, joins and grouping, relationships, value converters, shadow properties, inheritance, owned
-//!   types, interceptors and migrations. See `ROADMAP.md`.
+//! - `include` always reads each navigation with a query of its own, as
+//!   `AsSplitQuery()` does.
+//! - A dependent needs a property for its foreign key; .NET adds a shadow
+//!   property if there is none.
+//! - Not implemented yet: `select`, joins and grouping, many-to-many
+//!   relationships without an entity for the join table, navigations in the
+//!   conditions of a query, filters in `include`, alternate keys, value
+//!   converters, shadow properties, inheritance, owned types, interceptors and
+//!   migrations. See `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -133,7 +205,9 @@ mod context;
 mod entity;
 mod errors;
 pub mod metadata;
+mod navigation;
 mod options;
+mod ordering;
 mod property_set;
 pub mod query;
 mod service_collection;
@@ -145,6 +219,7 @@ pub use change_tracking::EntityState;
 pub use context::{DatabaseFacade, DbContext, DbContextTransaction, IDbContext};
 pub use entity::{Entity, MemberSelection, Tracked};
 pub use metadata::ModelBuilder;
+pub use navigation::{Collection, CollectionIter, NavigationExpression, NavigationField, Reference};
 pub use options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
 pub use property_set::PropertySet;
 pub use query::{Expression, MemberExpression, Queryable};
@@ -163,5 +238,6 @@ pub use rustnet_entity_framework_core_macros::Entity;
 pub mod __private {
     pub use crate::context::{__add_set, DbContextDefaults};
     pub use crate::entity::{convert_property, read_property};
+    pub use crate::navigation::NavigationValue;
     pub use rustnet_system::Result;
 }

@@ -75,9 +75,41 @@ impl HostingApplication {
         if request.uri().path().contains("%00") {
             return ProcessRequest(None); // Kestrel: "The request target contains a null character"
         }
-        let head = request.method() == http::Method::HEAD;
-        let context = HttpContext::new(request, connection, request_number, self.scope_factory.clone());
-        let run = Run { context: context.clone(), diagnostics: self.diagnostics.clone(), server: self.server.clone() };
+        self.execute(self.create_context(request, connection, request_number), false)
+    }
+
+    /// `CreateContext(contextFeatures)`: the context of a request, for a
+    /// server that changes it before [`process_context`](Self::process_context).
+    pub fn create_context(
+        &self,
+        request: http::Request<RequestBody>,
+        connection: Arc<ConnectionInfo>,
+        request_number: u64,
+    ) -> HttpContext {
+        HttpContext::new(request, connection, request_number, self.scope_factory.clone())
+    }
+
+    /// `ProcessRequestAsync(context)`: like
+    /// [`process_request`](Self::process_request), except that an exception
+    /// the application doesn't handle is the server's: it is not logged and
+    /// there is no 500 response for it. The request fails with
+    /// [`ResponseAborted`] and
+    /// [`HttpContext::take_unhandled_exception`] returns the exception. If
+    /// part of the body had been written, that is how the body ends instead.
+    pub fn process_context(&self, context: HttpContext) -> ProcessRequest {
+        self.execute(context, true)
+    }
+
+    fn execute(&self, context: HttpContext, rethrow: bool) -> ProcessRequest {
+        // The method may have changed since the context was created.
+        let head = context.lock_request().method == http::Method::HEAD;
+        context.lock_response().discard = head;
+        let run = Run {
+            context: context.clone(),
+            diagnostics: self.diagnostics.clone(),
+            server: self.server.clone(),
+            rethrow,
+        };
         let task = self.pipeline.clone();
         let pipeline: Pin<Box<dyn Future<Output = ()> + Send>> = if self.diagnostics.is_enabled(LogLevel::Critical) {
             let scope = Arc::new(RequestScope {
@@ -137,6 +169,8 @@ struct Run {
     context: HttpContext,
     diagnostics: Arc<dyn ILogger>,
     server: Arc<dyn ILogger>,
+    /// Leave exceptions to the server.
+    rethrow: bool,
 }
 
 impl Run {
@@ -167,7 +201,11 @@ impl Run {
             result = response.check_length().and_then(|()| response.finish_filter());
         }
         if let Err(exception) = result {
-            self.handle(&exception);
+            if self.rethrow {
+                self.fail(exception);
+            } else {
+                self.handle(&exception);
+            }
         }
 
         if let Some(started) = started {
@@ -196,6 +234,17 @@ impl Run {
             request.path().to_uri_component(),
             request.query_string()
         )
+    }
+
+    /// Ends the response with `exception`, for the server to report.
+    fn fail(&self, exception: Exception) {
+        let mut response = self.context.lock_response();
+        // Dropped after the lock is released, as in `handle`.
+        let _callbacks = response.take_on_starting();
+        let mut response = response;
+        response.exception = Some(exception);
+        response.failed = true;
+        response.started = true;
     }
 
     /// What Kestrel does with an exception nobody caught: a 500 response
@@ -392,7 +441,7 @@ impl Future for ProcessRequest {
         if !finished && state.flush_small().is_err() {
             state.failed = true;
         }
-        if state.failed {
+        if state.failed && (state.exception.is_none() || state.written == 0 || head) {
             state.discard_buffer();
             drop(state);
             if let Some(execution) = self.0.take().filter(|_| finished) {

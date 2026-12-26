@@ -17,6 +17,7 @@ use crate::entity::{Entity, Tracked};
 use crate::errors::short_name;
 use crate::metadata::{EntityType, Model, ModelBuilder};
 use crate::options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
+use crate::query::{self, Include, RowSet};
 use crate::set::DbSet;
 use crate::storage::{IDatabase, IDbContextTransaction, Query, QueryResultKind, UpdateEntry};
 use crate::value::{DbValue, ENTRIES_DATA_KEY, KeyValues};
@@ -130,6 +131,28 @@ impl ContextInner {
     pub(crate) async fn query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
         token.throw_if_cancellation_requested()?;
         let _section = self.enter_critical_section()?;
+        self.execute_query(query, token).await
+    }
+
+    /// The rows of a query for entities, and those of its includes.
+    pub(crate) async fn query_entities(
+        &self,
+        query: &Query,
+        includes: &[Include],
+        token: &CancellationToken,
+    ) -> Result<Vec<RowSet>> {
+        token.throw_if_cancellation_requested()?;
+        let _section = self.enter_critical_section()?;
+        let rows = self.execute_query(query, token).await?;
+        query::load(self, token, &query.entity_type, rows, includes).await
+    }
+
+    pub(crate) fn model(&self) -> &Arc<Model> {
+        &self.model
+    }
+
+    /// Without beginning an operation.
+    pub(crate) async fn execute_query(&self, query: &Query, token: &CancellationToken) -> Result<Vec<Vec<DbValue>>> {
         let mut rows = self.database.query(&*query.balanced()?, token).await?;
         if let QueryResultKind::Entities = query.result {
             for (index, value) in rows.iter_mut().flat_map(|row| row.iter_mut().enumerate()) {
@@ -227,7 +250,8 @@ impl DbContext {
         );
         let update_logger = loggers.create_logger("Microsoft.EntityFrameworkCore.Update");
         let database = provider.create_database(&model, &options)?;
-        let state = Mutex::new(StateManager::new(options.is_sensitive_data_logging_enabled()));
+        let state =
+            Mutex::new(StateManager::new(model.clone(), database.clone(), options.is_sensitive_data_logging_enabled()));
         Ok(Self {
             inner: Arc::new(ContextInner {
                 name,
@@ -283,7 +307,7 @@ impl DbContext {
 
     fn track<T: Entity>(&self, entity: Tracked<T>, target: EntityState) -> Result<EntityEntry<T>> {
         let entry = self.new_entry(entity)?;
-        self.inner.state.lock().attach(entry.entity.as_cell(), &entry.entity_type, target, &*self.inner.database)?;
+        self.inner.state.lock().attach(entry.entity.as_cell(), &entry.entity_type, target)?;
         Ok(entry)
     }
 
@@ -312,7 +336,7 @@ impl DbContext {
     /// entity that isn't saved yet is forgotten.
     pub fn remove<T: Entity>(&self, entity: impl Into<Tracked<T>>) -> Result<EntityEntry<T>> {
         let entry = self.new_entry(entity.into())?;
-        self.inner.state.lock().remove(entry.entity.as_cell(), &entry.entity_type, &*self.inner.database)?;
+        self.inner.state.lock().remove(entry.entity.as_cell(), &entry.entity_type)?;
         Ok(entry)
     }
 

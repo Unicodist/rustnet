@@ -189,4 +189,84 @@ fn projects_build_run_test_and_publish() {
         assert!(manifest.contains("features = [\"aspnetcore\"]"), "{manifest}");
         cli(&["build", template, "-v", "q"]);
     }
+
+    // The desktop template has its pages inside the executable.
+    cli(&["new", "desktop", "-n", "Desk", "--rustnet-path", root, "--no-restore"]);
+    let manifest = std::fs::read_to_string(dir.path().join("Desk/Cargo.toml")).unwrap();
+    assert!(manifest.contains("features = [\"desktop\"]"), "{manifest}");
+    cli(&["build", "Desk", "-v", "q"]);
+}
+
+/// `rustnet dev-certs https`, with its files (and on Linux, the browsers'
+/// database) in `dir`.
+fn dev_certs(dir: &Path, args: &[&str]) -> Output {
+    let mut command = rustnet(dir);
+    command.args(["dev-certs", "https"]).args(args);
+    command.env("RUSTNET_DEV_CERTS_DIR", dir.join("certs")).env("HOME", dir).env_remove("SSL_CERT_DIR");
+    run(&mut command)
+}
+
+#[test]
+fn dev_certs_creates_checks_exports_and_cleans() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(dev_certs(dir.path(), &["--check"]).status.code(), Some(6));
+
+    let out = dev_certs(dir.path(), &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("generated successfully"));
+    let file = dir.path().join("certs/localhost.pem");
+    let created = std::fs::read_to_string(&file).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    assert!(dev_certs(dir.path(), &["--check", "-q"]).status.success());
+    let out = dev_certs(dir.path(), &["--export-path", "out/site.pem", "--no-password"]);
+    assert!(text(&out.stdout).contains("already present"), "{}", text(&out.stderr));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), created);
+    let export = |name| std::fs::read_to_string(dir.path().join("out").join(name)).unwrap();
+    assert_eq!(export("site.pem") + &export("site.key"), created);
+    assert!(!export("site.pem").contains("PRIVATE"));
+
+    std::fs::write(&file, created.replace("CERTIFICATE", "RUBBISH")).unwrap();
+    assert_eq!(dev_certs(dir.path(), &["--check"]).status.code(), Some(6));
+    assert!(text(&dev_certs(dir.path(), &[]).stdout).contains("generated successfully"));
+
+    assert!(dev_certs(dir.path(), &["--clean"]).status.success());
+    assert!(!file.exists());
+    assert_eq!(dev_certs(dir.path(), &["--check"]).status.code(), Some(6));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn dev_certs_trust_on_linux() {
+    if Command::new("openssl").arg("version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    dev_certs(dir.path(), &[]);
+    assert_eq!(dev_certs(dir.path(), &["--check", "--trust"]).status.code(), Some(7));
+    let out = dev_certs(dir.path(), &["--trust"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let trust = dir.path().join("certs/trust");
+    assert!(text(&out.stdout).contains(&format!("SSL_CERT_DIR=\"{}:", trust.display())), "{}", text(&out.stdout));
+    assert!(dev_certs(dir.path(), &["--check", "--trust"]).status.success());
+    let verify = Command::new("openssl")
+        .args(["verify", "-no-CAfile", "-verify_hostname", "localhost", "-purpose", "sslserver", "-CApath"])
+        .args([&trust, &dir.path().join("certs/localhost.crt")])
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", text(&verify.stderr));
+    // A lost copy doesn't cost the certificate.
+    let copy = dir.path().join("certs/localhost.crt");
+    let certificate = std::fs::read(&copy).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    assert_eq!(dev_certs(dir.path(), &["--check", "--trust"]).status.code(), Some(7));
+    assert!(dev_certs(dir.path(), &[]).status.success());
+    assert_eq!(std::fs::read(&copy).unwrap(), certificate);
+    assert!(dev_certs(dir.path(), &["--check", "--trust"]).status.success());
+    assert!(dev_certs(dir.path(), &["--clean"]).status.success());
+    assert!(!trust.exists());
 }

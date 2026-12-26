@@ -98,6 +98,7 @@ an image that already has `lldb-server`.
 ## Requirements
 
 - VS Code 1.90 or newer, and CodeLLDB (installed automatically).
+  CodeLLDB downloads its debugger from GitHub when it first starts, so the first debug session needs a connection.
 - For the CLI toolchain: a rustnet CLI that has `rustnet sdk env` (added together with this extension).
   On Linux and macOS, Rust also needs the system's C linker (`build-essential`, or Xcode's Command Line Tools).
 - For containers: Docker or Podman, running.
@@ -113,6 +114,7 @@ npm run package     # rustnet-vscode.vsix
 code --install-extension rustnet-vscode.vsix
 ```
 
-`npm run test:integration` runs the extension in VS Code (set `RUSTNET_CLI` to a `rustnet` executable), and
+`npm run test:integration` runs the extension in VS Code (set `RUSTNET_CLI` to a `rustnet` executable) with the
+CodeLLDB version that `test/integration/codelldb.mjs` pins, and
 `RUSTNET_E2E_IMAGE=docker.io/library/rust:1 npm run test:e2e` checks container debugging against Docker and the
 host's `lldb`. The extension is not published to the Marketplace.

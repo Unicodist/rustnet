@@ -5,12 +5,13 @@
 //!
 //! Like .NET's NuGet packages, each namespace is a separate crate. This
 //! umbrella crate re-exports them behind Cargo features (`collections`, `immutable`,
-//! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `numerics`, `dependency-injection`, `options`, `configuration` with its JSON,
+//! `concurrent`, `linq`, `linq-async`, `io`, `uri`, `numerics`, `regex`, `dependency-injection`, `options`, `configuration` with its JSON,
 //! environment-variable and command-line providers, `options-configuration`, `logging`,
 //! `logging-configuration` and `text-json` are on by default; `threading` adds `Task`, `CancellationToken` and
 //! friends, `http` adds `System.Net.Http`, `http-json` adds `System.Net.Http.Json`, `http-client-factory` adds `IHttpClientFactory`, `efcore` adds the object-relational mapper (with `efcore-sqlite`, `efcore-postgresql`, or `efcore-in-memory` for tests), `logging-console`, `logging-debug` and `logging-log` add log providers, `hosting` adds
-//! the generic host, `file-providers` and `health-checks` add those extensions, and `aspnetcore` adds
-//! `WebApplication`, minimal APIs and static files), so an
+//! the generic host, `file-providers` and `health-checks` add those extensions, `aspnetcore` adds
+//! `WebApplication`, minimal APIs and static files, with `x509-certificates` (and `aspnetcore-mvc-testing` for tests), and
+//! `desktop` adds windows with a web user interface), so an
 //! app compiles only what it uses. See `ROADMAP.md` in the repository for what is coming next.
 //!
 #![cfg_attr(feature = "linq", doc = include_str!("../docs/overview.md"))]
@@ -40,15 +41,6 @@ pub mod system {
         };
     }
 
-    /// `System.Security`
-    #[cfg(feature = "aspnetcore")]
-    pub mod security {
-        /// `System.Security.Claims`: users and what is known about them.
-        pub mod claims {
-            pub use rustnet_aspnetcore::{Claim, ClaimTypes, ClaimValueTypes, ClaimsIdentity, ClaimsPrincipal};
-        }
-    }
-
     /// `System.Numerics`
     pub mod numerics {
         pub use rustnet_system::INumberBase;
@@ -61,12 +53,24 @@ pub mod system {
     pub mod text {
         pub use rustnet_system::{CompositeFormat, Decoder, Encoding, StringBuilder};
 
-        /// `System.Text.Json`: `JsonSerializer` and its options.
+        /// `System.Text.RegularExpressions`
+        #[cfg(feature = "regex")]
+        pub mod regular_expressions {
+            pub use rustnet_text_regular_expressions::*;
+        }
+
+        /// `System.Text.Json`: `JsonSerializer`, `JsonDocument`,
+        /// `Utf8JsonReader` and `Utf8JsonWriter`.
         #[cfg(feature = "text-json")]
         pub mod json {
+            #[cfg(feature = "threading")]
+            pub use rustnet_text_json::DeserializeAsyncEnumerable;
             pub use rustnet_text_json::{
-                JsonCommentHandling, JsonExceptionExt, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling,
-                JsonSerializer, JsonSerializerOptions, JsonUnmappedMemberHandling,
+                ArrayEnumerator, JsonCommentHandling, JsonDocument, JsonDocumentOptions, JsonElement, JsonEncodedText,
+                JsonExceptionExt, JsonIgnoreCondition, JsonNamingPolicy, JsonNumberHandling, JsonNumberValue,
+                JsonProperty, JsonPropertyName, JsonReaderOptions, JsonReaderState, JsonSerializer,
+                JsonSerializerOptions, JsonStringValue, JsonTokenType, JsonUnmappedMemberHandling, JsonValueKind,
+                JsonWriterOptions, ObjectEnumerator, Utf8JsonReader, Utf8JsonWriter,
             };
         }
 
@@ -147,6 +151,30 @@ pub mod system {
         }
     }
 
+    /// `System.Security`
+    #[cfg(feature = "x509-certificates")]
+    pub mod security {
+        /// `System.Security.Claims`: users and what is known about them.
+        #[cfg(feature = "aspnetcore")]
+        pub mod claims {
+            pub use rustnet_aspnetcore::{Claim, ClaimTypes, ClaimValueTypes, ClaimsIdentity, ClaimsPrincipal};
+        }
+
+        /// `System.Security.Cryptography`
+        pub mod cryptography {
+            /// `System.Security.Cryptography.X509Certificates`
+            pub mod x509_certificates {
+                pub use rustnet_x509_certificates::{X509Certificate2, X509CertificateLoader};
+            }
+        }
+
+        /// `System.Security.Authentication`
+        #[cfg(feature = "aspnetcore")]
+        pub mod authentication {
+            pub use rustnet_aspnetcore::SslProtocols;
+        }
+    }
+
     /// `System.Net`
     #[cfg(feature = "http")]
     pub mod net {
@@ -211,6 +239,29 @@ pub mod system {
     }
 }
 
+/// Desktop applications with a web user interface, as in Electron.
+/// .NET has no namespace for this.
+///
+/// ```no_run
+/// use rustnet::prelude::*;
+///
+/// fn main() -> Result<()> {
+///     let app = DesktopApplication::create_builder().build()?;
+///     app.handle("greet", |_event, name: String| async move { Ok(format!("Hello, {name}!")) })?;
+///     app.create_window(BrowserWindowOptions { title: "My app".into(), ..Default::default() })?;
+///     app.run()
+/// }
+/// ```
+#[cfg(feature = "desktop")]
+pub mod desktop {
+    pub use rustnet_desktop::{
+        BrowserWindow, BrowserWindowOptions, ContentFuture, ContentRange, ContentRangeFuture, DesktopApplication,
+        DesktopApplicationBuilder, DesktopApplicationOptions, DesktopOptions, DirectoryContent, EmbeddedContent,
+        IContentProvider, IWindowManager, IpcInvokeEvent, PartialContent, WebPermission, WindowManagerExtensions,
+        embedded_content,
+    };
+}
+
 /// The `Microsoft` namespace: `Microsoft.Extensions.*`,
 /// `Microsoft.EntityFrameworkCore` and, later, `Microsoft.AspNetCore`.
 pub mod microsoft {
@@ -254,7 +305,8 @@ pub mod microsoft {
                 ApplicationBuilder, AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions,
                 AuthorizationEndpointConventionBuilderExtensions, ConfigureWebHostBuilder,
                 ControllerActionEndpointConventionBuilder, ControllerEndpointRouteBuilderExtensions,
-                DefaultFilesOptions, DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions,
+                CorsEndpointConventionBuilderExtensions, CorsMiddlewareExtensions, DefaultFilesOptions,
+                DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions, EndpointFilterExtensions,
                 EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
                 FileServerOptions, HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions,
                 IApplicationBuilder, IEndpointConventionBuilder, IEndpointRouteBuilder, RouteGroupBuilder,
@@ -267,14 +319,17 @@ pub mod microsoft {
         /// `Microsoft.AspNetCore.Http`
         pub mod http {
             pub use rustnet_aspnetcore::{
-                BadHttpRequestExceptionExt, ConnectionInfo, Endpoint, EndpointMetadataCollection, FeatureCollection,
-                HeaderDictionary, HostString, HttpContext, HttpRequest, HttpResponse, HttpResult, HttpTask,
-                HttpValidationProblemDetails, HttpsCompressionMode, IBindableFromHttpContext, IMiddleware,
-                IProblemDetailsService, IProblemDetailsWriter, IResult, ItemsDictionary, Json, Method, ParameterBinder,
-                PathString, ProblemDetails, ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
+                BadHttpRequestExceptionExt, ConnectionInfo, CookieOptions, Endpoint, EndpointArguments,
+                EndpointFilterDelegate, EndpointFilterFactoryContext, EndpointFilterInvocationContext,
+                EndpointFilterTask, EndpointMetadataCollection, EndpointParameter, FeatureCollection, HeaderDictionary,
+                HostString, HttpContext, HttpRequest, HttpResponse, HttpResult, HttpTask, HttpValidationProblemDetails,
+                HttpsCompressionMode, IBindableFromHttpContext, IEndpointFilter, IMiddleware, IProblemDetailsService,
+                IProblemDetailsWriter, IResult, ItemsDictionary, Json, Method, ParameterBinder, PathString,
+                ProblemDetails, ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
                 ProblemDetailsServiceCollectionExtensions, ProblemDetailsTask, QueryCollection, QueryString,
-                ReasonPhrases, RequestBody, RequestDelegate, ResponseBodyFilter, Results, SendFileResponseExtensions,
-                StatusCodes, bad_http_request_exception,
+                ReasonPhrases, RequestBody, RequestCookieCollection, RequestDelegate, ResponseBodyFilter,
+                ResponseCookies, Results, SameSiteMode, SendFileResponseExtensions, StatusCodes,
+                bad_http_request_exception,
             };
         }
 
@@ -331,6 +386,13 @@ pub mod microsoft {
             }
         }
 
+        /// `Microsoft.AspNetCore.DataProtection`: encrypts data that leaves
+        /// the application and comes back, such as cookies.
+        #[cfg(feature = "aspnetcore-data-protection")]
+        pub mod data_protection {
+            pub use rustnet_aspnetcore_data_protection::*;
+        }
+
         /// `Microsoft.AspNetCore.Authorization`: decides what a user may do.
         pub mod authorization {
             pub use rustnet_aspnetcore::{
@@ -344,6 +406,16 @@ pub mod microsoft {
             };
         }
 
+        /// `Microsoft.AspNetCore.Cors`: which websites of other origins may
+        /// use the application.
+        pub mod cors {
+            pub use rustnet_aspnetcore::{
+                CorsConstants, CorsOptions, CorsPolicy, CorsPolicyBuilder, CorsPolicyFuture, CorsResult, CorsService,
+                CorsServiceCollectionExtensions, DefaultCorsPolicyProvider, DisableCorsAttribute, EnableCorsAttribute,
+                ICorsPolicyProvider, ICorsService,
+            };
+        }
+
         /// `Microsoft.AspNetCore.Mvc`: controllers
         /// ([`#[api_controller]`](mvc::api_controller)), and where the
         /// parameters of minimal APIs come from.
@@ -352,9 +424,31 @@ pub mod microsoft {
             pub use rustnet_aspnetcore::__mvc;
             pub use rustnet_aspnetcore::{
                 ActionDescriptor, ActionResult, ApiBehaviorOptions, BindingSource, FromBody, FromHeader, FromQuery,
-                FromRoute, FromServices, IController, IMvcBuilder, MvcServiceCollectionExtensions, ParameterDescriptor,
-                api_controller,
+                FromRoute, FromServices, IController, IMvcBuilder, MvcOptions, MvcServiceCollectionExtensions,
+                ParameterDescriptor, api_controller, filter, service_filter, type_filter,
             };
+
+            /// `Microsoft.AspNetCore.Mvc.Testing`: tests of a whole
+            /// application, in memory. Needs the feature
+            /// `aspnetcore-mvc-testing`.
+            #[cfg(feature = "aspnetcore-mvc-testing")]
+            pub mod testing {
+                pub use rustnet_aspnetcore_mvc_testing::{
+                    EntryPoint, EntryPointResult, WebApplicationFactory, WebApplicationFactoryClientOptions,
+                    WebHostBuilder, handlers,
+                };
+            }
+
+            /// `Microsoft.AspNetCore.Mvc.Filters`
+            pub mod filters {
+                pub use rustnet_aspnetcore::{
+                    ActionArguments, ActionExecutedContext, ActionExecutingContext, ActionExecutionDelegate,
+                    ExceptionContext, Filter, FilterCollection, IActionFilter, IAlwaysRunResultFilter,
+                    IAsyncActionFilter, IAsyncAlwaysRunResultFilter, IAsyncExceptionFilter, IAsyncResultFilter,
+                    IExceptionFilter, IResultFilter, IntoFilter, ResultExecutedContext, ResultExecutingContext,
+                    ResultExecutionDelegate,
+                };
+            }
         }
 
         /// `Microsoft.AspNetCore.StaticFiles`: `app.use_static_files()` and
@@ -382,6 +476,16 @@ pub mod microsoft {
             };
         }
 
+        /// `Microsoft.AspNetCore.TestHost`: a server in memory, for tests.
+        /// Needs the feature `aspnetcore-test-host`.
+        #[cfg(feature = "aspnetcore-test-host")]
+        pub mod test_host {
+            pub use rustnet_aspnetcore_test_host::{
+                ClientHandler, HostBuilderTestServerExtensions, RequestBuilder, TestServer, TestServerOptions,
+                WebHostBuilderExtensions,
+            };
+        }
+
         /// `Microsoft.AspNetCore.Hosting`: `IWebHostEnvironment`, and what
         /// writing a server takes (`Microsoft.AspNetCore.Hosting.Server`).
         pub mod hosting {
@@ -392,7 +496,10 @@ pub mod microsoft {
 
         /// `Microsoft.AspNetCore.Server.Kestrel`
         pub mod server {
-            pub use rustnet_aspnetcore::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
+            pub use rustnet_aspnetcore::{
+                Http2Limits, HttpProtocols, HttpsConnectionAdapterOptions, KestrelServer, KestrelServerLimits,
+                KestrelServerOptions, ListenOptions, ServerCertificateSelector,
+            };
         }
     }
 
@@ -562,6 +669,11 @@ pub mod microsoft {
 /// with `std::fs::File` and `std::path::Path`; an explicit `use` of the std
 /// type takes precedence over the prelude's glob import.
 pub mod prelude {
+    #[cfg(feature = "desktop")]
+    pub use crate::desktop::{
+        BrowserWindow, BrowserWindowOptions, DesktopApplication, DesktopOptions, IWindowManager, IpcInvokeEvent,
+        WindowManagerExtensions, embedded_content,
+    };
     #[cfg(feature = "aspnetcore-jwt-bearer")]
     pub use crate::microsoft::asp_net_core::authentication::jwt_bearer::JwtBearerExtensions;
     #[cfg(feature = "aspnetcore")]
@@ -575,11 +687,18 @@ pub mod prelude {
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::builder::{
         AuthAppBuilderExtensions, AuthorizationAppBuilderExtensions, AuthorizationEndpointConventionBuilderExtensions,
-        ControllerEndpointRouteBuilderExtensions, DeveloperExceptionPageExtensions,
-        EndpointConventionBuilderExtensions, EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions,
-        ExceptionHandlerOptions, HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions,
-        IApplicationBuilder, IEndpointRouteBuilder, StaticFilesApplicationBuilderExtensions,
-        StaticFilesEndpointRouteBuilderExtensions, StatusCodePagesExtensions, WebApplication, WebApplicationBuilder,
+        ControllerEndpointRouteBuilderExtensions, CorsEndpointConventionBuilderExtensions, CorsMiddlewareExtensions,
+        DeveloperExceptionPageExtensions, EndpointConventionBuilderExtensions, EndpointFilterExtensions,
+        EndpointRoutingApplicationBuilderExtensions, ExceptionHandlerExtensions, ExceptionHandlerOptions,
+        HealthCheckApplicationBuilderExtensions, HealthCheckEndpointRouteBuilderExtensions, IApplicationBuilder,
+        IEndpointRouteBuilder, StaticFilesApplicationBuilderExtensions, StaticFilesEndpointRouteBuilderExtensions,
+        StatusCodePagesExtensions, WebApplication, WebApplicationBuilder,
+    };
+    #[cfg(feature = "aspnetcore")]
+    pub use crate::microsoft::asp_net_core::cors::{CorsServiceCollectionExtensions, DisableCorsAttribute};
+    #[cfg(feature = "aspnetcore-data-protection")]
+    pub use crate::microsoft::asp_net_core::data_protection::{
+        DataProtectionServiceCollectionExtensions, DataProtectorExtensions, IDataProtectionProvider, IDataProtector,
     };
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::diagnostics::{
@@ -589,9 +708,12 @@ pub mod prelude {
     pub use crate::microsoft::asp_net_core::hosting::IWebHostEnvironment;
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::http::{
-        HttpContext, IMiddleware, IResult, Json, ProblemDetails, ProblemDetailsServiceCollectionExtensions,
-        RequestDelegate, Results, SendFileResponseExtensions, StatusCodes,
+        CookieOptions, HttpContext, IMiddleware, IResult, Json, ProblemDetails,
+        ProblemDetailsServiceCollectionExtensions, RequestDelegate, Results, SameSiteMode, SendFileResponseExtensions,
+        StatusCodes,
     };
+    #[cfg(feature = "aspnetcore-mvc-testing")]
+    pub use crate::microsoft::asp_net_core::mvc::testing::{WebApplicationFactory, WebApplicationFactoryClientOptions};
     #[cfg(feature = "aspnetcore")]
     pub use crate::microsoft::asp_net_core::mvc::{
         ActionResult, FromBody, FromHeader, FromQuery, FromRoute, FromServices, MvcServiceCollectionExtensions,
@@ -601,15 +723,19 @@ pub mod prelude {
     pub use crate::microsoft::asp_net_core::response_compression::{
         ResponseCompressionBuilderExtensions, ResponseCompressionServicesExtensions,
     };
+    #[cfg(feature = "aspnetcore-test-host")]
+    pub use crate::microsoft::asp_net_core::test_host::{
+        HostBuilderTestServerExtensions, TestServer, WebHostBuilderExtensions,
+    };
     #[cfg(feature = "efcore-in-memory")]
     pub use crate::microsoft::entity_framework_core::InMemoryDbContextOptionsExtensions;
     #[cfg(any(feature = "efcore-sqlite", feature = "efcore-postgresql"))]
     pub use crate::microsoft::entity_framework_core::RelationalDatabaseFacadeExtensions;
     #[cfg(feature = "efcore")]
     pub use crate::microsoft::entity_framework_core::{
-        DbContext, DbContextOptions, DbContextOptionsBuilder, DbSet, Entity,
+        Collection, DbContext, DbContextOptions, DbContextOptionsBuilder, DbSet, Entity,
         EntityFrameworkServiceCollectionExtensions, EntityState, IDbContext, IDbContextFactory, ModelBuilder,
-        Queryable, Tracked,
+        Queryable, Reference, Tracked,
     };
     #[cfg(feature = "efcore-postgresql")]
     pub use crate::microsoft::entity_framework_core::{

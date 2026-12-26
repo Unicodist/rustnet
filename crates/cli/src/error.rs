@@ -23,6 +23,11 @@ impl CliError {
         Self::new(format!("could not {action}: {err}"))
     }
 
+    /// Exits with `code` instead.
+    pub fn with_code(self, code: i32) -> Self {
+        Self { code, ..self }
+    }
+
     /// The process exit code for this error.
     pub fn code(&self) -> i32 {
         self.code

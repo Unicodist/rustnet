@@ -9,6 +9,8 @@ use parking_lot::RwLock;
 use rustnet_system::{Exception, Result};
 
 use crate::entity::Entity;
+use crate::metadata::{ForeignKey, Navigation};
+use crate::navigation::AnyTracked;
 use crate::property_set::PropertySet;
 use crate::value::{DbType, DbValue};
 
@@ -44,6 +46,7 @@ impl ValueGenerated {
 pub struct Model {
     entity_types: Vec<Arc<EntityType>>,
     by_type: HashMap<TypeId, usize>,
+    foreign_keys: Vec<Arc<ForeignKey>>,
     annotations: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
 }
 
@@ -54,11 +57,12 @@ impl fmt::Debug for Model {
 }
 
 impl Model {
-    pub(crate) fn new(entity_types: Vec<EntityType>) -> Self {
+    pub(crate) fn new(entity_types: Vec<EntityType>, foreign_keys: Vec<Arc<ForeignKey>>) -> Self {
         let by_type = entity_types.iter().enumerate().map(|(i, e)| (e.type_id, i)).collect();
         Self {
             entity_types: entity_types.into_iter().map(Arc::new).collect(),
             by_type,
+            foreign_keys,
             annotations: Default::default(),
         }
     }
@@ -87,6 +91,11 @@ impl Model {
         &self.entity_types
     }
 
+    /// The relationships of all entity types.
+    pub fn foreign_keys(&self) -> &[Arc<ForeignKey>] {
+        &self.foreign_keys
+    }
+
     /// `FindEntityType(typeof(T))`
     pub fn find_entity_type<T: Entity>(&self) -> Option<&Arc<EntityType>> {
         self.by_type.get(&TypeId::of::<T>()).map(|i| &self.entity_types[*i])
@@ -101,6 +110,8 @@ pub struct EntityType {
     pub(crate) type_id: TypeId,
     /// The position in the model.
     pub(crate) index: usize,
+    /// Creates an entity from the values of its properties.
+    pub(crate) create: fn(&[DbValue]) -> Result<AnyTracked>,
     pub(crate) table_name: String,
     pub(crate) schema: Option<String>,
     pub(crate) is_view: bool,
@@ -109,6 +120,12 @@ pub struct EntityType {
     pub(crate) key_set: PropertySet,
     /// The properties an update can write.
     pub(crate) updatable: PropertySet,
+    pub(crate) foreign_keys: Vec<Arc<ForeignKey>>,
+    pub(crate) referencing_foreign_keys: Vec<Arc<ForeignKey>>,
+    /// How many entity types this one depends on, also through others. A type
+    /// has more of them than those that it depends on, except in a circle.
+    pub(crate) principal_count: usize,
+    pub(crate) navigations: Vec<Navigation>,
 }
 
 impl EntityType {
@@ -166,6 +183,33 @@ impl EntityType {
         self.key.iter().map(|i| &self.properties[*i])
     }
 
+    /// `GetForeignKeys()`: the relationships in which this is the dependent
+    /// type.
+    pub fn foreign_keys(&self) -> &[Arc<ForeignKey>] {
+        &self.foreign_keys
+    }
+
+    /// `GetReferencingForeignKeys()`: the relationships in which this is the
+    /// principal type.
+    pub fn referencing_foreign_keys(&self) -> &[Arc<ForeignKey>] {
+        &self.referencing_foreign_keys
+    }
+
+    /// `GetNavigations()`, in the order of their indexes.
+    pub fn navigations(&self) -> &[Navigation] {
+        &self.navigations
+    }
+
+    /// `FindNavigation(name)`
+    pub fn find_navigation(&self, name: &str) -> Option<&Navigation> {
+        self.navigations.iter().find(|n| n.name == name)
+    }
+
+    /// Whether the type is part of a relationship.
+    pub(crate) fn has_relationships(&self) -> bool {
+        !self.foreign_keys.is_empty() || !self.referencing_foreign_keys.is_empty()
+    }
+
     /// Converts a value from the database to the type of its property.
     /// Databases with fewer integer types than Rust return wider ones.
     pub(crate) fn normalize(&self, index: usize, value: &mut DbValue) -> Result<()> {
@@ -205,6 +249,7 @@ pub struct Property {
     pub(crate) type_is_nullable: bool,
     pub(crate) is_nullable: bool,
     pub(crate) is_key: bool,
+    pub(crate) is_foreign_key: bool,
     pub(crate) value_generated: ValueGenerated,
     pub(crate) is_concurrency_token: bool,
     pub(crate) max_length: Option<usize>,
@@ -238,6 +283,11 @@ impl Property {
     /// `IsPrimaryKey()`: whether the property is part of the key.
     pub fn is_primary_key(&self) -> bool {
         self.is_key
+    }
+
+    /// `IsForeignKey()`: whether the property is part of a foreign key.
+    pub fn is_foreign_key(&self) -> bool {
+        self.is_foreign_key
     }
 
     /// `ValueGenerated`
@@ -283,6 +333,15 @@ impl Property {
     /// an `Option`, and the default of any other type, such as `0`.
     pub fn is_unset(&self, value: &DbValue) -> bool {
         if self.type_is_nullable { value.is_null() } else { value.is_default() }
+    }
+
+    /// The value of a property that isn't set.
+    pub(crate) fn unset_value(&self) -> DbValue {
+        if self.type_is_nullable {
+            DbValue::Null
+        } else {
+            DbValue::from_integer(0, self.db_type).unwrap_or(DbValue::Null)
+        }
     }
 
     /// The type as written in Rust, for messages.

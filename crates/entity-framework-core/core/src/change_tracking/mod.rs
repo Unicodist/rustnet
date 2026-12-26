@@ -3,11 +3,14 @@
 
 mod change_tracker;
 mod entity_entry;
+mod navigation_entry;
 mod property_values;
+mod relationships;
 pub(crate) mod state_manager;
 
 pub use change_tracker::ChangeTracker;
 pub use entity_entry::{AnyEntityEntry, EntityEntry, PropertyEntry};
+pub use navigation_entry::NavigationEntry;
 pub use property_values::PropertyValues;
 
 /// `EntityState`: what `save_changes_async` will do with an entity.

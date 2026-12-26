@@ -623,3 +623,34 @@ async fn a_large_write_goes_through_a_filter_in_pieces() {
     assert_eq!(body.matches('A').count(), 1_000_000);
     assert!(body.ends_with("]!"));
 }
+
+#[tokio::test]
+async fn process_context_leaves_exceptions_to_the_server() {
+    let app = start(|app| {
+        app.run_terminal(|context| async move {
+            assert_eq!(context.connection().id, "changed");
+            if context.request().path() == "/late" {
+                context.response().write_async("partial").await?;
+                context.response().flush_async().await?;
+            }
+            Err(Exception::invalid_operation("Boom."))
+        });
+    });
+    let context = |path: &str| {
+        let request = http::Request::builder().uri(path).body(RequestBody::empty()).unwrap();
+        let context = app.app.create_context(request, Arc::default(), 1);
+        context.set_connection(ConnectionInfo { id: "changed".into(), ..Default::default() });
+        context
+    };
+
+    let early = context("/");
+    assert!(app.app.process_context(early.clone()).await.is_err());
+    assert_eq!(early.take_unhandled_exception().unwrap().message(), "Boom.");
+    assert!(early.take_unhandled_exception().is_none());
+
+    let late = context("/late");
+    let mut body = app.app.process_context(late.clone()).await.unwrap().into_body();
+    assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), "partial");
+    assert!(body.frame().await.unwrap().is_err());
+    assert_eq!(late.take_unhandled_exception().unwrap().message(), "Boom.");
+}

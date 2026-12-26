@@ -37,7 +37,7 @@ fn parse_name(name: &str) -> Result<HeaderName> {
         .map_err(|_| Exception::invalid_operation(format!("Invalid header name: \"{}\"", name.escape_debug())))
 }
 
-fn parse_value(value: &str) -> Result<HeaderValue> {
+pub(crate) fn parse_value(value: &str) -> Result<HeaderValue> {
     HeaderValue::from_str(value).map_err(|_| {
         Exception::invalid_operation(format!("Invalid control character in header value: \"{}\"", value.escape_debug()))
     })

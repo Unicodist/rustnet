@@ -43,7 +43,7 @@ fn endpoints(app: &ApplicationBuilder) {
     app.run_terminal(|context| async move {
         let response = context.response();
         let query = context.request().query();
-        response.set_content_type(&query.get("type").unwrap_or("text/plain; charset=utf-8".into()))?;
+        response.set_content_type(query.get("type").unwrap_or("text/plain; charset=utf-8"))?;
         if let Some(status) = query.get("status") {
             response.set_status_code(status.parse().unwrap())?;
         }

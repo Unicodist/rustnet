@@ -93,10 +93,11 @@ container.
 | [`rustnet-extensions-configuration-environment-variables`](crates/extensions/configuration-environment-variables) | `Microsoft.Extensions.Configuration.EnvironmentVariables` | `add_environment_variables(_with_prefix)`, `__` separator, connection-string prefixes |
 | [`rustnet-extensions-configuration-command-line`](crates/extensions/configuration-command-line) | `Microsoft.Extensions.Configuration.CommandLine` | `add_command_line`, switch mappings |
 | [`rustnet-extensions-options-configuration-extensions`](crates/extensions/options-configuration-extensions) | `Microsoft.Extensions.Options.ConfigurationExtensions` | `bind`, `bind_configuration`, `configure_from`, reload through `IOptionsMonitor` |
-| [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package` |
-| [`rustnet-text-json`](crates/text-json) | `System.Text.Json` | `JsonSerializer`, `JsonSerializerOptions` (naming policies, indentation, number handling, ignore conditions, comments), `JavaScriptEncoder`, over serde types and rustnet's collections (feature `text-json`) |
+| [`rustnet-cli`](crates/cli) | `dotnet` CLI | The `rustnet` command: `new`, `build`, `run`, `test`, `publish`, `pack`, `add package`, `dev-certs https` |
+| [`rustnet-text-json`](crates/text-json) | `System.Text.Json` | `JsonSerializer`, `JsonSerializerOptions` (naming policies, indentation, number handling, ignore conditions, comments), `JsonDocument`/`JsonElement`, `Utf8JsonReader`, `Utf8JsonWriter`, `JavaScriptEncoder`, streams and, with `threading`, `serialize_async`, `deserialize_async` and `deserialize_async_enumerable`, over serde types and rustnet's collections (feature `text-json`) |
 | [`rustnet-uri`](crates/uri) | `System.Uri` (`System.Private.Uri`) | `Uri` (IRI, IDN hosts, IPv4/IPv6, implicit file paths, .NET resolution rules), `UriBuilder`, `UriComponents`, `UriKind` (feature `uri`) |
 | [`rustnet-runtime-numerics`](crates/numerics) | `System.Runtime.Numerics` | `BigInteger`: signed integers of any size with .NET's operators, parsing, format strings, `ModPow`, `GreatestCommonDivisor` and byte arrays (feature `numerics`) |
+| [`rustnet-text-regular-expressions`](crates/regular-expressions) | `System.Text.RegularExpressions` | `Regex`, `Match`, `Group`, `Capture`, `RegexOptions`, `Replace`, `Split`, match timeouts, with .NET's pattern syntax: named and balancing groups, lookbehind, `RightToLeft`, ... (feature `regex`) |
 | [`rustnet-io`](crates/io) | `System.IO` | `File`, `Directory`, `Path`, `FileInfo`/`DirectoryInfo`, `FileStream`, `MemoryStream`, `BufferedStream`, `StreamReader`/`StreamWriter`, `BinaryReader`/`BinaryWriter`; with `threading`, `read_all_text_async`, `read_async`, `read_line_async`, ... |
 | [`rustnet-extensions-logging-abstractions`](crates/extensions/logging-abstractions) | `Microsoft.Extensions.Logging.Abstractions` | `ILogger`, `Logger<T>`, `LogLevel`, `EventId`, scopes, `log_information!` and friends, `#[logger_message]` |
 | [`rustnet-extensions-logging`](crates/extensions/logging) | `Microsoft.Extensions.Logging` | `LoggerFactory`, filter rules, `services.add_logging(...)` (feature `logging`) |
@@ -111,25 +112,31 @@ container.
 | [`rustnet-extensions-http`](crates/extensions/http) | `Microsoft.Extensions.Http` | `IHttpClientFactory`, `add_http_client_named`, typed clients, handler lifetimes, request logging (feature `http-client-factory`) |
 | [`rustnet-extensions-file-providers`](crates/extensions/file-providers) | `Microsoft.Extensions.FileProviders.*` | `IFileProvider`, `PhysicalFileProvider`, `CompositeFileProvider` (feature `file-providers`) |
 | [`rustnet-extensions-diagnostics-health-checks`](crates/extensions/diagnostics-health-checks) | `Microsoft.Extensions.Diagnostics.HealthChecks` | `add_health_checks`, `IHealthCheck`, `IHealthCheckPublisher` (feature `health-checks`) |
-| [`rustnet-entity-framework-core`](crates/entity-framework-core/core) | `Microsoft.EntityFrameworkCore` | `DbContext`, `DbSet`, `#[derive(Entity)]`, `ModelBuilder`, LINQ queries (`where_`, `order_by`, `count_async`, ...), change tracking, `save_changes_async`, `add_db_context`, `IDbContextFactory` (feature `efcore`) |
+| [`rustnet-entity-framework-core`](crates/entity-framework-core/core) | `Microsoft.EntityFrameworkCore` | `DbContext`, `DbSet`, `#[derive(Entity)]`, `ModelBuilder`, LINQ queries (`where_`, `order_by`, `count_async`, ...), relationships (`Reference`, `Collection`, `include`, cascade delete), change tracking, `save_changes_async`, `add_db_context`, `IDbContextFactory` (feature `efcore`) |
 | [`rustnet-entity-framework-core-in-memory`](crates/entity-framework-core/in-memory) | `Microsoft.EntityFrameworkCore.InMemory` | `use_in_memory_database(name)`, for tests (feature `efcore-in-memory`) |
 | [`rustnet-entity-framework-core-relational`](crates/entity-framework-core/relational) | `Microsoft.EntityFrameworkCore.Relational` | What SQL providers share: translating queries to SQL, table creation, batched updates, transactions, SQL logging, `RelationalDatabaseFacadeExtensions` (comes with a SQL provider) |
 | [`rustnet-entity-framework-core-sqlite`](crates/entity-framework-core/sqlite) | `Microsoft.EntityFrameworkCore.Sqlite` | `use_sqlite("Data Source=app.db")`, `add_sqlite`, `SqliteConnection` with pooling, `SqliteConnectionStringBuilder` (feature `efcore-sqlite`) |
 | [`rustnet-entity-framework-core-postgresql`](crates/entity-framework-core/postgresql) | `Npgsql.EntityFrameworkCore.PostgreSQL` | `use_npgsql("Host=localhost;Database=app")`, `add_npgsql`, `Decimal` columns, `NpgsqlConnection` with pooling and TLS, `NpgsqlConnectionStringBuilder`, `PostgresErrorCodes` (feature `efcore-postgresql`) |
-| [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next nine) |
-| [`rustnet-aspnetcore-http`](crates/aspnetcore/http) | `Microsoft.AspNetCore.Http` | `HttpContext`, middleware, `Results`, `ProblemDetails` |
+| [`rustnet-aspnetcore`](crates/aspnetcore/core) | `Microsoft.AspNetCore.App` | `WebApplication`, `WebApplicationBuilder` (feature `aspnetcore`, with the next ten) |
+| [`rustnet-aspnetcore-http`](crates/aspnetcore/http) | `Microsoft.AspNetCore.Http` | `HttpContext`, middleware, cookies, `Results`, `ProblemDetails` |
 | [`rustnet-aspnetcore-routing`](crates/aspnetcore/routing) | `Microsoft.AspNetCore.Routing` | Route templates and constraints, `map_get` and friends, `map_group`, parameter binding |
-| [`rustnet-aspnetcore-mvc`](crates/aspnetcore/mvc) | `Microsoft.AspNetCore.Mvc` | Controllers: `#[api_controller]`, `#[http_get]` and friends, inferred parameter binding, `map_controllers` |
+| [`rustnet-aspnetcore-mvc`](crates/aspnetcore/mvc) | `Microsoft.AspNetCore.Mvc` | Controllers: `#[api_controller]`, `#[http_get]` and friends, inferred parameter binding, `map_controllers`, action, exception and result filters |
 | [`rustnet-aspnetcore-diagnostics`](crates/aspnetcore/diagnostics) | `Microsoft.AspNetCore.Diagnostics` | `use_exception_handler`, `IExceptionHandler`, `use_status_code_pages`, developer exception page |
-| [`rustnet-aspnetcore-server-kestrel`](crates/aspnetcore/kestrel) | `Microsoft.AspNetCore.Server.Kestrel` | `KestrelServer` (HTTP/1.1), limits, graceful shutdown |
+| [`rustnet-aspnetcore-server-kestrel`](crates/aspnetcore/kestrel) | `Microsoft.AspNetCore.Server.Kestrel` | `KestrelServer`: HTTP/1.1, HTTP/2 and HTTPS, the `Kestrel` configuration section, limits, graceful shutdown |
+| [`rustnet-aspnetcore-cors`](crates/aspnetcore/cors) | `Microsoft.AspNetCore.Cors` | `add_cors`, `use_cors`, `require_cors_policy`, `CorsPolicyBuilder` |
 | [`rustnet-aspnetcore-static-files`](crates/aspnetcore/static-files) | `Microsoft.AspNetCore.StaticFiles` | `use_static_files`, `use_default_files`, `map_fallback_to_file`, `IWebHostEnvironment`; ETags, conditional requests, ranges, precompressed files |
-| [`rustnet-aspnetcore-response-compression`](crates/aspnetcore/response-compression) | `Microsoft.AspNetCore.ResponseCompression` | `add_response_compression`, `use_response_compression`, `ICompressionProvider`; Zstandard, Brotli, gzip (feature `aspnetcore-response-compression`) |
 | [`rustnet-aspnetcore-health-checks`](crates/aspnetcore/health-checks) | `Microsoft.AspNetCore.Diagnostics.HealthChecks` | `map_health_checks`, `HealthCheckOptions` |
 | [`rustnet-aspnetcore-authentication`](crates/aspnetcore/authentication) | `Microsoft.AspNetCore.Authentication` | `add_authentication`, schemes and `AuthenticationHandler`, `Results::challenge` and `forbid` |
 | [`rustnet-aspnetcore-authorization`](crates/aspnetcore/authorization) | `Microsoft.AspNetCore.Authorization` | `require_authorization`, policies, roles, `AuthorizationHandler`, `AuthorizationService` |
-| [`rustnet-aspnetcore-authentication-jwt-bearer`](crates/aspnetcore/authentication-jwt-bearer) | `Microsoft.AspNetCore.Authentication.JwtBearer` | `add_jwt_bearer()`, `JwtBearerEvents` (feature `aspnetcore-jwt-bearer`, with the next one) |
+| [`rustnet-aspnetcore-authentication-jwt-bearer`](crates/aspnetcore/authentication-jwt-bearer) | `Microsoft.AspNetCore.Authentication.JwtBearer` | `add_jwt_bearer()`, `JwtBearerEvents` (feature `aspnetcore-jwt-bearer`, with `rustnet-identity-model`) |
 | [`rustnet-identity-model`](crates/identity-model) | `Microsoft.IdentityModel.Tokens`, `.JsonWebTokens` | `JsonWebTokenHandler` creates and validates JWTs; HMAC, RSA and ECDSA keys, JSON Web Keys |
+| [`rustnet-aspnetcore-data-protection`](crates/aspnetcore/data-protection) | `Microsoft.AspNetCore.DataProtection` | `add_data_protection()`, `IDataProtector`, time-limited data, keys that rotate by themselves and can be shared with .NET (feature `aspnetcore-data-protection`) |
+| [`rustnet-aspnetcore-response-compression`](crates/aspnetcore/response-compression) | `Microsoft.AspNetCore.ResponseCompression` | `add_response_compression`, `use_response_compression`, `ICompressionProvider`; Zstandard, Brotli, gzip (feature `aspnetcore-response-compression`) |
+| [`rustnet-aspnetcore-test-host`](crates/aspnetcore/test-host) | `Microsoft.AspNetCore.TestHost` | `TestServer`: runs a web application in memory, without a port (feature `aspnetcore-test-host`) |
+| [`rustnet-aspnetcore-mvc-testing`](crates/aspnetcore/mvc-testing) | `Microsoft.AspNetCore.Mvc.Testing` | `WebApplicationFactory`: tests a whole application from its `main` function (feature `aspnetcore-mvc-testing`) |
 | [`rustnet-security-claims`](crates/security-claims) | `System.Security.Claims` | `ClaimsPrincipal`, `ClaimsIdentity`, `Claim` (with `aspnetcore`) |
+| [`rustnet-x509-certificates`](crates/x509-certificates) | `System.Security.Cryptography.X509Certificates` | `X509Certificate2`, `X509CertificateLoader`: certificates and keys from PEM and PKCS#12 files (feature `x509-certificates`) |
+| [`rustnet-desktop`](crates/desktop) | (Electron, Photino) | Desktop applications with a web user interface: `DesktopApplication`, `BrowserWindow`, functions that pages call (feature `desktop`; building on Linux needs `libwebkit2gtk-4.1-dev`) |
 
 ## Coming from C#
 
@@ -147,6 +154,7 @@ container.
 | `using var conn = Open();` | `let conn = Using::new(open());` |
 | `decimal total = 19.99m * 3;` | `let total: Decimal = decimal!(19.99) * 3;` |
 | `decimal.Round(total, 2)` | `total.round_digits(2)?` |
+| `JsonDocument.Parse(json).RootElement.GetProperty("id").GetInt32()` | `JsonDocument::parse(json)?.root_element().get_property("id")?.get_int32()?` |
 | `record Order(Guid Id, DateOnly Due, decimal Total)` in JSON | `#[derive(Serialize, Deserialize)] struct Order { id: Guid, due: DateOnly, total: Decimal }`, same text as `System.Text.Json` |
 | `price.ToString("N2")` | `price.to_string_format("N2")?` |
 | `logger.LogInformation("Order {OrderId} placed", id)` | `log_information!(logger, "Order {OrderId} placed", id)` |

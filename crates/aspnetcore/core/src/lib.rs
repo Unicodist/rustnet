@@ -38,17 +38,45 @@
 //! | `app.UseStaticFiles()`, `app.MapFallbackToFile(...)` | [`StaticFilesApplicationBuilderExtensions`], [`StaticFilesEndpointRouteBuilderExtensions`] |
 //! | `services.AddHealthChecks()`, `app.MapHealthChecks(...)` | [`HealthCheckServiceCollectionExtensions`], [`HealthCheckEndpointRouteBuilderExtensions`] |
 //! | `builder.Services.AddControllers()`, `app.MapControllers()`, `[ApiController]` | [`MvcServiceCollectionExtensions`], [`ControllerEndpointRouteBuilderExtensions`], [`#[api_controller]`](api_controller) |
+//! | `AddEndpointFilter(...)`, `IEndpointFilter` | [`EndpointFilterExtensions`], [`IEndpointFilter`] |
+//! | `[MyFilter]`, `IActionFilter`, `IExceptionFilter`, `IResultFilter` | `#[filter(MyFilter)]` on a controller or an action, [`IActionFilter`], [`IExceptionFilter`], [`IResultFilter`] |
 //! | `builder.Authentication`, `builder.Services.AddAuthorization()` | [`WebApplicationBuilder::authentication`], [`AuthorizationServiceCollectionExtensions`] |
 //! | `RequireAuthorization()`, `AllowAnonymous()` | [`AuthorizationEndpointConventionBuilderExtensions`] |
+//! | `builder.Services.AddCors()`, `app.UseCors()`, `RequireCors()` | [`CorsServiceCollectionExtensions`], [`CorsMiddlewareExtensions`], [`CorsEndpointConventionBuilderExtensions`] |
 //! | `app.UseExceptionHandler()`, `app.UseStatusCodePages()` | [`ExceptionHandlerExtensions`], [`StatusCodePagesExtensions`] |
+//! | `WebApplicationFactory<Program>`, `UseTestServer()` | crates `rustnet-aspnetcore-mvc-testing` and `rustnet-aspnetcore-test-host` |
 //!
 //! ## Addresses
 //!
 //! The server listens on `http://localhost:5000` unless told otherwise.
-//! Highest priority first: `configure_kestrel` with `listen`,
+//! Highest priority first: `configure_kestrel` with `listen` and
+//! `Kestrel:Endpoints` in the configuration (both are used),
 //! [`WebApplication::urls`], then the `urls` setting (`--urls`,
-//! `ASPNETCORE_URLS`, `use_urls`), then `http_ports` (`ASPNETCORE_HTTP_PORTS`).
-//! Several URLs are separated by semicolons.
+//! `ASPNETCORE_URLS`, `use_urls`), then `http_ports` (`ASPNETCORE_HTTP_PORTS`)
+//! and `https_ports`. Several URLs are separated by semicolons.
+//!
+//! ## HTTPS and HTTP/2
+//!
+//! An `https://` address uses the certificate at `Kestrel:Certificates:Default`
+//! in the configuration, or else the development certificate, which
+//! `rustnet dev-certs https --trust` creates. In `appsettings.json`:
+//!
+//! ```json
+//! {
+//!   "Kestrel": {
+//!     "Endpoints": {
+//!       "Https": {
+//!         "Url": "https://*:443",
+//!         "Certificate": { "Path": "fullchain.pem", "KeyPath": "privkey.pem" }
+//!       }
+//!     }
+//!   }
+//! }
+//! ```
+//!
+//! Or in code, with [`ListenOptions::use_https_with_file`] and its
+//! variants. Clients that can use HTTP/2 over HTTPS do so;
+//! [`ListenOptions::protocols`] limits an endpoint to one version.
 //!
 //! ## Static files
 //!
@@ -81,6 +109,31 @@
 //! advance need no middleware: see
 //! [`StaticFileOptions::serve_precompressed_files`].
 //!
+//! ## Websites of other origins
+//!
+//! Scripts of a website at another origin can only use an API that allows it
+//! with CORS:
+//!
+//! ```
+//! use rustnet_aspnetcore::*;
+//!
+//! # fn main() -> rustnet_system::Result<()> {
+//! let mut builder = WebApplication::create_builder();
+//! builder.services.add_cors_with(|options| {
+//!     options.add_default_policy(|policy| {
+//!         policy.with_origins(["https://shop.example.com"]).allow_any_header().allow_any_method()
+//!     });
+//! });
+//! builder.authentication();
+//! builder.services.add_authorization();
+//! let app = builder.build()?;
+//! app.use_cors();
+//! // Only needed with `use_cors`, to come after it.
+//! app.use_authentication().use_authorization();
+//! app.map_get("/orders", || "orders").require_authorization();
+//! # Ok(()) }
+//! ```
+//!
 //! ## Errors
 //!
 //! In the Development environment, failed requests show the
@@ -106,8 +159,7 @@
 //!
 //! - Middleware and endpoints are checked when the application starts, so a
 //!   malformed route template fails `run_async`, not `map_get`.
-//! - Not available yet: HTTPS and HTTP/2, host filtering (`AllowedHosts`)
-//!   and forwarded headers.
+//! - Not available yet: host filtering (`AllowedHosts`) and forwarded headers.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -115,12 +167,15 @@
 mod application;
 mod builder;
 mod environment;
+#[doc(hidden)]
+pub mod host_factory;
 mod web_host_service;
 
 pub use application::{ServerAddresses, WebApplication};
 pub use builder::{ConfigureWebHostBuilder, WebApplicationBuilder, WebApplicationOptions};
 pub use rustnet_aspnetcore_authentication::*;
 pub use rustnet_aspnetcore_authorization::*;
+pub use rustnet_aspnetcore_cors::*;
 pub use rustnet_aspnetcore_diagnostics::*;
 pub use rustnet_aspnetcore_health_checks::*;
 pub use rustnet_aspnetcore_http::*;
@@ -128,6 +183,9 @@ pub use rustnet_aspnetcore_http::*;
 pub use rustnet_aspnetcore_mvc::__mvc;
 pub use rustnet_aspnetcore_mvc::*;
 pub use rustnet_aspnetcore_routing::*;
-pub use rustnet_aspnetcore_server_kestrel::{KestrelServer, KestrelServerLimits, KestrelServerOptions};
+pub use rustnet_aspnetcore_server_kestrel::{
+    Http2Limits, HttpProtocols, HttpsConnectionAdapterOptions, KestrelServer, KestrelServerLimits,
+    KestrelServerOptions, ListenOptions, ServerCertificateSelector, SslProtocols,
+};
 pub use rustnet_aspnetcore_static_files::*;
 pub use rustnet_extensions_hosting::*;

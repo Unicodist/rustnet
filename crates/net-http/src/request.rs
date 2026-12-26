@@ -10,6 +10,7 @@ use rustnet_uri::{Uri, UriKind};
 
 use crate::content::HttpContent;
 use crate::headers::HttpRequestHeaders;
+use crate::sockets::coalesce_into;
 use crate::{HttpMethod, HttpVersion, HttpVersionPolicy};
 
 /// Anything a request URI can be given as: a string (absolute, or relative
@@ -215,6 +216,17 @@ impl HttpRequestMessage {
 }
 
 impl HttpRequestMessage {
+    /// The headers of the request and its content as they are sent: repeated
+    /// ones joined into one line. For handlers that send requests themselves.
+    pub fn to_header_map(&self) -> http::HeaderMap {
+        let mut headers = http::HeaderMap::with_capacity(self.headers.len() + 4);
+        coalesce_into(&mut headers, self.headers.as_header_map());
+        if let Some(content) = &self.content {
+            coalesce_into(&mut headers, content.headers.as_header_map());
+        }
+        headers
+    }
+
     /// Marks the request as sent; `false` if it already was (.NET refuses
     /// to send a request twice).
     pub(crate) fn mark_as_sent(&mut self) -> bool {

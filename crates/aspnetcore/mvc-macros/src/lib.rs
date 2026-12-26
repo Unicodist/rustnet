@@ -60,12 +60,21 @@ mod template;
 /// also as a `Result`, whose error becomes an `Exception` and is thrown. `None` is an empty 204
 /// response. An error status without a body becomes `ProblemDetails`.
 ///
+/// ## Filters
+///
+/// `#[filter(expression)]`, `#[type_filter(Type)]` and
+/// `#[service_filter(Type)]`, optionally with `order = 1`, add a filter to
+/// the controller or an action. The expression makes one object for the
+/// application; of the type, one is created for each request with its
+/// dependencies injected, or found in the container.
+///
 /// ## Metadata
 ///
 /// `#[authorize]`, `#[authorize("policy")]`,
 /// `#[authorize(policy = "...", roles = "...", authentication_schemes = "...")]`,
-/// `#[allow_anonymous]`, `#[tags("...")]` and `#[metadata(expression)]` work
-/// on the controller and on actions.
+/// `#[allow_anonymous]`, `#[enable_cors]`, `#[enable_cors("policy")]`,
+/// `#[disable_cors]`, `#[tags("...")]` and `#[metadata(expression)]` work on
+/// the controller and on actions.
 ///
 /// `#[api_controller(crate = path)]` sets the path to
 /// `rustnet-aspnetcore-mvc` when it isn't a direct dependency.

@@ -95,6 +95,22 @@ pub const TEMPLATES: &[Template] = &[
         ],
     },
     Template {
+        name: "Desktop App",
+        short_name: "desktop",
+        tags: "Desktop/Web View",
+        features: &["desktop"],
+        files: &[
+            ("Cargo.toml", include_str!("../templates/desktop/Cargo.toml.template")),
+            ("src/main.rs", include_str!("../templates/desktop/src/main.rs")),
+            ("wwwroot/index.html", include_str!("../templates/desktop/wwwroot/index.html")),
+            ("wwwroot/app.js", include_str!("../templates/desktop/wwwroot/app.js")),
+            ("wwwroot/styles.css", include_str!("../templates/desktop/wwwroot/styles.css")),
+            ("appsettings.json", include_str!("../templates/desktop/appsettings.json")),
+            ("appsettings.Development.json", include_str!("../templates/desktop/appsettings.Development.json")),
+            (".gitignore", include_str!("../templates/desktop/gitignore")),
+        ],
+    },
+    Template {
         name: "gitignore file",
         short_name: "gitignore",
         tags: "Config",
@@ -107,7 +123,7 @@ pub const TEMPLATES: &[Template] = &[
 #[derive(Debug, Args)]
 #[command(after_help = "Run `rustnet new list` to see the templates.")]
 pub struct NewArgs {
-    /// The template to create: console, classlib, worker, web, webapi or gitignore; `list` shows them all.
+    /// The template to create: console, classlib, worker, web, webapi, desktop or gitignore; `list` shows them all.
     #[arg(value_name = "TEMPLATE")]
     pub template: Option<String>,
 

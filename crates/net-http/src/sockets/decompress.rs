@@ -146,6 +146,8 @@ impl AsyncBufRead for Prefixed {
 
 /// gzip with .NET's member rules: concatenated members are one stream, and
 /// bytes after a member that don't start another (`1F 8B`) are ignored.
+// It is boxed as a whole, once for a response.
+#[allow(clippy::large_enum_variant)]
 enum GzipMembers {
     Decoding(GzipDecoder<Prefixed>),
     /// After a member; `true` once a `1F` was taken and the next byte
