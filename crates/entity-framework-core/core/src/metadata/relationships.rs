@@ -293,7 +293,7 @@ fn find_by_name(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End, p
     let properties = &dependent_type.definition.properties;
     let principal_type = &entities[principal.entity].definition;
     let key = &keys[principal.entity];
-    let find = |name: String| dependent_type.find_property(dependent.ordinal, |p| normalize(p.name) == name);
+    let find = |name: String| dependent_type.find_property(dependent.ordinal, |p| normalize(&p.name) == name);
 
     let mut prefixes: Vec<String> = Vec::new();
     prefixes.extend(dependent.definition(entities).map(|n| normalize(n.name)));
@@ -304,7 +304,7 @@ fn find_by_name(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End, p
     };
     let mut identifying = None;
     for prefix in prefixes {
-        let by_key = |p: &usize| find(format!("{prefix}{}", normalize(principal_type.properties[*p].name)));
+        let by_key = |p: &usize| find(format!("{prefix}{}", normalize(&principal_type.properties[*p].name)));
         let mut found: Option<Vec<usize>> = key.iter().map(by_key).collect();
         if found.is_none() && key.len() == 1 {
             found = find(format!("{prefix}id")).map(|p| vec![p]);
@@ -317,10 +317,10 @@ fn find_by_name(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End, p
         }
     }
     // The same names as in the principal key, as part of a longer key.
-    let same: Option<Vec<usize>> = key.iter().map(|p| find(normalize(principal_type.properties[*p].name))).collect();
+    let same: Option<Vec<usize>> = key.iter().map(|p| find(normalize(&principal_type.properties[*p].name))).collect();
     let own = &keys[dependent.entity];
     if let Some(same) = same.filter(|same| dependent.entity != principal.entity && own.len() > same.len()) {
-        if same.iter().all(|p| own.contains(p) && normalize(properties[*p].name) != "id") {
+        if same.iter().all(|p| own.contains(p) && normalize(&properties[*p].name) != "id") {
             return Found::Properties(same);
         }
     }
@@ -445,7 +445,7 @@ fn no_foreign_key(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End,
     let suggestions: Vec<_> = key
         .clone()
         .map(|p| {
-            let name = if key.len() == 1 { "id" } else { p.name };
+            let name = if key.len() == 1 { "id" } else { &*p.name };
             format!("{prefix}_{name}: {}", p.db_type.type_name())
         })
         .collect();

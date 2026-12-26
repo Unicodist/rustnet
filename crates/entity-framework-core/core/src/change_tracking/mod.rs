@@ -9,7 +9,7 @@ mod relationships;
 pub(crate) mod state_manager;
 
 pub use change_tracker::ChangeTracker;
-pub use entity_entry::{AnyEntityEntry, EntityEntry, PropertyEntry};
+pub use entity_entry::{AnyEntityEntry, ComplexPropertyEntry, EntityEntry, PropertyEntry};
 pub use navigation_entry::NavigationEntry;
 pub use property_values::PropertyValues;
 

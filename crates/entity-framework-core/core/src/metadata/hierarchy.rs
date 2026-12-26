@@ -140,7 +140,10 @@ pub(super) fn merge<T: Entity>() -> (EntityDefinition, Vec<TypeDraft>, Option<Di
             (merged.table, merged.schema) = (definition.table, definition.schema);
             merged.is_keyless = definition.is_keyless;
         }
-        merged.properties.extend(definition.properties);
+        merged.properties.extend(definition.properties.into_iter().map(|mut property| {
+            property.null_markers.iter_mut().for_each(|marker| *marker += first_property);
+            property
+        }));
         merged.navigations.extend(definition.navigations);
         merged.indexes.extend(definition.indexes);
         types.push(TypeDraft {
@@ -288,10 +291,12 @@ impl EntityDraft {
     fn check_names(&self) -> Result<()> {
         for (ordinal, derived) in self.types.iter().enumerate().skip(1) {
             let base = derived.base.unwrap_or_default();
-            let own = derived.properties.clone().map(|p| self.definition.properties[p].name);
-            let own = own.chain(derived.navigations.clone().map(|n| self.definition.navigations[n].name));
+            let own = derived.properties.clone().map(|p| field_name(&self.definition.properties[p]));
+            let mut own: Vec<_> =
+                own.chain(derived.navigations.clone().map(|n| self.definition.navigations[n].name)).collect();
+            own.dedup(); // The properties of one complex property.
             for name in own {
-                let is_in_base = self.find_property(base, |p| p.name == name).is_some()
+                let is_in_base = self.find_property(base, |p| field_name(p) == name).is_some()
                     || self.find_navigation(base, name).is_some();
                 if is_in_base {
                     // CoreStrings.DuplicatePropertiesOnBase
@@ -314,23 +319,27 @@ impl EntityDraft {
             let configured = self.properties[index].column_name.as_deref();
             configured.or(self.definition.properties[index].column)
         };
-        let mut names: Vec<_> = self.definition.properties.iter().map(|p| p.name.to_owned()).collect();
+        // `address.city` is `address_city`.
+        let mut names: Vec<_> = self.definition.properties.iter().map(|p| p.name.replace('.', "_")).collect();
         let mut taken: Vec<String> = Vec::new();
         let is_derived = |index: usize| self.declaring_type(index) > 0;
+        let can_change = |index: usize| is_derived(index) || self.definition.properties[index].is_in_complex_type;
         for (index, name) in names.iter_mut().enumerate() {
             if let Some(explicit) = explicit(index) {
                 *name = explicit.to_owned();
             }
-            if explicit(index).is_some() || !is_derived(index) {
+            if explicit(index).is_some() || !can_change(index) {
                 taken.push(name.to_lowercase());
             }
         }
         for (index, name) in names.iter_mut().enumerate() {
-            if explicit(index).is_some() || !is_derived(index) {
+            if explicit(index).is_some() || !can_change(index) {
                 continue;
             }
             if taken.contains(&name.to_lowercase()) {
-                *name = format!("{}_{name}", self.types[self.declaring_type(index)].name);
+                if is_derived(index) {
+                    *name = format!("{}_{name}", self.types[self.declaring_type(index)].name);
+                }
                 let base = name.clone();
                 let mut number = 1;
                 while taken.contains(&name.to_lowercase()) {
@@ -409,6 +418,11 @@ pub(super) fn expand(
     Ok(entity_types.collect())
 }
 
+/// The field of the entity that has the property.
+fn field_name(property: &PropertyDefinition) -> &str {
+    property.name.split('.').next().unwrap_or_default()
+}
+
 /// `DiscriminatorBuilder<P>`: configures which value of the discriminator
 /// column stands for which type of a hierarchy. See
 /// [`has_discriminator`](super::EntityTypeBuilder::has_discriminator).
@@ -426,7 +440,7 @@ impl<'a, P: NonNullable> DiscriminatorBuilder<'a, P> {
         let slot = model.entities[entity].definition.properties.len() - 1;
         Self::new(model, entity, slot, |draft| {
             let current = &mut draft.definition.properties[slot];
-            if (current.name, current.value_type) != (name, definition.value_type) {
+            if (&*current.name, current.value_type) != (name, definition.value_type) {
                 *current = definition;
                 draft.properties[slot] = Default::default();
             }
@@ -442,6 +456,12 @@ impl<'a, P: NonNullable> DiscriminatorBuilder<'a, P> {
                 "The property '{}' cannot be set as the discriminator because it isn't declared by the root type '{}'.",
                 draft.describe_property(property),
                 draft.types[0].name
+            );
+            model.fail(message);
+        } else if draft.definition.properties[property].is_in_complex_type {
+            let message = format!(
+                "The property '{}' cannot be set as the discriminator because it is part of a complex property.",
+                draft.describe_property(property)
             );
             model.fail(message);
         }

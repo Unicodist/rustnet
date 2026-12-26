@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use rustnet_system::{Exception, Result};
 
+use crate::complex_type::{ComplexField, ComplexType};
 use crate::entity::{Entity, MemberSelection};
 use crate::metadata::hierarchy::{self, DiscriminatorBuilder, DiscriminatorDraft, TypeDraft};
 use crate::metadata::index::{self, IndexBuilder, IndexDraft};
@@ -16,7 +17,7 @@ use crate::metadata::{
 };
 use crate::navigation::{Collection, NavigationExpression, Reference};
 use crate::property_set::PropertySet;
-use crate::query::{MemberExpression, NonNullable, Nullability};
+use crate::query::{ComplexPropertyExpression, MemberExpression, NonNullable, Nullability};
 use crate::value::{DbType, DbValue, IntoPropertyValue, PropertyValue};
 use crate::value_conversion::{AnyValueConverter, ConvertTo, ValueConverter};
 
@@ -241,6 +242,9 @@ impl ModelBuilder {
         for relationship in &relationships {
             let entity = relationship.dependent.entity();
             for property in &relationship.properties {
+                if self.entities[entity].definition.properties[*property].is_in_complex_type {
+                    return Err(in_complex_type(&self.entities[entity], *property, "a foreign key"));
+                }
                 is_foreign_key[entity][*property] = true;
             }
             configure_nullability(&mut self.entities[entity], &keys[entity], relationship)?;
@@ -419,6 +423,14 @@ fn inherit_converters(entities: &mut [EntityDraft], keys: &[Vec<usize>], relatio
     Ok(())
 }
 
+fn in_complex_type(entity: &EntityDraft, property: usize, what: &str) -> Exception {
+    Exception::invalid_operation(format!(
+        "The property '{}' cannot be part of {what}, because it belongs to a complex property. Add a property to the \
+         entity type itself.",
+        entity.describe_property(property)
+    ))
+}
+
 /// `IsRequired` of a relationship is about its properties.
 fn configure_nullability(entity: &mut EntityDraft, key: &[usize], relationship: &Relationship) -> Result<()> {
     let Some(is_required) = relationship.is_required else { return Ok(()) };
@@ -460,6 +472,7 @@ impl EntityDraft {
             draft.column_name = Some(column);
             properties.push(draft.finish(name, index, definition, &key, is_foreign_key[index])?);
         }
+        check_optional_values(&properties, &types)?;
         let indexes = self.indexes.into_iter().map(|i| i.finish(name, &properties)).collect::<Result<_>>()?;
         let all: PropertySet = (0..properties.len()).collect();
         let root = &self.types[0];
@@ -504,6 +517,9 @@ impl EntityDraft {
         // Only the root of a hierarchy has a key.
         let properties = &self.definition.properties[self.types[0].properties.clone()];
         if let Some(key) = &self.key {
+            if let Some(property) = key.iter().find(|p| properties[**p].is_in_complex_type) {
+                return Err(in_complex_type(self, *property, "a key"));
+            }
             if let Some((i, _)) = key.iter().enumerate().find(|(i, p)| key[..*i].contains(p)) {
                 let names: Vec<_> = key.iter().map(|p| format!("'{}'", properties[*p].name)).collect();
                 return Err(Exception::invalid_operation(format!(
@@ -525,7 +541,7 @@ impl EntityDraft {
         // Case and underscores don't matter, as `Blog.BlogId` is `blog_id`.
         let normalize = |name: &str| name.replace('_', "").to_lowercase();
         let type_id_name = normalize(self.definition.name) + "id";
-        let find = |wanted: &str| properties.iter().position(|p| normalize(p.name) == wanted);
+        let find = |wanted: &str| properties.iter().position(|p| normalize(&p.name) == wanted);
         find("id").or_else(|| find(&type_id_name)).map(|i| vec![i]).ok_or_else(|| {
             Exception::invalid_operation(format!(
                 "The entity type '{}' requires a primary key to be defined. Name a property 'id' or add '#[key]' to \
@@ -538,6 +554,28 @@ impl EntityDraft {
     }
 }
 
+/// Finds properties of optional complex properties that the database can't
+/// generate, because there must be null if there is no value.
+fn check_optional_values(properties: &[Property], types: &[&str]) -> Result<()> {
+    for (property, entity) in properties.iter().zip(types).filter(|(p, _)| !p.null_markers.is_empty()) {
+        let (name, generated) = (&property.name, property.value_generated);
+        if generated == ValueGenerated::OnAdd && !property.has_default_value() {
+            return Err(Exception::invalid_operation(format!(
+                "The value of the property '{entity}.{name}' cannot be generated, because it belongs to a complex \
+                 property that can be null. Give it a default value with 'has_default_value' or \
+                 'has_default_value_sql', or configure it with 'value_generated_never' and set its value."
+            )));
+        }
+        if generated.for_update() {
+            return Err(Exception::invalid_operation(format!(
+                "The value of the property '{entity}.{name}' cannot be generated, because it belongs to a complex \
+                 property that can be null, and every row would have one. Move it to the entity type itself."
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl PropertyDraft {
     fn finish(
         self,
@@ -548,7 +586,7 @@ impl PropertyDraft {
         is_foreign_key: bool,
     ) -> Result<Property> {
         let is_key = key.contains(&index);
-        let name = definition.name;
+        let name = &definition.name;
         let stored_type = self.converter.as_ref().map_or(definition.db_type, AnyValueConverter::provider_type);
         if self.is_required == Some(false) {
             if !definition.type_is_nullable {
@@ -590,12 +628,14 @@ impl PropertyDraft {
         let sentinel =
             self.sentinel.or_else(|| is_true.then_some(DbValue::Boolean(true))).or_else(|| definition.sentinel.clone());
         let mut property = Property {
-            name,
+            name: name.clone(),
             index,
             model_type: definition.db_type,
             converter: self.converter,
             type_is_nullable: definition.type_is_nullable,
-            is_nullable: definition.type_is_nullable && !is_required && !is_key,
+            null_markers: definition.null_markers.clone(),
+            is_required: definition.type_is_nullable && (is_required || is_key),
+            is_nullable: !definition.null_markers.is_empty() || definition.type_is_nullable && !is_required && !is_key,
             is_key,
             is_foreign_key,
             value_generated: self.value_generated.or(definition.value_generated).unwrap_or(default_generation),
@@ -718,6 +758,51 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
         property: impl FnOnce(T::Properties) -> MemberExpression<T, P>,
     ) -> PropertyBuilder<'_, P> {
         PropertyBuilder::new(&mut self.draft().properties[property(T::properties()).index()])
+    }
+
+    /// `ComplexProperty(o => o.Address)`: configures a field with
+    /// `#[complex_property]`; see [`ComplexType`](trait@crate::ComplexType).
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{ComplexType, Entity, ModelBuilder};
+    ///
+    /// #[derive(ComplexType)]
+    /// struct Address { street: String, city: String }
+    ///
+    /// #[derive(Entity)]
+    /// struct Order { id: i32, #[complex_property] address: Address }
+    ///
+    /// let mut model = ModelBuilder::new();
+    /// model.entity_with::<Order>(|order| {
+    ///     order.complex_property_with(|o| o.address, |address| {
+    ///         address.property(|a| a.street).has_max_length(200);
+    ///         address.property(|a| a.city).has_column_name("town");
+    ///     });
+    ///     // The same for a single property, and an index.
+    ///     order.property(|o| o.address.city).has_max_length(50);
+    ///     order.has_index(|o| o.address.city);
+    /// });
+    /// let model = model.finalize_model()?;
+    /// let city = model.find_entity_type::<Order>().unwrap().find_property("address.city").unwrap();
+    /// assert_eq!((city.column_name(), city.max_length()), ("town", Some(50)));
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn complex_property<F: ComplexPropertyExpression<T>>(
+        &mut self,
+        property: impl FnOnce(T::Properties) -> F,
+    ) -> ComplexPropertyBuilder<'_, <F::Value as ComplexField>::Type> {
+        let first = property(T::properties()).first_column();
+        ComplexPropertyBuilder::new(&mut self.draft().properties, first)
+    }
+
+    /// `ComplexProperty(o => o.Address, address => ...)`
+    pub fn complex_property_with<F: ComplexPropertyExpression<T>>(
+        &mut self,
+        property: impl FnOnce(T::Properties) -> F,
+        configure: impl FnOnce(&mut ComplexPropertyBuilder<'_, <F::Value as ComplexField>::Type>),
+    ) -> &mut Self {
+        configure(&mut self.complex_property(property));
+        self
     }
 
     /// `HasDiscriminator<P>(name)`: the column that says of which type of an
@@ -866,6 +951,39 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
     ) -> CollectionNavigationBuilder<'_, T, D> {
         let navigation = navigation(T::properties()).index();
         CollectionNavigationBuilder::new(self.model, (self.index, T::START.types), Some(navigation))
+    }
+}
+
+/// `ComplexPropertyBuilder<C>`: configures the properties of a complex type, for
+/// one of the fields that have it. See
+/// [`complex_property`](EntityTypeBuilder::complex_property).
+#[derive(Debug)]
+pub struct ComplexPropertyBuilder<'a, C> {
+    drafts: &'a mut [PropertyDraft],
+    _type: PhantomData<fn() -> C>,
+}
+
+impl<'a, C: ComplexType> ComplexPropertyBuilder<'a, C> {
+    fn new(drafts: &'a mut [PropertyDraft], first: usize) -> Self {
+        Self { drafts: &mut drafts[first..first + C::COUNT], _type: PhantomData }
+    }
+
+    /// `Property(a => a.City)`: configures one property.
+    pub fn property<P: PropertyValue>(
+        &mut self,
+        property: impl FnOnce(C::Expressions<C>) -> MemberExpression<C, P>,
+    ) -> PropertyBuilder<'_, P> {
+        PropertyBuilder::new(&mut self.drafts[property(C::expressions(&mut 0)).index()])
+    }
+
+    /// `ComplexProperty(a => a.Country)`: configures a complex property in this
+    /// one.
+    pub fn complex_property<F: ComplexPropertyExpression<C>>(
+        &mut self,
+        property: impl FnOnce(C::Expressions<C>) -> F,
+    ) -> ComplexPropertyBuilder<'_, <F::Value as ComplexField>::Type> {
+        let first = property(C::expressions(&mut 0)).first_column();
+        ComplexPropertyBuilder::new(self.drafts, first)
     }
 }
 

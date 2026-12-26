@@ -10,8 +10,10 @@ mod model;
 mod relationships;
 
 pub use crate::navigation::NavigationDefinition;
-pub use builder::{EntityTypeBuilder, ModelBuilder, PropertiesConfigurationBuilder, PropertyBuilder};
-pub use definition::{EntityDefinition, PropertyDefinition};
+pub use builder::{
+    ComplexPropertyBuilder, EntityTypeBuilder, ModelBuilder, PropertiesConfigurationBuilder, PropertyBuilder,
+};
+pub use definition::{ComplexTypeDefinition, EntityDefinition, PropertyDefinition};
 pub use foreign_key::{DeleteBehavior, ForeignKey, Navigation};
 pub use hierarchy::DiscriminatorBuilder;
 pub(crate) use hierarchy::Hierarchy;

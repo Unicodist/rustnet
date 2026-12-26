@@ -902,6 +902,7 @@ impl StateManager {
         }
         let mut entries = sort_entries(entries)?;
         for update in &mut entries {
+            update.check_required()?;
             update.convert_values()?;
             let has_generated = || update.entity_type.properties.iter().any(|p| update.is_store_generated(p));
             if !update.principals.is_empty() || has_generated() {

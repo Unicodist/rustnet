@@ -533,3 +533,153 @@ fn mistakes_in_hierarchies() {
     let message = build_with::<Train>().unwrap_err();
     assert!(message.message().contains("'Train.discriminator' has the name of the discriminator column"), "{message}");
 }
+
+#[derive(ComplexType, Debug, Default, Clone, PartialEq)]
+struct Country {
+    code: Option<String>,
+    #[max_length(60)]
+    name: String,
+}
+
+#[derive(ComplexType, Debug, Default, Clone, PartialEq)]
+struct Address {
+    #[complex_property]
+    country: Country,
+    #[required]
+    street: Option<String>,
+    city: String,
+}
+
+#[derive(Entity, Debug, Default)]
+struct Customer {
+    #[complex_property]
+    home: Address,
+    id: i32,
+    #[complex_property]
+    work: Option<Address>,
+    home_city: i32,
+}
+
+#[test]
+fn complex_types() -> Result<()> {
+    let model = build(|m| {
+        m.entity_with::<Customer>(|customer| {
+            customer.complex_property_with(
+                |c| c.home,
+                |home| {
+                    home.property(|a| a.street).has_column_name("road");
+                    home.complex_property(|a| a.country).property(|c| c.code).has_max_length(2);
+                },
+            );
+            customer
+                .complex_property(|c| c.work)
+                .complex_property(|w| w.country)
+                .property(|c| c.name)
+                .has_max_length(7);
+            customer.has_index(|c| (c.home_city, c.home.city));
+        });
+    })?;
+    let customer = model.find_entity_type::<Customer>().unwrap();
+    let columns: Vec<_> = customer
+        .properties()
+        .iter()
+        .map(|p| format!("{} {} {:?} {}", p.name(), p.column_name(), p.max_length(), p.is_nullable()))
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            "id id None false",
+            "home_city home_city None false",
+            "home.street road None false",
+            "home.city home_city1 None false",
+            "home.country.code home_country_code Some(2) true",
+            "home.country.name home_country_name Some(60) false",
+            "work.street work_street None true",
+            "work.city work_city None true",
+            "work.country.code work_country_code None true",
+            "work.country.name work_country_name Some(7) true",
+        ]
+    );
+    assert_eq!(customer.indexes()[0].properties(), [1, 3]);
+
+    // An entity to values, and back.
+    let customer =
+        Customer { id: 1, work: Some(Address { city: "Oslo".into(), ..Default::default() }), ..Default::default() };
+    let values: Vec<_> = (0..10).map(|i| customer.get_value(i)).collect();
+    assert_eq!((&values[6], &values[7]), (&DbValue::Null, &"Oslo".to_owned().to_db_value()));
+    let same = Customer::from_values(&values)?;
+    assert_eq!((same.home, same.work), (customer.home, customer.work));
+    Ok(())
+}
+
+#[test]
+fn mistakes_in_complex_types() {
+    let error = |configure: fn(&mut ModelBuilder)| build(configure).unwrap_err().message().to_owned();
+    assert_eq!(
+        error(|m| {
+            m.entity::<Customer>().has_key(|c| c.home.city);
+        }),
+        "The property 'Customer.home.city' cannot be part of a key, because it belongs to a complex property. Add a \
+         property to the entity type itself."
+    );
+    let message = error(|m| {
+        m.entity::<Customer>().has_discriminator_property(|c| c.home.city);
+    });
+    assert!(message.contains("it is part of a complex property"), "{message}");
+    #[derive(Entity)]
+    struct Parent {
+        id: i32,
+        children: Collection<Child>,
+    }
+    #[derive(ComplexType)]
+    struct Link {
+        parent_id: i32,
+    }
+    #[derive(Entity)]
+    struct Child {
+        id: i32,
+        #[complex_property]
+        link: Link,
+        parent: Reference<Parent>,
+    }
+    let message = error(|m| {
+        m.entity::<Child>().has_one(|c| c.parent).with_many(|p| p.children).has_foreign_key(|c| c.link.parent_id);
+    });
+    assert!(message.contains("'Child.link.parent_id' cannot be part of a foreign key"), "{message}");
+
+    // What the database can't generate if there is no value.
+    #[derive(ComplexType)]
+    struct Audit {
+        #[database_generated(identity)]
+        number: i32,
+    }
+    #[derive(Entity)]
+    struct Page {
+        id: i32,
+        #[complex_property]
+        audit: Option<Audit>,
+    }
+    let message = build_with::<Page>().unwrap_err();
+    assert!(message.message().contains("'Page.audit.number' cannot be generated"), "{message}");
+    let message = error(|m| {
+        m.entity::<Page>().property(|p| p.audit.number).value_generated_on_add_or_update();
+    });
+    assert!(message.contains("can be null, and every row would have one"), "{message}");
+
+    // A derived type with the name of a complex property of its base.
+    #[derive(Entity)]
+    #[derived(Shop)]
+    struct Place {
+        id: i32,
+        #[complex_property]
+        address: Address,
+    }
+    #[derive(Entity)]
+    struct Shop {
+        #[base]
+        place: Place,
+        address: i32,
+    }
+    let message = build_with::<Place>().unwrap_err();
+    assert!(message.message().contains("'Shop' cannot have 'Place' as the base type"), "{message}");
+}

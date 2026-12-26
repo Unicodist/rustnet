@@ -13,6 +13,7 @@ use super::expression::{Expression, MemberExpression};
 use super::include::{self, RowSet};
 use super::node::{ExpressionNode, UnaryOperator};
 use super::values::Nullability;
+use crate::complex_type::ComplexType;
 use crate::context::ContextInner;
 use crate::entity::{Entity, Tracked, convert_property_owned};
 use crate::metadata::{EntityType, Model};
@@ -265,6 +266,28 @@ impl<'a> Rows<'a> {
         Ok(read.collect::<Result<Vec<_>>>()?.into_iter())
     }
 
+    /// The values of a complex type.
+    pub fn complex_values<T: ComplexType>(self) -> Result<Vec<T>> {
+        let Data::Group(columns) = self.data else { Self::unexpected() };
+        let mut columns: Vec<_> = columns
+            .into_iter()
+            .map(|column| match column {
+                Data::Values(values) => values.into_iter(),
+                _ => Self::unexpected(),
+            })
+            .collect();
+        let mut row = Vec::with_capacity(columns.len());
+        let mut read = Vec::with_capacity(columns.first().map_or(0, ExactSizeIterator::len));
+        loop {
+            row.clear();
+            row.extend(columns.iter_mut().map_while(Iterator::next));
+            if row.len() < columns.len() || row.is_empty() {
+                return Ok(read);
+            }
+            read.push(T::from_values(&row)?);
+        }
+    }
+
     /// Entities that the context tracks from now on.
     pub fn tracked_entities<T: Entity>(self) -> Result<Vec<Tracked<T>>> {
         let Data::Entities(sets) = self.data else { Self::unexpected() };
@@ -285,6 +308,12 @@ impl<'a> Rows<'a> {
         let mut values = read(Self { context: self.context, data: *data })?.into_iter();
         Ok(exists.into_iter().map(|exists| if exists { values.next() } else { None }).collect())
     }
+}
+
+/// The layout of a complex type; used by the derive.
+#[doc(hidden)]
+pub fn complex_layout<T: ComplexType>() -> Layout {
+    Layout::Group((0..T::COUNT).map(|_| Layout::Value).collect())
 }
 
 /// The layout of an entity; used by the derive.
@@ -451,6 +480,10 @@ impl<S, T: QueryElement> OptionalExpressions<S, T> {
         let start = *offset;
         let inner = T::expressions(offset);
         Self { marker, columns: (start, *offset), inner }
+    }
+
+    pub(super) fn inner(&self) -> &T::Expressions<S> {
+        &self.inner
     }
 
     /// `p?.Title`: an expression about the element, or null if there is none.

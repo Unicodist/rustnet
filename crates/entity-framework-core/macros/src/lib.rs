@@ -1,4 +1,4 @@
-//! `#[derive(Entity)]`, `#[derive(PropertyValue)]`, `#[derive(Projection)]`,
+//! `#[derive(Entity)]`, `#[derive(ComplexType)]`, `#[derive(PropertyValue)]`, `#[derive(Projection)]`,
 //! `#[derive(DbContext)]` and `sql!`.
 //!
 //! Use them through `rustnet-entity-framework-core` or `rustnet`, which
@@ -9,6 +9,7 @@ use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::Span;
 use syn::{Data, DeriveInput, Fields, FieldsNamed, Path, Type, parse_macro_input};
 
+mod complex_type;
 mod context;
 mod entity;
 mod projection;
@@ -41,12 +42,41 @@ mod sql;
         inverse_property,
         delete_behavior,
         base,
-        derived
+        derived,
+        complex_property
     )
 )]
 pub fn derive_entity(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     entity::expand(input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Implements `ComplexType` for a struct, so that entities can have it in a
+/// field with `#[complex_property]`. The fields can have the attributes that
+/// those of an entity have, except for `#[key]`. The `ComplexType` trait
+/// describes it.
+///
+/// `#[complex_type(crate = path)]` sets the path to
+/// `rustnet-entity-framework-core` when it isn't a direct dependency.
+#[proc_macro_derive(
+    ComplexType,
+    attributes(
+        complex_type,
+        key,
+        column,
+        required,
+        max_length,
+        precision,
+        not_mapped,
+        database_generated,
+        concurrency_check,
+        timestamp,
+        complex_property
+    )
+)]
+pub fn derive_complex_type(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    complex_type::expand(input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Makes a struct the result of a `select`: `BlogSummary` gets a struct

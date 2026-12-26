@@ -811,6 +811,29 @@ impl UpdateEntry {
         self.entity_type.key_values(self.current_values())
     }
 
+    /// Finds values that are missing in columns that can be null, because the
+    /// complex property that they belong to can be. The database checks the others.
+    pub(crate) fn check_required(&self) -> Result<()> {
+        let is_written = |p: &Property| {
+            self.state == EntityState::Added
+                || std::iter::once(&p.index).chain(&p.null_markers).any(|i| self.modified.contains(*i))
+        };
+        let missing: Vec<_> = (self.entity_type.properties.iter())
+            .filter(|p| p.is_required && !p.null_markers.is_empty() && self.current[p.index].is_null())
+            .filter(|p| self.entity_type.has_property(p) && is_written(p))
+            .filter(|p| !p.is_in_null(&self.current) && !self.is_store_generated(p))
+            .collect();
+        if missing.is_empty() || self.state == EntityState::Deleted {
+            return Ok(());
+        }
+        let message = format!(
+            "Required properties '{}' are missing for the instance of entity type '{}'.",
+            format_properties(missing),
+            self.entity_type.name
+        );
+        Err(db_update_exception(message, &[self]))
+    }
+
     /// Prepares the values that providers get. The order of the entries and
     /// their principals must be known.
     pub(crate) fn convert_values(&mut self) -> Result<()> {
@@ -877,7 +900,9 @@ impl UpdateEntry {
             EntityState::Added => {
                 self.has_temporary_value(property)
                     || property.value_generated.for_update() && property.value_generated.for_add()
-                    || property.value_generated.for_add() && property.is_unset(&self.current[property.index])
+                    || property.value_generated.for_add()
+                        && property.is_unset(&self.current[property.index])
+                        && !property.is_in_null(&self.current)
             }
             EntityState::Modified => property.value_generated.for_update(),
             _ => false,

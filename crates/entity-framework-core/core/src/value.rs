@@ -461,6 +461,7 @@ impl std::fmt::Display for DbValue {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be stored in a database column",
     label = "not a property type",
+    note = "for a struct with `#[derive(ComplexType)]`, mark the field `#[complex_property]`",
     note = "implement `PropertyValue` for `{Self}`, or mark the field `#[not_mapped]`"
 )]
 pub trait PropertyValue: Sized + Send + Sync + 'static {

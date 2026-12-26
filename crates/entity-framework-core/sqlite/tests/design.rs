@@ -42,6 +42,7 @@ mod generated {
     pub mod m20270101000001_all_changes;
     pub mod m20270101000002_other_tables;
     pub mod m20270101000003_derived_types;
+    pub mod m20270101000004_complex_types;
 }
 
 mod first {
@@ -297,6 +298,52 @@ mod fourth {
     }
 }
 
+/// Tags have complex properties.
+mod fifth {
+    use super::*;
+    pub use fourth::{Article, Blog};
+
+    #[derive(ComplexType, Debug, Default, PartialEq)]
+    pub struct Origin {
+        #[max_length(20)]
+        pub country: String,
+        pub year: Option<i32>,
+    }
+
+    #[derive(Entity, Default)]
+    #[table("tags", schema = "words")]
+    pub struct Tag {
+        #[key]
+        pub language: String,
+        #[key]
+        pub name: String,
+        #[complex_property]
+        pub origin: Origin,
+        #[complex_property]
+        pub usage: Option<Origin>,
+        pub parent_language: Option<String>,
+        pub parent_name: Option<String>,
+        #[foreign_key(parent_language, parent_name)]
+        #[delete_behavior(Restrict)]
+        pub parent: Reference<Tag>,
+    }
+
+    #[derive(DbContext)]
+    pub struct Blogging {
+        pub context: DbContext,
+        pub blogs: DbSet<Blog>,
+        pub articles: DbSet<Article>,
+        pub tags: DbSet<Tag>,
+    }
+
+    impl Blogging {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.entity::<Tag>().has_index(|t| t.origin.country);
+            Ok(())
+        }
+    }
+}
+
 fn no_migrations() -> Vec<Box<dyn Migration>> {
     Vec::new()
 }
@@ -320,6 +367,12 @@ fn three_migrations() -> Vec<Box<dyn Migration>> {
 fn four_migrations() -> Vec<Box<dyn Migration>> {
     let mut migrations = three_migrations();
     migrations.push(Box::new(generated::m20270101000003_derived_types::DerivedTypes));
+    migrations
+}
+
+fn five_migrations() -> Vec<Box<dyn Migration>> {
+    let mut migrations = four_migrations();
+    migrations.push(Box::new(generated::m20270101000004_complex_types::ComplexTypes));
     migrations
 }
 
@@ -407,6 +460,10 @@ async fn a_model_that_changes() -> Result<()> {
     let result = check_generated(&fourth, "DerivedTypes", "m20270101000003_derived_types.rs").await?;
     assert_eq!((&result["renames"], &result["warnings"]), (&json!([]), &json!([])));
 
+    let fifth: fifth::Blogging = context(sqlite, four_migrations);
+    let result = check_generated(&fifth, "ComplexTypes", "m20270101000004_complex_types.rs").await?;
+    assert_eq!((&result["renames"], &result["warnings"]), (&json!([]), &json!([])));
+
     // Nothing has changed since.
     let third: third::Blogging = context(sqlite, three_migrations);
     let result = run(&third, "migrations add", json!({ "name": "Nothing" })).await?;
@@ -471,7 +528,21 @@ async fn generated_migrations_run() -> Result<()> {
         let video = fourth.articles.of_type::<fourth::Video>().single_async().await?;
         assert_eq!(video.read().likes, 7);
         fourth.articles.where_(|a| a.is::<fourth::Review>() | a.is::<fourth::Video>()).execute_delete_async().await?;
-        fourth.context.database().migrate_to_async("OtherTables").await?;
+
+        let tag = fourth::Tag { language: "en".into(), name: "old".into(), ..Default::default() };
+        fourth.tags.add(tag)?;
+        fourth.save_changes_async().await?;
+        let fifth: fifth::Blogging = context(server, five_migrations);
+        check_up_to_date(&fifth).await?;
+        fifth.context.database().migrate_async().await?;
+        // Rows from before have no optional value, and an empty required one.
+        let tag = fifth.tags.single_async().await?;
+        assert_eq!((&tag.read().origin, &tag.read().usage), (&fifth::Origin::default(), &None));
+        tag.write().usage = Some(fifth::Origin { country: "Nepal".into(), year: None });
+        fifth.save_changes_async().await?;
+        assert_eq!(fifth.tags.count_where_async(|t| t.usage.country.eq("Nepal")).await?, 1);
+        fifth.tags.execute_delete_async().await?;
+        fifth.context.database().migrate_to_async("OtherTables").await?;
 
         // All the way back, and once more.
         for target in ["AllChanges", "InitialCreate"] {
@@ -483,6 +554,50 @@ async fn generated_migrations_run() -> Result<()> {
         third.context.database().migrate_async().await?;
         assert!(third.context.database().ensure_deleted_async().await?);
     }
+    Ok(())
+}
+
+/// A required field in a complex type that rows have already.
+#[tokio::test]
+async fn new_values_in_a_complex_type() -> Result<()> {
+    #[derive(ComplexType, Default)]
+    struct Origin {
+        #[max_length(20)]
+        country: String,
+        year: Option<i32>,
+        region: String,
+    }
+    #[derive(Entity, Default)]
+    #[table("tags", schema = "words")]
+    struct Tag {
+        #[key]
+        language: String,
+        #[key]
+        name: String,
+        /// Its new column gets a default value.
+        #[complex_property]
+        origin: Origin,
+        #[complex_property]
+        usage: Option<Origin>,
+        parent_language: Option<String>,
+        parent_name: Option<String>,
+    }
+    #[derive(DbContext)]
+    struct Words {
+        context: DbContext,
+        tags: DbSet<Tag>,
+    }
+    let servers = Servers::new();
+    let words: Words = context(&servers.connection_strings()[0], five_migrations);
+    let result = run(&words, "migrations add", json!({ "name": "Regions" })).await?;
+    assert_eq!(
+        result["warnings"],
+        json!([
+            "The new column 'usage_region' of the table 'tags' can be null, because 'usage' can be, but a value of that \
+             needs it. Rows that have one can't be read correctly until you set it, for example with \
+             'migration.sql(...)'."
+        ])
+    );
     Ok(())
 }
 

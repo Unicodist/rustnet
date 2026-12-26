@@ -9,6 +9,7 @@ use rustnet_system::Result;
 use crate::entity::Entity;
 use crate::errors::property_not_found;
 use crate::metadata::EntityType;
+use crate::property_set::PropertySet;
 use crate::query::MemberExpression;
 use crate::value::{DbValue, PropertyValue};
 
@@ -17,12 +18,14 @@ use crate::value::{DbValue, PropertyValue};
 pub struct PropertyValues<T> {
     pub(crate) entity_type: Arc<EntityType>,
     pub(crate) values: Vec<DbValue>,
+    /// The ones that the application has set.
+    pub(crate) changed: PropertySet,
     _entity: PhantomData<fn() -> T>,
 }
 
 impl<T: Entity> PropertyValues<T> {
     pub(crate) fn new(entity_type: Arc<EntityType>, values: Vec<DbValue>) -> Self {
-        Self { entity_type, values, _entity: PhantomData }
+        Self { entity_type, values, changed: PropertySet::default(), _entity: PhantomData }
     }
 
     /// `values[b => b.Url]`
@@ -36,7 +39,9 @@ impl<T: Entity> PropertyValues<T> {
         property: impl FnOnce(T::Properties) -> MemberExpression<T, P>,
         value: P,
     ) -> &mut Self {
-        self.values[property(T::properties()).index()] = value.to_db_value();
+        let index = property(T::properties()).index();
+        self.values[index] = value.to_db_value();
+        self.changed.insert(index);
         self
     }
 
@@ -60,7 +65,12 @@ impl<T: Entity> PropertyValues<T> {
 
 impl<T> Clone for PropertyValues<T> {
     fn clone(&self) -> Self {
-        Self { entity_type: self.entity_type.clone(), values: self.values.clone(), _entity: PhantomData }
+        Self {
+            entity_type: self.entity_type.clone(),
+            values: self.values.clone(),
+            changed: self.changed.clone(),
+            _entity: PhantomData,
+        }
     }
 }
 
@@ -72,6 +82,6 @@ impl<T> PartialEq for PropertyValues<T> {
 
 impl<T> fmt::Debug for PropertyValues<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map().entries(self.entity_type.properties.iter().map(|p| p.name).zip(&self.values)).finish()
+        f.debug_map().entries(self.entity_type.properties.iter().map(|p| p.name()).zip(&self.values)).finish()
     }
 }
