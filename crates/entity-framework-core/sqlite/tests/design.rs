@@ -41,6 +41,7 @@ mod generated {
     pub mod m20270101000000_initial_create;
     pub mod m20270101000001_all_changes;
     pub mod m20270101000002_other_tables;
+    pub mod m20270101000003_derived_types;
 }
 
 mod first {
@@ -233,6 +234,69 @@ mod third {
     }
 }
 
+/// Articles have become the base type of others.
+mod fourth {
+    use super::*;
+    pub use third::Tag;
+
+    #[derive(Entity, Default)]
+    pub struct Blog {
+        pub blog_id: i32,
+        #[max_length(200)]
+        pub address: String,
+        pub stars: i32,
+        pub created: rustnet_system::DateOnly,
+        #[inverse_property(blog)]
+        pub posts: Collection<Article>,
+        pub best_id: Option<i32>,
+        #[foreign_key(best_id)]
+        pub best: Reference<Article>,
+    }
+
+    #[derive(Entity, Default)]
+    #[derived(Review, Video)]
+    pub struct Article {
+        #[key]
+        pub post_id: i32,
+        pub title: String,
+        pub blog_id: Option<i32>,
+        pub blog: Reference<Blog>,
+        #[precision(9, 2)]
+        pub price: rustnet_system::Decimal,
+    }
+
+    #[derive(Entity, Default)]
+    pub struct Review {
+        #[base]
+        pub article: Article,
+        #[column("score")]
+        pub grade: i32,
+        pub about_id: i32,
+        #[foreign_key(about_id)]
+        #[delete_behavior(NoAction)]
+        pub about: Reference<Blog>,
+    }
+
+    #[derive(Entity, Default)]
+    #[index(link)]
+    pub struct Video {
+        #[base]
+        pub article: Article,
+        #[max_length(300)]
+        pub link: String,
+        #[column("score")]
+        pub likes: i32,
+    }
+
+    #[derive(DbContext)]
+    pub struct Blogging {
+        pub context: DbContext,
+        pub blogs: DbSet<Blog>,
+        pub articles: DbSet<Article>,
+        pub tags: DbSet<Tag>,
+    }
+}
+
 fn no_migrations() -> Vec<Box<dyn Migration>> {
     Vec::new()
 }
@@ -250,6 +314,12 @@ fn two_migrations() -> Vec<Box<dyn Migration>> {
 fn three_migrations() -> Vec<Box<dyn Migration>> {
     let mut migrations = two_migrations();
     migrations.push(Box::new(generated::m20270101000002_other_tables::OtherTables));
+    migrations
+}
+
+fn four_migrations() -> Vec<Box<dyn Migration>> {
+    let mut migrations = three_migrations();
+    migrations.push(Box::new(generated::m20270101000003_derived_types::DerivedTypes));
     migrations
 }
 
@@ -333,6 +403,10 @@ async fn a_model_that_changes() -> Result<()> {
         json!(["the table 'posts' to 'articles'", "the column 'rating' of the table 'blogs' to 'stars'"])
     );
 
+    let fourth: fourth::Blogging = context(sqlite, three_migrations);
+    let result = check_generated(&fourth, "DerivedTypes", "m20270101000003_derived_types.rs").await?;
+    assert_eq!((&result["renames"], &result["warnings"]), (&json!([]), &json!([])));
+
     // Nothing has changed since.
     let third: third::Blogging = context(sqlite, three_migrations);
     let result = run(&third, "migrations add", json!({ "name": "Nothing" })).await?;
@@ -379,6 +453,25 @@ async fn generated_migrations_run() -> Result<()> {
         third.context.database().migrate_async().await?;
         let blog = third.blogs.include(|b| b.posts).single_async().await?;
         assert_eq!((blog.read().stars, blog.read().posts.len()), (4, 1));
+
+        let fourth: fourth::Blogging = context(server, four_migrations);
+        check_up_to_date(&fourth).await?;
+        fourth.context.database().migrate_async().await?;
+        // The rows from before are of the base type.
+        let article = fourth.articles.single_async().await?;
+        assert!(!article.is::<fourth::Review>() && !article.is::<fourth::Video>());
+        let blog = fourth.blogs.single_async().await?;
+        let review = fourth::Review { grade: 5, about: (&blog).into(), ..Default::default() };
+        fourth.articles.add(review)?;
+        fourth.articles.add(fourth::Video { likes: 7, link: "v".into(), ..Default::default() })?;
+        fourth.save_changes_async().await?;
+        let fourth: fourth::Blogging = context(server, four_migrations);
+        let review = fourth.articles.of_type::<fourth::Review>().include(|r| r.about).single_async().await?;
+        assert_eq!((review.read().grade, review.read().about.get().is_some()), (5, true));
+        let video = fourth.articles.of_type::<fourth::Video>().single_async().await?;
+        assert_eq!(video.read().likes, 7);
+        fourth.articles.where_(|a| a.is::<fourth::Review>() | a.is::<fourth::Video>()).execute_delete_async().await?;
+        fourth.context.database().migrate_to_async("OtherTables").await?;
 
         // All the way back, and once more.
         for target in ["AllChanges", "InitialCreate"] {

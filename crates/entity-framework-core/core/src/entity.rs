@@ -1,16 +1,16 @@
 //! The `Entity` trait and tracked instances.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use hashbrown::HashSet;
-use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use rustnet_system::{Exception, Result};
 
 use crate::metadata::EntityDefinition;
-use crate::navigation::{AnyTracked, LinkChange, NavigationValue, Snapshot};
+use crate::navigation::{AnyTracked, LinkChange, NavigationValue, NoNavigation, Snapshot};
 use crate::property_set::PropertySet;
 use crate::query::{MemberExpression, QueryResult};
 use crate::value::{DbValue, PropertyValue};
@@ -45,6 +45,8 @@ use crate::value::{DbValue, PropertyValue};
 /// | `[DatabaseGenerated(DatabaseGeneratedOption.Identity)]` | `#[database_generated(identity)]`, `(computed)` or `(none)` |
 /// | `[ConcurrencyCheck]` | `#[concurrency_check]` |
 /// | `[Timestamp]` | `#[timestamp]` |
+/// | `class Cat : Animal` | `#[base] animal: Animal` in `Cat`, and `#[derived(Cat)]` on `Animal`; see [Inheritance](#inheritance) |
+/// | `abstract class Animal` | `#[entity(abstract)]` on the struct |
 ///
 /// and on a navigation, a field of type [`Reference<T>`](crate::Reference) or
 /// [`Collection<T>`](crate::Collection):
@@ -69,6 +71,127 @@ use crate::value::{DbValue, PropertyValue};
 /// on the struct tells it that they aren't.
 ///
 /// A property named `id` or `{type}_id` is the key when no field has `#[key]`.
+///
+/// # Inheritance
+///
+/// A struct that derives from another one has it as a field with `#[base]`, and
+/// the base type lists the types that derive from it. This is C#'s
+/// `class Cat : Animal`:
+///
+/// ```
+/// use rustnet_entity_framework_core::*;
+/// use rustnet_system::Result;
+///
+/// #[derive(Entity, Default)]
+/// #[derived(Cat, Dog)]
+/// struct Animal {
+///     id: i32,
+///     name: String,
+/// }
+///
+/// #[derive(Entity, Default)]
+/// struct Cat {
+///     #[base]
+///     animal: Animal,
+///     lives: i32,
+/// }
+///
+/// #[derive(Entity, Default)]
+/// struct Dog {
+///     #[base]
+///     animal: Animal,
+///     breed: String,
+/// }
+///
+/// #[derive(DbContext)]
+/// struct Zoo {
+///     context: DbContext,
+///     animals: DbSet<Animal>,
+/// }
+///
+/// async fn example(zoo: &Zoo) -> Result<()> {
+///     // `new Cat { Name = "Tom", Lives = 9 }`
+///     zoo.animals.add(Cat { animal: Animal { name: "Tom".into(), ..Default::default() }, lives: 9 })?;
+///     zoo.save_changes_async().await?;
+///
+///     // Every entity has its own type.
+///     for animal in zoo.animals.to_list_async().await? {
+///         if let Some(cat) = animal.downcast::<Cat>() {
+///             cat.write().lives -= 1;
+///             println!("{} has {} lives", cat.read().name, cat.read().lives);
+///         }
+///     }
+///
+///     // Only the rows of one type, or a condition on it.
+///     let dogs = zoo.animals.of_type::<Dog>().where_(|d| d.breed.eq("Poodle")).to_list_async().await?;
+///     let count = zoo.animals.count_where_async(|a| a.is::<Dog>() | a.cast::<Cat>().lives.gt(3)).await?;
+///     # let _ = (dogs, count);
+///     Ok(())
+/// }
+/// ```
+///
+/// | .NET | rustnet |
+/// |---|---|
+/// | `cat.Name` | `cat.name`: a derived struct has the fields and methods of its base through `Deref` |
+/// | `animal is Cat`, `animal as Cat`, `(Animal)cat` | [`animal.is::<Cat>()`](Tracked::is), [`animal.downcast::<Cat>()`](Tracked::downcast), [`cat.upcast::<Animal>()`](Tracked::upcast) of a [`Tracked`] |
+/// | `db.Animals.OfType<Cat>()` | [`db.animals.of_type::<Cat>()`](crate::Queryable::of_type), or a `DbSet<Cat>` |
+/// | `.Where(a => a is Cat)` | `.where_(\|a\| a.is::<Cat>())` |
+/// | `.Where(a => ((Cat)a).Lives > 3)` | `.where_(\|a\| a.cast::<Cat>().lives.gt(3))`; null where the row has no such column |
+/// | `.Select(a => a as Cat)` | `.select(\|a\| a.as_type::<Cat>())`, an `Option<Cat>` |
+/// | `.HasDiscriminator<int>("kind").HasValue<Cat>(1)` | [`.has_discriminator::<i32>("kind").has_value::<Cat>(1)`](crate::metadata::EntityTypeBuilder::has_discriminator) |
+///
+/// All types of a hierarchy are in one table (table per hierarchy, the default
+/// of .NET). The column `discriminator` has the name of the type; a `String`
+/// field of the root with this name gets the value too. The columns of a derived
+/// type can be null, because the rows of other types have no value there. If two
+/// types have a property of the same name, the second one gets the column
+/// `{type}_{name}`; give both the same `#[column("...")]` to share one.
+///
+/// Good to know:
+///
+/// - A type that derives from a derived type works the same way, and a
+///   relationship can start or end at any type of a hierarchy.
+/// - The key, the table and `#[keyless]` belong to the type at the top. All
+///   types that it lists are part of the model, without a `DbSet` of their own.
+/// - `as_no_tracking()` returns plain values, so a query for `Animal`s returns
+///   only what every animal has. Use `of_type` or `as_type` for the rest. The
+///   entities of a query with tracking are complete.
+/// - `cast` reads the column and doesn't test the type, as in .NET. If the column
+///   is shared with another type, or has a default value in the database, it can
+///   have a value for other rows as well: add `a.is::<Cat>() &`.
+/// - A bulk update that sets a property of `Cat` should be one of
+///   `of_type::<Cat>()`; else it also writes to the rows of other animals.
+/// - Tables per type (TPT) and per concrete type (TPC) are not supported yet.
+///
+/// ```compile_fail
+/// # use rustnet_entity_framework_core::Entity;
+/// #[derive(Entity)]
+/// struct Animal { id: i32 }
+/// #[derive(Entity)]
+/// struct Cat { #[base] animal: Animal } // error: `Animal` doesn't know that `Cat` derives from it
+/// ```
+///
+/// ```compile_fail
+/// # use rustnet_entity_framework_core::Entity;
+/// #[derive(Entity)]
+/// #[derived(Cat)]
+/// struct Animal { id: i32 }
+/// #[derive(Entity)]
+/// struct Cat { #[base] animal: Animal, #[key] number: i32 } // error: `#[key]` belongs on `Animal`
+/// ```
+///
+/// ```compile_fail
+/// # use rustnet_entity_framework_core::*;
+/// # #[derive(Entity)]
+/// # #[derived(Cat)]
+/// # struct Animal { id: i32 }
+/// # #[derive(Entity)]
+/// # struct Cat { #[base] animal: Animal }
+/// # fn example(cats: &DbSet<Cat>, animal: Animal) {
+/// cats.add(animal); // error: the entity doesn't derive from this type
+/// # }
+/// # let _ = example as fn(_, _); // so that the function is compiled to the end
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an entity type",
     note = "add `#[derive(Entity)]` to `{Self}`"
@@ -84,9 +207,28 @@ pub trait Entity:
     /// every navigation.
     type Properties: Copy;
 
-    /// The number of navigations.
+    /// The type at the top of the hierarchy, or the type itself.
     #[doc(hidden)]
-    const NAVIGATIONS: usize = 0;
+    type Root: Entity;
+
+    /// What the type declares itself.
+    #[doc(hidden)]
+    const OWN: Shape;
+
+    /// The same with all types that derive from it.
+    #[doc(hidden)]
+    const SUBTREE: Shape = Self::OWN;
+
+    /// What comes before the type in its hierarchy. All types of a hierarchy
+    /// have the same row: the members of the root, those of each derived type,
+    /// followed by the types that derive from it, and at last the
+    /// discriminator.
+    #[doc(hidden)]
+    const START: Shape = Shape::ZERO;
+
+    /// The whole hierarchy, with the discriminator.
+    #[doc(hidden)]
+    const TOTAL: Shape = <Self::Root as Entity>::SUBTREE.with_discriminator();
 
     /// The members of the type.
     fn properties() -> Self::Properties;
@@ -109,14 +251,117 @@ pub trait Entity:
     /// The navigation at `index`.
     #[doc(hidden)]
     fn navigation(&self, index: usize) -> &dyn NavigationValue {
-        panic!("there is no navigation with index {index}")
+        no_navigation::<Self>(index)
     }
 
     /// The navigation at `index`, to change it.
     #[doc(hidden)]
     fn navigation_mut(&mut self, index: usize) -> &mut dyn NavigationValue {
-        panic!("there is no navigation with index {index}")
+        no_navigation_mut::<Self>(index)
     }
+
+    /// Whether the type is another one or derives from it.
+    #[doc(hidden)]
+    fn derives_from(type_id: TypeId) -> bool {
+        type_id == TypeId::of::<Self>()
+    }
+
+    /// The entity as one of the types that it derives from.
+    #[doc(hidden)]
+    fn as_type(&self, type_id: TypeId) -> Option<&dyn Any> {
+        (type_id == TypeId::of::<Self>()).then_some(self)
+    }
+
+    #[doc(hidden)]
+    fn as_type_mut(&mut self, type_id: TypeId) -> Option<&mut dyn Any> {
+        (type_id == TypeId::of::<Self>()).then_some(self)
+    }
+}
+
+/// How many types, properties and navigations something has.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub types: usize,
+    pub properties: usize,
+    pub navigations: usize,
+}
+
+impl Shape {
+    pub const ZERO: Self = Self { types: 0, properties: 0, navigations: 0 };
+
+    /// One type.
+    pub const fn new(properties: usize, navigations: usize) -> Self {
+        Self { types: 1, properties, navigations }
+    }
+
+    pub const fn plus(self, other: Self) -> Self {
+        Self {
+            types: self.types + other.types,
+            properties: self.properties + other.properties,
+            navigations: self.navigations + other.navigations,
+        }
+    }
+
+    const fn with_discriminator(self) -> Self {
+        Self { properties: self.properties + (self.types > 1) as usize, ..self }
+    }
+}
+
+/// A type with a `#[base]` field.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` doesn't derive from another entity type",
+    note = "give `{Self}` a field with its base type and the attribute `#[base]`"
+)]
+pub trait DerivedEntity: Entity {
+    type Base: Entity;
+}
+
+/// A type that names `D` in its attribute `#[derived(...)]`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` doesn't know that `{D}` derives from it",
+    note = "add `#[derived({D})]` to `{Self}`"
+)]
+pub trait HasDerived<D>: Entity {
+    const START: Shape;
+}
+
+/// The value of a property that the type doesn't have, but another one of its
+/// hierarchy.
+#[doc(hidden)]
+#[inline]
+pub fn no_property<T: Entity>(index: usize) -> DbValue {
+    check_index::<T>("property", index, T::TOTAL.properties);
+    DbValue::Null
+}
+
+#[doc(hidden)]
+#[inline]
+pub fn no_navigation<T: Entity>(index: usize) -> &'static dyn NavigationValue {
+    check_index::<T>("navigation", index, T::TOTAL.navigations);
+    &NoNavigation
+}
+
+#[doc(hidden)]
+#[inline]
+pub fn no_navigation_mut<'a, T: Entity>(index: usize) -> &'a mut dyn NavigationValue {
+    check_index::<T>("navigation", index, T::TOTAL.navigations);
+    // It has no size, so this neither allocates nor leaks anything.
+    Box::leak(Box::new(NoNavigation))
+}
+
+fn check_index<T>(kind: &str, index: usize, count: usize) {
+    if index >= count {
+        panic!("'{}' has no {kind} with index {index}", crate::errors::short_name(std::any::type_name::<T>()));
+    }
+}
+
+/// The index of a property, and of nothing else; used by the derive.
+#[doc(hidden)]
+pub fn property_index<E, T>(property: MemberExpression<E, T>) -> usize {
+    property.index()
 }
 
 /// One member or a tuple of them: what `|o| (o.order_id, o.product_id)`
@@ -173,71 +418,230 @@ pub(crate) const BORROW_TIMEOUT: Duration = Duration::from_secs(1);
 /// Both return guards that release the entity when they are dropped. Keep
 /// them short: drop them before calling the context, which reports an error
 /// for an entity that stays borrowed.
-pub struct Tracked<T>(Arc<RwLock<T>>);
+///
+/// A `Tracked<Animal>` can also be a `Cat`, if that
+/// [derives](trait@Entity#inheritance) from `Animal`: see [`is`](Self::is) and
+/// [`downcast`](Self::downcast).
+pub struct Tracked<T>(Instance<T>);
 
-impl<T> Tracked<T> {
+enum Instance<T> {
+    /// Exactly a `T`.
+    Own(Arc<RwLock<T>>),
+    /// An instance of a type that derives from `T`.
+    Derived(Arc<dyn EntityCell>),
+}
+
+/// `WeakReference<T>`
+pub(crate) enum WeakTracked<T> {
+    Own(Weak<RwLock<T>>),
+    Derived(Weak<dyn EntityCell>),
+}
+
+const IS_DERIVED: &str = "only entities of derived types are kept like this";
+
+impl<T: 'static> Tracked<T> {
     /// Wraps an entity. The methods of `DbSet` do this for you.
     pub fn new(entity: T) -> Self {
-        Self(Arc::new(RwLock::new(entity)))
+        Self(Instance::Own(Arc::new(RwLock::new(entity))))
     }
 
     /// Borrows the entity for reading. Waits while another thread writes.
-    pub fn read(&self) -> RwLockReadGuard<'_, T> {
-        self.0.read_recursive()
+    pub fn read(&self) -> MappedRwLockReadGuard<'_, T> {
+        match &self.0 {
+            Instance::Own(entity) => RwLockReadGuard::map(entity.read_recursive(), |e| e),
+            Instance::Derived(entity) => downcast_guard(entity.read_as(TypeId::of::<T>())),
+        }
     }
 
     /// Borrows the entity for writing. Waits while it is borrowed, so don't
     /// call it while holding a guard of the same entity.
-    pub fn write(&self) -> RwLockWriteGuard<'_, T> {
-        self.0.write()
+    pub fn write(&self) -> MappedRwLockWriteGuard<'_, T> {
+        match &self.0 {
+            Instance::Own(entity) => RwLockWriteGuard::map(entity.write(), |e| e),
+            Instance::Derived(entity) => {
+                MappedRwLockWriteGuard::map(entity.write_as(TypeId::of::<T>()), |e| e.downcast_mut().expect(IS_DERIVED))
+            }
+        }
     }
 
     /// Like [`read`](Self::read), but fails if another guard is held for long.
-    pub(crate) fn try_read(&self) -> Result<RwLockReadGuard<'_, T>> {
-        self.0.try_read_recursive_for(BORROW_TIMEOUT).ok_or_else(borrowed::<T>)
+    pub(crate) fn try_read(&self) -> Result<MappedRwLockReadGuard<'_, T>> {
+        match &self.0 {
+            Instance::Own(entity) => {
+                let guard = entity.try_read_recursive_for(BORROW_TIMEOUT).ok_or_else(borrowed::<T>)?;
+                Ok(RwLockReadGuard::map(guard, |e| e))
+            }
+            Instance::Derived(entity) => {
+                entity.try_read_as(TypeId::of::<T>(), BORROW_TIMEOUT).map(downcast_guard).ok_or_else(borrowed::<T>)
+            }
+        }
     }
 
     /// `ReferenceEquals(a, b)`: whether both are the same instance.
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
-        Arc::ptr_eq(&a.0, &b.0)
+        a.address() == b.address()
     }
 
     /// The entity itself if nothing else refers to it: not the context, and
-    /// no clone.
+    /// no clone. An entity of a derived type isn't a `T`; use
+    /// [`downcast`](Self::downcast) first.
     pub fn try_into_inner(self) -> std::result::Result<T, Self> {
-        Arc::try_unwrap(self.0).map(RwLock::into_inner).map_err(Self)
-    }
-
-    pub(crate) fn from_arc(entity: Arc<RwLock<T>>) -> Self {
-        Self(entity)
-    }
-
-    pub(crate) fn into_arc(self) -> Arc<RwLock<T>> {
-        self.0
+        match self.0 {
+            Instance::Own(entity) => {
+                Arc::try_unwrap(entity).map(RwLock::into_inner).map_err(|e| Self(Instance::Own(e)))
+            }
+            Instance::Derived(_) => Err(self),
+        }
     }
 
     pub(crate) fn address(&self) -> usize {
-        Arc::as_ptr(&self.0).cast::<()>() as usize
+        match &self.0 {
+            Instance::Own(entity) => Arc::as_ptr(entity).cast::<()>() as usize,
+            Instance::Derived(entity) => address_of(entity),
+        }
+    }
+
+    pub(crate) fn strong_count(&self) -> usize {
+        match &self.0 {
+            Instance::Own(entity) => Arc::strong_count(entity),
+            Instance::Derived(entity) => Arc::strong_count(entity),
+        }
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakTracked<T> {
+        match &self.0 {
+            Instance::Own(entity) => WeakTracked::Own(Arc::downgrade(entity)),
+            Instance::Derived(entity) => WeakTracked::Derived(Arc::downgrade(entity)),
+        }
+    }
+
+    /// The instance as something that can only be dropped.
+    pub(crate) fn into_any(self) -> Arc<dyn Any>
+    where
+        T: 'static,
+    {
+        match self.0 {
+            Instance::Own(entity) => entity,
+            Instance::Derived(entity) => entity.into_any(),
+        }
+    }
+}
+
+fn downcast_guard<T: 'static>(guard: MappedRwLockReadGuard<'_, dyn Any>) -> MappedRwLockReadGuard<'_, T> {
+    MappedRwLockReadGuard::map(guard, |e| e.downcast_ref().expect(IS_DERIVED))
+}
+
+impl<T> WeakTracked<T> {
+    pub(crate) fn upgrade(&self) -> Option<Tracked<T>> {
+        Some(Tracked(match self {
+            Self::Own(entity) => Instance::Own(entity.upgrade()?),
+            Self::Derived(entity) => Instance::Derived(entity.upgrade()?),
+        }))
+    }
+
+    pub(crate) fn address(&self) -> usize {
+        match self {
+            Self::Own(entity) => entity.as_ptr().cast::<()>() as usize,
+            Self::Derived(entity) => entity.as_ptr().cast::<()>() as usize,
+        }
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        match self {
+            Self::Own(entity) => entity.strong_count() > 0,
+            Self::Derived(entity) => entity.strong_count() > 0,
+        }
+    }
+}
+
+impl<T> Clone for WeakTracked<T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Own(entity) => Self::Own(entity.clone()),
+            Self::Derived(entity) => Self::Derived(entity.clone()),
+        }
     }
 }
 
 impl<T: Entity> Tracked<T> {
-    pub(crate) fn as_cell(&self) -> Arc<dyn EntityCell> {
-        self.0.clone()
+    /// `animal is Cat`: whether the entity is of type `D`, or of a type that
+    /// derives from it.
+    pub fn is<D: Entity<Root = T::Root>>(&self) -> bool {
+        match &self.0 {
+            Instance::Own(_) => T::derives_from(TypeId::of::<D>()),
+            Instance::Derived(entity) => entity.derives_from(TypeId::of::<D>()),
+        }
     }
 
+    /// `animal as Cat`: the same instance as the type `D`, or `None` if it isn't
+    /// one.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{Entity, Tracked};
+    ///
+    /// #[derive(Entity, Default)]
+    /// #[derived(Cat)]
+    /// struct Animal { id: i32, name: String }
+    ///
+    /// #[derive(Entity, Default)]
+    /// struct Cat { #[base] animal: Animal, lives: i32 }
+    ///
+    /// let animal: Tracked<Animal> = Tracked::new(Cat { lives: 9, ..Default::default() }).upcast();
+    /// animal.write().name = "Tom".into();
+    /// if let Some(cat) = animal.downcast::<Cat>() {
+    ///     cat.write().lives -= 1;
+    ///     assert_eq!((cat.read().name.as_str(), cat.read().lives), ("Tom", 8));
+    /// }
+    /// ```
+    pub fn downcast<D: Entity<Root = T::Root>>(&self) -> Option<Tracked<D>> {
+        Tracked::from_cell(&self.as_cell())
+    }
+
+    /// `(Animal)cat`: the same instance as a type that `T` derives from. The
+    /// methods of a `DbSet` and of navigations do this for you.
+    pub fn upcast<B: Entity<Root = T::Root>>(self) -> Tracked<B> {
+        const {
+            let (base, derived) = (B::START.types, T::START.types);
+            assert!(base <= derived && derived < base + B::SUBTREE.types, "the entity doesn't derive from this type");
+        }
+        Tracked::from_owned_cell(self.into_cell()).expect(IS_DERIVED)
+    }
+
+    pub(crate) fn as_cell(&self) -> Arc<dyn EntityCell> {
+        self.clone().into_cell()
+    }
+
+    fn into_cell(self) -> Arc<dyn EntityCell> {
+        match self.0 {
+            Instance::Own(entity) => entity,
+            Instance::Derived(entity) => entity,
+        }
+    }
+
+    /// `None` if the entity isn't a `T`.
     pub(crate) fn from_cell(cell: &Arc<dyn EntityCell>) -> Option<Self> {
-        cell.clone().into_any().downcast::<RwLock<T>>().ok().map(Self)
+        cell.derives_from(TypeId::of::<T>()).then(|| Self::from_owned_cell(cell.clone()))?
+    }
+
+    fn from_owned_cell(cell: Arc<dyn EntityCell>) -> Option<Self> {
+        let type_id = TypeId::of::<T>();
+        if cell.entity_type_id() == type_id {
+            return cell.into_any().downcast::<RwLock<T>>().ok().map(|e| Self(Instance::Own(e)));
+        }
+        cell.derives_from(type_id).then_some(Self(Instance::Derived(cell)))
     }
 }
 
 impl<T> Clone for Tracked<T> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self(match &self.0 {
+            Instance::Own(entity) => Instance::Own(entity.clone()),
+            Instance::Derived(entity) => Instance::Derived(entity.clone()),
+        })
     }
 }
 
-impl<T> From<T> for Tracked<T> {
+impl<T: 'static> From<T> for Tracked<T> {
     fn from(entity: T) -> Self {
         Self::new(entity)
     }
@@ -249,9 +653,40 @@ impl<T> From<&Tracked<T>> for Tracked<T> {
     }
 }
 
-impl<T: fmt::Debug> fmt::Debug for Tracked<T> {
+/// What a `DbSet<T>` or a navigation takes where it needs an entity: a `T`, a
+/// [`Tracked<T>`](Tracked) or a reference to one, and the same for every type
+/// that [derives](trait@Entity#inheritance) from `T`.
+#[diagnostic::on_unimplemented(message = "`{Self}` is not an entity of the type `{T}`")]
+pub trait IntoTracked<T> {
+    /// The instance that the application and the context share.
+    fn into_tracked(self) -> Tracked<T>;
+}
+
+impl<T: Entity, D: Entity<Root = T::Root>> IntoTracked<T> for D {
+    fn into_tracked(self) -> Tracked<T> {
+        Tracked::new(self).upcast()
+    }
+}
+
+impl<T: Entity, D: Entity<Root = T::Root>> IntoTracked<T> for Tracked<D> {
+    fn into_tracked(self) -> Tracked<T> {
+        self.upcast()
+    }
+}
+
+impl<T: Entity, D: Entity<Root = T::Root>> IntoTracked<T> for &Tracked<D> {
+    fn into_tracked(self) -> Tracked<T> {
+        self.clone().upcast()
+    }
+}
+
+impl<T: fmt::Debug + 'static> fmt::Debug for Tracked<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.try_read_recursive() {
+        let entity = match &self.0 {
+            Instance::Own(entity) => entity.try_read_recursive().map(|e| RwLockReadGuard::map(e, |e| e)),
+            Instance::Derived(entity) => entity.try_read_as(TypeId::of::<T>(), Duration::ZERO).map(downcast_guard),
+        };
+        match entity {
             Some(entity) => f.debug_tuple("Tracked").field(&*entity).finish(),
             None => f.write_str("Tracked(<borrowed>)"),
         }
@@ -263,6 +698,15 @@ pub(crate) type ChangedNavigation = (usize, Vec<Arc<dyn EntityCell>>);
 
 /// A tracked entity of any type.
 pub(crate) trait EntityCell: Send + Sync {
+    /// `GetType()`
+    fn entity_type_id(&self) -> TypeId;
+    fn entity_type_name(&self) -> &'static str;
+    /// Whether the entity is of the type or of one that derives from it.
+    fn derives_from(&self, type_id: TypeId) -> bool;
+    /// Borrows the entity as a type that it derives from.
+    fn read_as(&self, type_id: TypeId) -> MappedRwLockReadGuard<'_, dyn Any>;
+    fn try_read_as(&self, type_id: TypeId, wait: Duration) -> Option<MappedRwLockReadGuard<'_, dyn Any>>;
+    fn write_as(&self, type_id: TypeId) -> MappedRwLockWriteGuard<'_, dyn Any>;
     /// The values of the first `count` properties.
     fn values(&self, count: usize) -> Result<Vec<DbValue>>;
     fn value(&self, index: usize) -> Result<DbValue>;
@@ -309,6 +753,31 @@ fn borrowed<T>() -> Exception {
 }
 
 impl<T: Entity> EntityCell for RwLock<T> {
+    fn entity_type_id(&self) -> TypeId {
+        TypeId::of::<T>()
+    }
+
+    fn entity_type_name(&self) -> &'static str {
+        crate::errors::short_name(std::any::type_name::<T>())
+    }
+
+    fn derives_from(&self, type_id: TypeId) -> bool {
+        T::derives_from(type_id)
+    }
+
+    fn read_as(&self, type_id: TypeId) -> MappedRwLockReadGuard<'_, dyn Any> {
+        RwLockReadGuard::map(self.read_recursive(), |e| e.as_type(type_id).expect(IS_DERIVED))
+    }
+
+    fn try_read_as(&self, type_id: TypeId, wait: Duration) -> Option<MappedRwLockReadGuard<'_, dyn Any>> {
+        let guard = self.try_read_recursive_for(wait)?;
+        Some(RwLockReadGuard::map(guard, |e| e.as_type(type_id).expect(IS_DERIVED)))
+    }
+
+    fn write_as(&self, type_id: TypeId) -> MappedRwLockWriteGuard<'_, dyn Any> {
+        RwLockWriteGuard::map(self.write(), |e| e.as_type_mut(type_id).expect(IS_DERIVED))
+    }
+
     fn values(&self, count: usize) -> Result<Vec<DbValue>> {
         let entity = self.try_read_recursive_for(BORROW_TIMEOUT).ok_or_else(borrowed::<T>)?;
         Ok((0..count).map(|i| entity.get_value(i)).collect())
@@ -364,22 +833,22 @@ impl<T: Entity> EntityCell for RwLock<T> {
     }
 
     fn owned_links(&self) -> Vec<Arc<dyn EntityCell>> {
-        if T::NAVIGATIONS == 0 {
+        if T::TOTAL.navigations == 0 {
             return Vec::new();
         }
         let Some(entity) = self.try_read_recursive() else { return Vec::new() };
-        (0..T::NAVIGATIONS).flat_map(|i| cells(entity.navigation(i).owned_entities())).collect()
+        (0..T::TOTAL.navigations).flat_map(|i| cells(entity.navigation(i).owned_entities())).collect()
     }
 
     fn weaken_collections(&self, targets: &HashSet<usize>) {
         if let Some(mut entity) = self.try_write() {
-            (0..T::NAVIGATIONS).for_each(|i| entity.navigation_mut(i).weaken_collection(targets));
+            (0..T::TOTAL.navigations).for_each(|i| entity.navigation_mut(i).weaken_collection(targets));
         }
     }
 
     fn weaken(&self, target: usize) -> bool {
         let Some(mut entity) = self.try_write() else { return false };
-        (0..T::NAVIGATIONS).for_each(|i| entity.navigation_mut(i).weaken(target));
+        (0..T::TOTAL.navigations).for_each(|i| entity.navigation_mut(i).weaken(target));
         true
     }
 }

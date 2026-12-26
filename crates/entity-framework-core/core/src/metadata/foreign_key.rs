@@ -1,7 +1,10 @@
 //! `IForeignKey` and `INavigation`.
 
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
+
+use super::EntityType;
 
 /// `DeleteBehavior`: what happens to the dependent entities, such as the posts
 /// of a blog, when their principal entity is deleted or the relationship to it
@@ -47,8 +50,16 @@ pub struct ForeignKey {
     pub(crate) index: usize,
     /// The position among the foreign keys of the dependent type.
     pub(crate) position: usize,
+    /// The type at the top of the dependent one's hierarchy.
     pub(crate) dependent: usize,
     pub(crate) principal: usize,
+    /// The types themselves.
+    pub(crate) dependent_type: usize,
+    pub(crate) principal_type: usize,
+    /// The types of the hierarchies that can be the dependent and the principal:
+    /// the ones above, and those that derive from them.
+    pub(crate) dependent_types: Range<usize>,
+    pub(crate) principal_types: Range<usize>,
     /// In the order of the principal key.
     pub(crate) properties: Vec<usize>,
     pub(crate) principal_properties: Vec<usize>,
@@ -64,13 +75,24 @@ impl ForeignKey {
     /// `DeclaringEntityType`: the position of the dependent type in
     /// [`Model::entity_types`](super::Model::entity_types).
     pub fn declaring_entity_type(&self) -> usize {
-        self.dependent
+        self.dependent_type
     }
 
     /// `PrincipalEntityType`: the position of the principal type in
     /// [`Model::entity_types`](super::Model::entity_types).
     pub fn principal_entity_type(&self) -> usize {
-        self.principal
+        self.principal_type
+    }
+
+    /// Whether entities of the type have the foreign key. Another type of the
+    /// hierarchy can have it.
+    pub(crate) fn has_dependent(&self, entity_type: &EntityType) -> bool {
+        entity_type.root == self.dependent && self.dependent_types.contains(&entity_type.ordinal)
+    }
+
+    /// Whether the foreign key can refer to entities of the type.
+    pub(crate) fn has_principal(&self, entity_type: &EntityType) -> bool {
+        entity_type.root == self.principal && self.principal_types.contains(&entity_type.ordinal)
     }
 
     /// `Properties`: the indexes of the properties of the dependent type, in
@@ -134,6 +156,11 @@ impl Navigation {
         self.name
     }
 
+    /// The positions in the hierarchy of the types that have the navigation.
+    pub(crate) fn owners(&self) -> &Range<usize> {
+        if self.is_on_dependent { &self.foreign_key.dependent_types } else { &self.foreign_key.principal_types }
+    }
+
     /// The position among the navigations of the type.
     pub fn index(&self) -> usize {
         self.index
@@ -157,7 +184,7 @@ impl Navigation {
     /// `TargetEntityType`: the position in
     /// [`Model::entity_types`](super::Model::entity_types).
     pub fn target_entity_type(&self) -> usize {
-        if self.is_on_dependent { self.foreign_key.principal } else { self.foreign_key.dependent }
+        if self.is_on_dependent { self.foreign_key.principal_type } else { self.foreign_key.dependent_type }
     }
 
     /// `Inverse`: the position of the navigation in the other direction among

@@ -14,7 +14,7 @@ use crate::change_tracking::EntityState;
 use crate::metadata::{EntityType, Model, Property};
 use crate::options::CoreOptions;
 use crate::property_set::PropertySet;
-use crate::query::{Aggregation, ExpressionNode, NodeRef};
+use crate::query::{Aggregation, BinaryOperator, ExpressionNode, NodeRef};
 use crate::raw_sql::FormattableSql;
 use crate::value::{DbType, DbValue, PropertyValue};
 
@@ -596,11 +596,29 @@ impl Query {
     }
 
     pub(crate) fn from_source(source: QuerySource) -> Self {
-        Self { source, key: None, operators: Vec::new(), result: QueryResultKind::Rows }
+        let condition = source.entity_type().and_then(|e| e.condition());
+        let operators = condition.map(QueryOperator::Where).into_iter().collect();
+        Self { source, key: None, operators, result: QueryResultKind::Rows }
+    }
+
+    /// Adds a condition. Consecutive ones become a single one, however many
+    /// calls they come from.
+    pub(crate) fn filter(&mut self, predicate: ExpressionNode) {
+        if let Some(QueryOperator::Where(earlier)) = self.operators.last_mut() {
+            *earlier = ExpressionNode::binary(BinaryOperator::AndAlso, earlier.clone(), predicate);
+        } else {
+            self.operators.push(QueryOperator::Where(predicate));
+        }
     }
 
     pub(crate) fn by_key(entity_type: Arc<EntityType>, key: Vec<DbValue>) -> Self {
-        Self { key: Some(key), ..Self::all(entity_type) }
+        // The context looks at the type of the row that it finds.
+        Self {
+            source: QuerySource::Table(entity_type),
+            key: Some(key),
+            operators: Vec::new(),
+            result: QueryResultKind::Rows,
+        }
     }
 
     /// The columns of the rows after all operators.
@@ -629,10 +647,10 @@ impl Query {
     }
 
     /// Whether some of the columns in it are stored as another type.
-    pub(crate) fn has_converters(&self) -> bool {
-        self.source.entity_type().is_some_and(|e| e.has_converters)
+    pub(crate) fn needs_translation(&self) -> bool {
+        self.source.entity_type().is_some_and(|e| e.has_converters || e.hierarchy.is_some())
             || self.operators.iter().any(|operator| match operator {
-                QueryOperator::Join { inner, .. } => inner.has_converters(),
+                QueryOperator::Join { inner, .. } => inner.needs_translation(),
                 _ => false,
             })
     }
@@ -727,7 +745,7 @@ pub struct UpdateEntry {
     pub(crate) original: Vec<DbValue>,
     pub(crate) modified: PropertySet,
     pub(crate) temporary: PropertySet,
-    pub(crate) replaced: Option<Vec<DbValue>>,
+    pub(crate) replaced: Option<(Arc<EntityType>, Vec<DbValue>)>,
     pub(crate) principals: Vec<PrincipalValue>,
     /// What providers get if some properties are stored as another type. The
     /// lists above always have the values of the properties.
@@ -828,7 +846,7 @@ impl UpdateEntry {
         let stored = StoredValues {
             current: convert(&self.current, &is_written)?,
             original: convert(&self.original, &|p| !is_insert && is_condition(p))?,
-            replaced: self.replaced.as_ref().map(|values| convert(values, &is_condition)).transpose()?,
+            replaced: self.replaced.as_ref().map(|(_, values)| convert(values, &is_condition)).transpose()?,
         };
         self.stored = Some(Box::new(stored));
         Ok(())
@@ -851,6 +869,9 @@ impl UpdateEntry {
     pub fn is_store_generated(&self, property: &Property) -> bool {
         if self.principals.iter().any(|v| v.property == property.index) {
             return false;
+        }
+        if !self.entity_type.has_property(property) {
+            return false; // the column is null
         }
         match self.state {
             EntityState::Added => {
@@ -876,8 +897,15 @@ impl UpdateEntry {
     pub fn replaced_values(&self) -> Option<&[DbValue]> {
         match &self.stored {
             Some(stored) => stored.replaced.as_deref(),
-            None => self.replaced.as_deref(),
+            None => self.replaced.as_ref().map(|(_, values)| &**values),
         }
+    }
+
+    /// The type of the entity that the row has been, which is this one's or
+    /// another one of its hierarchy: an added entity can
+    /// [replace](Self::replaced_values) a deleted one.
+    pub fn original_entity_type(&self) -> &Arc<EntityType> {
+        self.replaced.as_ref().map_or(&self.entity_type, |(entity_type, _)| entity_type)
     }
 }
 

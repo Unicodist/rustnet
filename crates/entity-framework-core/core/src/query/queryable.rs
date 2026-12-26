@@ -1,5 +1,6 @@
 //! `IQueryable`
 
+use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -8,12 +9,12 @@ use rustnet_collections::List;
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
-use super::element::{NoTracking, Projection, QueryElement, QueryResult, QueryTrackingBehavior, TrackAll};
+use super::element::{NoTracking, Projection, QueryElement, QueryResult, QueryTrackingBehavior, TrackAll, is_type};
 use super::enumerable::AsyncEnumerable;
 use super::expression::Expression;
 use super::grouping::Grouping;
 use super::include::IncludeRoot;
-use super::node::{BinaryOperator, ExpressionNode, UnaryOperator};
+use super::node::{ExpressionNode, UnaryOperator};
 use super::values::{OrderedValue, SummableValue};
 use crate::context::ContextInner;
 use crate::entity::Entity;
@@ -98,6 +99,37 @@ impl<T: Entity, M> Queryable<T, M> {
 
     pub(crate) fn entity_type(&self) -> Arc<EntityType> {
         self.context.model().find_entity_type::<T>().expect("the query has elements of this type").clone()
+    }
+}
+
+impl<T: Entity, M> Queryable<T, M> {
+    /// `OfType<Cat>()`: the entities of one type, or of a type that derives from
+    /// it, in a query for the type that it derives from.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # #[derive(Entity, Default)]
+    /// # #[derived(Cat, Dog)]
+    /// # struct Animal { id: i32, name: String }
+    /// # #[derive(Entity, Default)]
+    /// # struct Cat { #[base] animal: Animal, lives: i32 }
+    /// # #[derive(Entity, Default)]
+    /// # struct Dog { #[base] animal: Animal, breed: String }
+    /// fn careful(animals: &Queryable<Animal>) -> Queryable<Cat> {
+    ///     animals.where_(|a| a.name.starts_with("M")).of_type::<Cat>().where_(|c| c.lives.gt(1))
+    /// }
+    /// ```
+    ///
+    /// See [inheritance](trait@Entity#inheritance).
+    pub fn of_type<D: Entity<Root = T::Root>>(&self) -> Queryable<D, M> {
+        const {
+            let (base, derived) = (T::START.types, D::START.types);
+            assert!(base <= derived && derived < base + T::SUBTREE.types, "the type doesn't derive from the other one");
+        }
+        if TypeId::of::<D>() == TypeId::of::<T>() {
+            return self.with_types();
+        }
+        self.filter(is_type::<T, D>(0).into_node()).with_types()
     }
 }
 
@@ -263,12 +295,7 @@ impl<T: QueryElement, M> Queryable<T, M> {
     pub(crate) fn filter(&self, predicate: ExpressionNode) -> Self {
         let mut query = self.query.clone();
         let predicate = query.hoist_aggregates(predicate);
-        // One condition, however many calls it comes from.
-        if let Some(QueryOperator::Where(earlier)) = query.operators.last_mut() {
-            *earlier = ExpressionNode::binary(BinaryOperator::AndAlso, earlier.clone(), predicate);
-        } else {
-            query.operators.push(QueryOperator::Where(predicate));
-        }
+        query.filter(predicate);
         self.with(query)
     }
 

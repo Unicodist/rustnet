@@ -39,7 +39,9 @@ mod sql;
         timestamp,
         foreign_key,
         inverse_property,
-        delete_behavior
+        delete_behavior,
+        base,
+        derived
     )
 )]
 pub fn derive_entity(input: TokenStream) -> TokenStream {
@@ -97,6 +99,9 @@ fn crate_path(input: &DeriveInput, attribute: &str) -> syn::Result<Path> {
     let mut path: Option<Path> = None;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident(attribute)) {
         attr.parse_nested_meta(|meta| {
+            if attribute == "entity" && meta.path.is_ident("abstract") {
+                return Ok(());
+            }
             if !meta.path.is_ident("crate") {
                 return Err(meta.error("expected `crate = path`"));
             }

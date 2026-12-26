@@ -197,6 +197,16 @@ impl ContextInner {
         let translated = query.translated()?;
         let mut rows = self.database.query(&translated.query, token).await?;
         translated.rows.convert(&mut rows)?;
+        // A row with the key can be of another type in the hierarchy.
+        if let (Some(_), Some(entity_type)) = (&query.key, query.source.entity_type()) {
+            let mut found = Vec::with_capacity(rows.len());
+            for mut row in rows {
+                if entity_type.is_met_by(&mut row)? {
+                    found.push(row);
+                }
+            }
+            return Ok(found);
+        }
         Ok(rows)
     }
 
@@ -342,7 +352,7 @@ impl DbContext {
     }
 
     fn new_entry<T: Entity>(&self, entity: Tracked<T>) -> Result<EntityEntry<T>> {
-        let entity_type = self.inner.entity_type::<T>()?.clone();
+        let entity_type = self.inner.model.type_of(&*entity.as_cell(), self.inner.entity_type::<T>()?).clone();
         Ok(EntityEntry { context: self.inner.clone(), entity_type, entity })
     }
 

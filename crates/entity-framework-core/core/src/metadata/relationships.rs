@@ -16,6 +16,9 @@ use crate::navigation::{Collection, NavigationExpression, Reference};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct End {
     entity: usize,
+    /// The position of the type in its hierarchy. For an end with a navigation,
+    /// it is the type that declares it.
+    ordinal: usize,
     navigation: Option<usize>,
 }
 
@@ -50,8 +53,26 @@ pub(super) struct Relationship {
 }
 
 impl End {
+    fn new(entities: &[EntityDraft], (entity, ordinal): (usize, usize), navigation: Option<usize>) -> Self {
+        let declaring = navigation.map(|n| entities[entity].declaring_type_of_navigation(n));
+        Self { entity, ordinal: declaring.unwrap_or(ordinal), navigation }
+    }
+
     pub(super) fn entity(self) -> usize {
         self.entity
+    }
+
+    pub(super) fn ordinal(self) -> usize {
+        self.ordinal
+    }
+
+    /// The entity type, with its position in the hierarchy.
+    fn entity_type(self) -> (usize, usize) {
+        (self.entity, self.ordinal)
+    }
+
+    fn type_name(self, entities: &[EntityDraft]) -> &'static str {
+        entities[self.entity].types[self.ordinal].name
     }
 
     pub(super) fn navigation(self) -> Option<usize> {
@@ -64,7 +85,7 @@ impl End {
 
     /// `Blog.posts`, or `Blog` without a navigation.
     fn describe(self, entities: &[EntityDraft]) -> String {
-        let name = entities[self.entity].definition.name;
+        let name = self.type_name(entities);
         self.definition(entities).map_or_else(|| name.to_owned(), |n| format!("{name}.{}", n.name))
     }
 }
@@ -105,16 +126,36 @@ pub(super) fn discover(
     let mut free: Vec<End> = Vec::new();
     for (entity, draft) in entities.iter().enumerate() {
         for navigation in 0..draft.definition.navigations.len() {
-            let end = End { entity, navigation: Some(navigation) };
+            let end = End::new(entities, (entity, 0), Some(navigation));
             if !drafts.iter().any(|d| d.ends.contains(&end)) {
                 free.push(end);
             }
         }
     }
-    let target = |end: End| -> usize {
+    let target = |end: End| -> (usize, usize) {
         let target = end.definition(entities).expect("the end has a navigation").target;
-        entities.iter().position(|e| e.type_id == target).expect("the types of navigations are part of the model")
+        let find = |(entity, draft): (usize, &EntityDraft)| {
+            draft.types.iter().position(|t| t.type_id == target).map(|ordinal| (entity, ordinal))
+        };
+        entities.iter().enumerate().find_map(find).expect("the types of navigations are part of the model")
     };
+
+    // A type has the navigations of its base type, but other types have them too.
+    for draft in &drafts {
+        for (end, other) in [(draft.ends[0], draft.ends[1]), (draft.ends[1], draft.ends[0])] {
+            if end.navigation.is_some() && other.navigation.is_some() && target(end) != other.entity_type() {
+                let expected = other.type_name(entities);
+                return Err(Exception::invalid_operation(format!(
+                    "The navigations '{}' and '{}' cannot be the two ends of a relationship, because '{0}' refers to \
+                     '{}' and not to '{expected}', which declares '{1}'. Declare both navigations with the types that \
+                     the relationship is between, or configure them as two relationships.",
+                    end.describe(entities),
+                    other.describe(entities),
+                    entities[target(end).0].types[target(end).1].name,
+                )));
+            }
+        }
+    }
 
     // `[InverseProperty]`
     for end in free.clone() {
@@ -123,17 +164,17 @@ pub(super) fn discover(
             continue; // both ends name each other
         }
         let other = target(end);
-        let position = entities[other].definition.navigations.iter().position(|n| n.name == name);
-        let inverse = End { entity: other, navigation: position };
-        if position.is_none() || inverse == end || target(inverse) != end.entity || !free.contains(&inverse) {
+        let position = entities[other.0].find_navigation(other.1, name);
+        let inverse = End::new(entities, other, position);
+        if position.is_none() || inverse == end || target(inverse) != end.entity_type() || !free.contains(&inverse) {
             // CoreStrings.InvalidNavigationWithInverseProperty
             return Err(Exception::invalid_operation(format!(
                 "The '#[inverse_property]' attribute on '{}' is not valid. The property '{name}' is not a valid \
                  navigation on the related type '{}'. Ensure that the property exists, is a navigation to '{}' and \
                  isn't part of another relationship.",
                 end.describe(entities),
-                entities[other].definition.name,
-                entities[end.entity].definition.name
+                entities[other.0].types[other.1].name,
+                end.type_name(entities)
             )));
         }
         free.retain(|e| *e != end && *e != inverse);
@@ -142,12 +183,12 @@ pub(super) fn discover(
 
     // `RelationshipDiscoveryConvention`
     while let Some(&end) = free.first() {
-        let (from, to) = (end.entity, target(end));
+        let (from, to) = (end.entity_type(), target(end));
         let (there, back): (Vec<End>, Vec<End>) = free
             .iter()
             .copied()
-            .filter(|e| (e.entity, target(*e)) == (from, to) || (e.entity, target(*e)) == (to, from))
-            .partition(|e| e.entity == from);
+            .filter(|e| [(from, to), (to, from)].contains(&(e.entity_type(), target(*e))))
+            .partition(|e| e.entity_type() == from);
         let is_collection = |e: &End| e.definition(entities).is_some_and(|n| n.is_collection);
         let pair = match (&there[..], &back[..]) {
             // A type that refers to itself, such as `manager` and `reports`.
@@ -164,7 +205,7 @@ pub(super) fn discover(
                      configure the relationship with 'has_one' or 'has_many' in 'on_model_creating', or ignore the \
                      field with '#[not_mapped]'.",
                     end.describe(entities),
-                    entities[to].definition.name
+                    entities[to.0].types[to.1].name
                 )));
             }
         };
@@ -208,7 +249,7 @@ fn by_navigations(
     entities: &[EntityDraft],
     first: End,
     second: Option<End>,
-    target: impl Fn(End) -> usize,
+    target: impl Fn(End) -> (usize, usize),
 ) -> Result<RelationshipDraft> {
     let is_collection = |e: End| e.definition(entities).is_some_and(|n| n.is_collection);
     let draft = |ends, is_directed, is_unique| RelationshipDraft {
@@ -218,7 +259,7 @@ fn by_navigations(
         settings: Settings::default(),
     };
     let Some(second) = second else {
-        let other = End { entity: target(first), navigation: None };
+        let other = End::new(entities, target(first), None);
         return Ok(draft(if is_collection(first) { [first, other] } else { [other, first] }, true, false));
     };
     match (is_collection(first), is_collection(second)) {
@@ -240,22 +281,23 @@ fn names(entities: &[EntityDraft], entity: usize, properties: &[usize]) -> Strin
 }
 
 /// The properties with these names, if the type has them all.
-fn find_properties(entity: &EntityDraft, names: &[&'static str]) -> Option<Vec<usize>> {
-    names.iter().map(|name| entity.definition.properties.iter().position(|p| p.name == *name)).collect()
+fn find_properties(entities: &[EntityDraft], end: End, names: &[&'static str]) -> Option<Vec<usize>> {
+    names.iter().map(|name| entities[end.entity].find_property(end.ordinal, |p| p.name == *name)).collect()
 }
 
 /// `ForeignKeyPropertyDiscoveryConvention`: the properties of `dependent` that
 /// are named after its navigation or the principal type.
 fn find_by_name(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End, principal: End) -> Found {
     let normalize = |name: &str| name.replace('_', "").to_lowercase();
-    let properties = &entities[dependent.entity].definition.properties;
+    let dependent_type = &entities[dependent.entity];
+    let properties = &dependent_type.definition.properties;
     let principal_type = &entities[principal.entity].definition;
     let key = &keys[principal.entity];
-    let find = |name: String| properties.iter().position(|p| normalize(p.name) == name);
+    let find = |name: String| dependent_type.find_property(dependent.ordinal, |p| normalize(p.name) == name);
 
     let mut prefixes: Vec<String> = Vec::new();
     prefixes.extend(dependent.definition(entities).map(|n| normalize(n.name)));
-    prefixes.push(normalize(principal_type.name));
+    prefixes.push(normalize(principal.type_name(entities)));
     let is_own_key = |found: &[usize]| {
         let own = &keys[dependent.entity];
         !own.is_empty() && own.iter().all(|p| found.contains(p))
@@ -297,7 +339,6 @@ enum Found {
 fn finish(entities: &[EntityDraft], keys: &[Vec<usize>], draft: RelationshipDraft) -> Result<(Relationship, bool)> {
     let RelationshipDraft { ends: [mut principal, mut dependent], mut is_directed, is_unique, mut settings } = draft;
     let navigations: Vec<_> = [principal, dependent].iter().filter_map(|e| e.definition(entities)).cloned().collect();
-    let type_name = |entity: usize| entities[entity].definition.name;
 
     // `[ForeignKey]`
     let attribute = navigations.iter().find(|n| !n.foreign_key.is_empty()).map(|n| &n.foreign_key);
@@ -306,20 +347,20 @@ fn finish(entities: &[EntityDraft], keys: &[Vec<usize>], draft: RelationshipDraf
             // The property names tell which type is the dependent one. If both
             // have them, it is the one with the attribute.
             let has_attribute = |e: End| e.definition(entities).is_some_and(|n| !n.foreign_key.is_empty());
-            let has_properties = |e: End| find_properties(&entities[e.entity], attribute).is_some();
+            let has_properties = |e: End| find_properties(entities, e, attribute).is_some();
             let rank = |e: End| (has_properties(e), has_attribute(e));
             if rank(principal) > rank(dependent) {
                 (principal, dependent) = (dependent, principal);
             }
             is_directed = true;
         }
-        settings.foreign_key = Some(find_properties(&entities[dependent.entity], attribute).ok_or_else(|| {
+        settings.foreign_key = Some(find_properties(entities, dependent, attribute).ok_or_else(|| {
             // CoreStrings.InvalidPropertyListOnNavigation
             Exception::invalid_operation(format!(
                 "There was an error processing '#[foreign_key({})]': the entity type '{}' doesn't have all of these \
                  properties.",
                 attribute.join(", "),
-                type_name(dependent.entity)
+                dependent.type_name(entities)
             ))
         })?);
     }
@@ -371,7 +412,7 @@ fn finish(entities: &[EntityDraft], keys: &[Vec<usize>], draft: RelationshipDraf
                  types, see https://go.microsoft.com/fwlink/?linkid=2141943.",
                 end.describe(entities),
                 other.describe(entities),
-                type_name(end.entity)
+                end.type_name(entities)
             )));
         }
     }
@@ -398,7 +439,7 @@ fn no_foreign_key(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End,
     let principal_type = &entities[principal.entity].definition;
     let prefix = match dependent.definition(entities) {
         Some(navigation) => navigation.name.to_owned(),
-        None => snake_case(principal_type.name),
+        None => snake_case(principal.type_name(entities)),
     };
     let key = keys[principal.entity].iter().map(|p| &principal_type.properties[*p]);
     let suggestions: Vec<_> = key
@@ -414,7 +455,7 @@ fn no_foreign_key(entities: &[EntityDraft], keys: &[Vec<usize>], dependent: End,
         principal.describe(entities),
         dependent.describe(entities),
         suggestions.join(", "),
-        entities[dependent.entity].definition.name
+        dependent.type_name(entities)
     ))
 }
 
@@ -455,9 +496,9 @@ fn check_types(
         "{problem} {} on entity type '{}' do not match those of the principal key {} on entity type '{}'. Provide \
          properties that use the same types in the same order.",
         names(entities, dependent.entity, properties),
-        entities[dependent.entity].definition.name,
+        dependent.type_name(entities),
         names(entities, principal.entity, key),
-        entities[principal.entity].definition.name
+        principal.type_name(entities)
     )))
 }
 
@@ -469,14 +510,14 @@ fn check_types(
 pub struct ReferenceNavigationBuilder<'a, T, P> {
     model: &'a mut ModelBuilder,
     end: End,
-    other: usize,
+    other: (usize, usize),
     _types: PhantomData<fn() -> (T, P)>,
 }
 
 impl<'a, T: Entity, P: Entity> ReferenceNavigationBuilder<'a, T, P> {
-    pub(super) fn new(model: &'a mut ModelBuilder, entity: usize, navigation: Option<usize>) -> Self {
+    pub(super) fn new(model: &'a mut ModelBuilder, entity: (usize, usize), navigation: Option<usize>) -> Self {
         let other = model.entity_index::<P>();
-        Self { model, end: End { entity, navigation }, other, _types: PhantomData }
+        Self { end: End::new(&model.entities, entity, navigation), model, other, _types: PhantomData }
     }
 
     /// `WithMany(b => b.Posts)`: a one-to-many relationship. `T` has the
@@ -495,7 +536,7 @@ impl<'a, T: Entity, P: Entity> ReferenceNavigationBuilder<'a, T, P> {
     }
 
     fn many(self, navigation: Option<usize>) -> RelationshipBuilder<'a, P, T> {
-        let ends = [End { entity: self.other, navigation }, self.end];
+        let ends = [End::new(&self.model.entities, self.other, navigation), self.end];
         RelationshipBuilder { draft: self.model.relationship(ends, true, false), _types: PhantomData }
     }
 
@@ -516,7 +557,7 @@ impl<'a, T: Entity, P: Entity> ReferenceNavigationBuilder<'a, T, P> {
     }
 
     fn one(self, navigation: Option<usize>) -> OneToOneBuilder<'a, T, P> {
-        let ends = [self.end, End { entity: self.other, navigation }];
+        let ends = [self.end, End::new(&self.model.entities, self.other, navigation)];
         OneToOneBuilder { draft: self.model.relationship(ends, false, true), first: self.end, _types: PhantomData }
     }
 }
@@ -529,14 +570,14 @@ impl<'a, T: Entity, P: Entity> ReferenceNavigationBuilder<'a, T, P> {
 pub struct CollectionNavigationBuilder<'a, T, D> {
     model: &'a mut ModelBuilder,
     end: End,
-    other: usize,
+    other: (usize, usize),
     _types: PhantomData<fn() -> (T, D)>,
 }
 
 impl<'a, T: Entity, D: Entity> CollectionNavigationBuilder<'a, T, D> {
-    pub(super) fn new(model: &'a mut ModelBuilder, entity: usize, navigation: Option<usize>) -> Self {
+    pub(super) fn new(model: &'a mut ModelBuilder, entity: (usize, usize), navigation: Option<usize>) -> Self {
         let other = model.entity_index::<D>();
-        Self { model, end: End { entity, navigation }, other, _types: PhantomData }
+        Self { end: End::new(&model.entities, entity, navigation), model, other, _types: PhantomData }
     }
 
     /// `WithOne(p => p.Blog)`: a one-to-many relationship. `D` has the foreign
@@ -555,7 +596,7 @@ impl<'a, T: Entity, D: Entity> CollectionNavigationBuilder<'a, T, D> {
     }
 
     fn one(self, navigation: Option<usize>) -> RelationshipBuilder<'a, T, D> {
-        let ends = [self.end, End { entity: self.other, navigation }];
+        let ends = [self.end, End::new(&self.model.entities, self.other, navigation)];
         RelationshipBuilder { draft: self.model.relationship(ends, true, false), _types: PhantomData }
     }
 }

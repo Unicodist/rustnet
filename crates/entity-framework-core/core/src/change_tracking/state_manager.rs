@@ -81,7 +81,7 @@ impl Entry {
     }
 
     pub(crate) fn current_values(&self) -> Result<Vec<DbValue>> {
-        let mut values = self.entity.values(self.entity_type.properties.len())?;
+        let mut values = self.entity_type.values_of(&*self.entity)?;
         for (index, value) in &self.temporary {
             // Unless the application has set one.
             if self.entity_type.properties[*index].is_unset(&values[*index]) {
@@ -163,9 +163,9 @@ impl StateManager {
         self.entries.get(&id)
     }
 
-    /// The tracked entity with a key.
+    /// The tracked entity with a key. It can be of another type of the hierarchy.
     pub(crate) fn find_by_key(&self, entity_type: &EntityType, key: Key) -> Option<&Entry> {
-        self.entries.get(self.identity_map.get(&(entity_type.index, key))?)
+        self.entries.get(self.identity_map.get(&(entity_type.root, key))?)
     }
 
     /// Everything that is tracked. As in .NET, a deleted entry whose key an
@@ -365,7 +365,7 @@ impl StateManager {
             let entry = self.entries.get_mut(&id).expect("by_address refers to entries");
             entry.links.is_cascaded = false;
             let key = entry.key.clone();
-            let outcome = self.cascade(entity_type, &key, false);
+            let outcome = self.cascade(entity_type, &key, None, false);
             return self.flush_links().and(outcome);
         }
         if is_unchanged || old == EntityState::Deleted {
@@ -406,9 +406,23 @@ impl StateManager {
                 entity_type.name
             )));
         }
-        let mut original = entity.values(entity_type.properties.len())?;
+        if entity_type.is_abstract() {
+            return Err(Exception::invalid_operation(format!(
+                "Unable to track an instance of type '{}' because the type is abstract. Only entities of the types that \
+                 derive from it can be saved.",
+                entity_type.name
+            )));
+        }
+        let mut original = entity_type.values_of(&*entity)?;
         let mut temporary = Vec::new();
         let mut generated = Vec::new();
+        if let Some((index, value)) = entity_type.mapped_discriminator() {
+            if entity_type.properties[index].is_unset(&original[index]) && original[index] != *value {
+                original[index] = value.clone();
+                generated.push((index, value.clone()));
+            }
+            entity_type.check_discriminator(&original)?;
+        }
         for property in entity_type.key_properties() {
             let index = property.index;
             let from_principal = inherited.iter().find(|(i, ..)| state == EntityState::Added && *i == index);
@@ -472,7 +486,7 @@ impl StateManager {
             return Err(null_key(entity_type, property));
         }
         let key = Key::of(entity_type, &row);
-        if let Some(id) = self.identity_map.get(&(entity_type.index, key.clone())) {
+        if let Some(id) = self.identity_map.get(&(entity_type.root, key.clone())) {
             return Ok(self.entries[id].entity.clone());
         }
         let entity = new_entity(&row)?;
@@ -499,7 +513,7 @@ impl StateManager {
     /// stands for the row itself, so it can only take the place of a deleted
     /// one.
     fn check_identity(&self, entity_type: &EntityType, key: &Key, state: EntityState) -> Result<()> {
-        if let Some(id) = self.identity_map.get(&(entity_type.index, key.clone())) {
+        if let Some(id) = self.identity_map.get(&(entity_type.root, key.clone())) {
             let existing = &self.entries[id];
             let is_free = match state {
                 EntityState::Added => existing.state == EntityState::Deleted,
@@ -518,7 +532,7 @@ impl StateManager {
         let id = self.next_id;
         self.next_id += 1;
         self.by_address.insert(address_of(&entry.entity), id);
-        let slot = (entry.entity_type.index, entry.key.clone());
+        let slot = (entry.entity_type.root, entry.key.clone());
         if matches!(entry.state, EntityState::Unchanged | EntityState::Modified) {
             // The entity stands for the row, so a deleted one is forgotten.
             if let Some(&deleted) = self.identity_map.get(&slot) {
@@ -561,7 +575,7 @@ impl StateManager {
                 property.model_type.type_name()
             )));
         }
-        Ok((self.temporary_value(entity_type, property, (entity_type.index, property.index))?, true))
+        Ok((self.temporary_value(entity_type, property, (entity_type.root, property.index))?, true))
     }
 
     /// The value for a part of a key that refers to an entity which isn't known
@@ -628,7 +642,7 @@ impl StateManager {
         self.leave_relationships(id);
         let Some(entry) = self.entries.remove(&id) else { return };
         self.by_address.remove(&address_of(&entry.entity));
-        let slot = (entry.entity_type.index, entry.key);
+        let slot = (entry.entity_type.root, entry.key);
         if let Some(other) = entry.shared {
             self.entries.get_mut(&other).expect("shared refers to entries").shared = None;
             self.identity_map.insert(slot, other);
@@ -796,7 +810,7 @@ impl StateManager {
     /// must follow. The id stays.
     fn leave_key(&mut self, id: u64) {
         let entry = self.entries.get_mut(&id).expect("called with ids of entries");
-        let slot = (entry.entity_type.index, entry.key.clone());
+        let slot = (entry.entity_type.root, entry.key.clone());
         if let Some(other) = entry.shared.take() {
             self.entries.get_mut(&other).expect("shared refers to entries").shared = None;
             self.identity_map.insert(slot, other);
@@ -817,7 +831,7 @@ impl StateManager {
             entry.original[*index] = key.values()[position].clone();
         }
         entry.key = key.clone();
-        if let Some(other) = self.identity_map.insert((entry.entity_type.index, key), id) {
+        if let Some(other) = self.identity_map.insert((entry.entity_type.root, key), id) {
             entry.shared = Some(other);
             self.entries.get_mut(&other).expect("identity_map refers to entries").shared = Some(id);
         }
@@ -838,7 +852,11 @@ impl StateManager {
                     // A deleted entity is identified by what was read; its
                     // current values don't matter.
                     EntityState::Deleted => (*id, entry.original.clone()),
-                    EntityState::Added => (*id, entry.current_values()?),
+                    EntityState::Added => {
+                        let current = entry.current_values()?;
+                        entry.entity_type.check_discriminator(&current)?;
+                        (*id, current)
+                    }
                     _ => (*id, entry.values_with_key()?),
                 });
             }
@@ -872,7 +890,10 @@ impl StateManager {
                 original: entry.original.clone(),
                 modified: entry.modified.clone(),
                 temporary: temporary.chain(not_accepted).collect(),
-                replaced: entry.shared.map(|other| self.entries[&other].original.clone()),
+                replaced: entry.shared.map(|other| {
+                    let other = &self.entries[&other];
+                    (other.entity_type.clone(), other.original.clone())
+                }),
                 current,
                 principals: Vec::new(),
                 stored: None,
@@ -997,7 +1018,7 @@ impl StateManager {
             // One whose key couldn't follow that of its principal is gone.
             let Some(entry) = self.entries.get(&id) else { continue };
             let entity_type = entry.entity_type.clone();
-            let occupant = self.identity_map.get(&(entity_type.index, key.clone()));
+            let occupant = self.identity_map.get(&(entity_type.root, key.clone()));
             if occupant.is_some_and(|other| self.entries[other].state != EntityState::Deleted) {
                 let conflict = identity_conflict(&entity_type, self.sensitive.then(|| key.values()));
                 outcome = Err(Exception::invalid_operation(format!(
@@ -1156,6 +1177,14 @@ pub(super) fn detect_entry_changes(entry: &mut Entry) -> Result<()> {
     for index in changed.iter() {
         if entry.entity_type.key_set.contains(index) {
             return Err(key_read_only(&entry.entity_type, &entry.entity_type.properties[index]));
+        }
+        if entry.entity_type.mapped_discriminator().is_some_and(|(discriminator, _)| discriminator == index) {
+            // CoreStrings.PropertyReadOnlyAfterSave
+            return Err(Exception::invalid_operation(format!(
+                "The property '{}.{}' is defined as read-only after it has been saved, but its value has been modified \
+                 or marked as modified.",
+                entry.entity_type.name, entry.entity_type.properties[index].name
+            )));
         }
         // Values that the database computes aren't written.
         if entry.state != EntityState::Deleted && entry.entity_type.updatable.contains(index) {

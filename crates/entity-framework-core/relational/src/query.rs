@@ -97,6 +97,24 @@ struct Column {
     table_alias: Option<String>,
 }
 
+impl Column {
+    /// For a property that no entity of the query has.
+    fn missing() -> Self {
+        Self {
+            sql: SqlExpression::raw("NULL"),
+            name: None,
+            can_be_undefined: false,
+            is_computed: true,
+            column_type: None,
+            table_alias: None,
+        }
+    }
+
+    fn is_missing(&self) -> bool {
+        self.sql.is_same(&SqlExpression::raw("NULL"))
+    }
+}
+
 #[derive(Clone)]
 struct SqlOrdering {
     /// An error only matters if the order does.
@@ -266,15 +284,22 @@ impl<'a> QueryTranslator<'a> {
 
     /// The SQL of the application as it is, or `None` for a table.
     fn raw_query(&self, source: &QuerySource) -> Result<Option<DbCommand>> {
-        let (names, sql): (Vec<Arc<str>>, _) = match source {
+        let (columns, sql): (Vec<(Arc<str>, DbType)>, _) = match source {
             QuerySource::EntitySql(entity_type, sql) => {
-                let properties = entity_type.properties().iter();
-                (properties.map(|p| self.provider.column_name(entity_type, p).into()).collect(), sql)
+                let columns = entity_type.properties().iter().map(|property| {
+                    // The context doesn't look at a property without a column, so
+                    // it can have any other one.
+                    let column = Some(property).filter(|p| entity_type.is_read(p));
+                    let column = column.or_else(|| entity_type.discriminator_property()).unwrap_or(property);
+                    (self.provider.column_name(entity_type, column).into(), column.db_type())
+                });
+                (columns.collect(), sql)
             }
-            QuerySource::ColumnSql(columns, sql) => (columns.iter().map(|c| c.name.into()).collect(), sql),
+            QuerySource::ColumnSql(columns, sql) => (columns.iter().map(|c| (c.name.into(), c.db_type)).collect(), sql),
             _ => return Ok(None),
         };
-        let columns = source.columns().iter().map(|c| c.db_type).collect();
+        let (names, columns): (Vec<_>, Vec<_>) = columns.into_iter().unzip();
+        let columns = columns.into();
         Ok(Some(DbCommand { columns, column_names: Some(names.into()), ..raw_command(sql, self.provider)? }))
     }
 
@@ -436,6 +461,11 @@ impl<'a> QueryTranslator<'a> {
         let delimited_alias = self.delimit(&alias);
         let columns = infos.iter().enumerate().map(|(index, info)| {
             let property = info.property();
+            if let (Some(entity_type), Some(property)) = (entity_type, property) {
+                if !entity_type.is_read(property) {
+                    return Ok(Column::missing());
+                }
+            }
             let (name, delimited_name) = match (source, entity_type, table, property) {
                 (_, Some(entity_type), Some(table), Some(property)) => {
                     (self.provider.column_name(entity_type, property), table.columns[index].clone())
@@ -504,7 +534,8 @@ impl<'a> QueryTranslator<'a> {
             QueryOperator::GroupBy { keys, aggregations } => {
                 let keys = keys.iter().map(|k| self.computed_column(k, &select.row));
                 let mut columns = keys.collect::<Result<Vec<_>>>()?;
-                select.group_by = columns.iter().map(|c| c.sql.clone()).collect();
+                // Databases don't accept a constant here.
+                select.group_by = columns.iter().filter(|c| !c.is_missing()).map(|c| c.sql.clone()).collect();
                 for aggregation in aggregations {
                     columns.push(self.aggregation(aggregation, &select.row)?);
                 }
@@ -518,7 +549,8 @@ impl<'a> QueryTranslator<'a> {
                     inner.orderings.clear();
                 }
                 // Something computed isn't null where a row is missing.
-                let is_direct = *kind != JoinKind::Left || inner.row.columns.iter().all(|c| c.name.is_some());
+                let is_direct =
+                    *kind != JoinKind::Left || inner.row.columns.iter().all(|c| c.name.is_some() || c.is_missing());
                 if !inner.is_table() || !is_direct {
                     inner = self.push_down(inner);
                 }

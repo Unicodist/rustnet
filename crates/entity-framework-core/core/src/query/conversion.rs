@@ -2,7 +2,8 @@
 //!
 //! The expressions of an application are about the values of the properties. A
 //! provider gets a query about the values that are stored: a constant that is
-//! compared with a converted column is converted too. The values that come back
+//! compared with a converted column is converted too, and the type of an entity
+//! is a condition on the discriminator column. The values that come back
 //! are converted here as well, so no provider needs to know of converters.
 
 use std::borrow::Cow;
@@ -74,11 +75,34 @@ struct Columns {
 
 /// Converts the rows that a query returns.
 #[derive(Default)]
-pub(crate) struct RowConverter(Vec<(usize, Converted)>);
+pub(crate) struct RowConverter(Vec<RowConversion>);
+
+struct RowConversion {
+    column: usize,
+    converted: Converted,
+    /// The first column of the entity, if only some types of its hierarchy have
+    /// the property. Another type can store something else in the column.
+    entity: Option<usize>,
+}
 
 impl RowConverter {
-    fn new(converted: Vec<Option<Converted>>) -> Self {
-        Self(converted.into_iter().enumerate().filter_map(|(index, c)| Some((index, c?))).collect())
+    fn new(columns: Columns) -> Self {
+        let Columns { columns, converted } = columns;
+        let conversions = converted.into_iter().enumerate().filter_map(|(column, converted)| {
+            let converted = converted?;
+            let hierarchy = converted.entity_type.hierarchy.as_ref();
+            let hierarchy = hierarchy.filter(|h| !h.types[0].members.contains(converted.property));
+            let entity = hierarchy.zip(column.checked_sub(converted.property)).and_then(|(hierarchy, first)| {
+                let (discriminator, _) = columns.get(first..)?.get(hierarchy.discriminator)?.property.as_ref()?;
+                let is_whole = first + discriminator.properties.len() <= columns.len();
+                (is_whole && discriminator.root == converted.entity_type.root).then_some(first)
+            });
+            Some(RowConversion { column, converted, entity })
+        });
+        let mut conversions: Vec<_> = conversions.collect();
+        // Those that need the type of the row come after its discriminator.
+        conversions.sort_by_key(|c| c.entity.is_some());
+        Self(conversions)
     }
 
     /// Turns the stored values into those of the properties.
@@ -87,14 +111,21 @@ impl RowConverter {
             return Ok(());
         }
         for row in rows {
-            for (index, converted) in &self.0 {
+            for RowConversion { column, converted, entity } in &self.0 {
+                let Converted { converter, entity_type, property } = converted;
+                if let Some(entity) = entity.and_then(|first| row.get_mut(first..first + entity_type.properties.len()))
+                {
+                    if !entity_type.is_property_of_row(*property, entity)? {
+                        entity[*property] = DbValue::Null;
+                        continue;
+                    }
+                }
                 // A row that is too short is reported when it is taken apart.
-                let Some(value) = row.get_mut(*index) else { continue };
+                let Some(value) = row.get_mut(*column) else { continue };
                 let stored = std::mem::replace(value, DbValue::Null);
-                *value = converted
-                    .converter
+                *value = converter
                     .convert_from_provider(stored)
-                    .map_err(|e| conversion_error(e, converted.entity_type.name, converted.name()))?;
+                    .map_err(|e| conversion_error(e, entity_type.name, converted.name()))?;
             }
         }
         Ok(())
@@ -122,19 +153,20 @@ impl Query {
     /// The query for the provider, and what to do with its rows.
     pub(crate) fn translated(&self) -> Result<TranslatedQuery<'_>> {
         let query = self.balanced()?;
-        if !query.has_converters() {
+        if !query.needs_translation() {
             return Ok(TranslatedQuery { query, rows: RowConverter::default() });
         }
         let mut query = query.into_owned();
         let columns = translate(&mut query)?;
-        let converted = match &mut query.result {
-            QueryResultKind::Rows => columns.converted,
-            QueryResultKind::Any | QueryResultKind::Count => Vec::new(),
+        let columns = match &mut query.result {
+            QueryResultKind::Rows => columns,
+            QueryResultKind::Any | QueryResultKind::Count => Columns { columns: Vec::new(), converted: Vec::new() },
             QueryResultKind::Aggregate { aggregate, selector, db_type } => {
-                vec![columns.aggregate(*aggregate, selector, db_type)?]
+                let converted = vec![columns.aggregate(*aggregate, selector, db_type)?];
+                Columns { columns: Vec::new(), converted }
             }
         };
-        Ok(TranslatedQuery { query: Cow::Owned(query), rows: RowConverter::new(converted) })
+        Ok(TranslatedQuery { query: Cow::Owned(query), rows: RowConverter::new(columns) })
     }
 }
 
@@ -144,7 +176,7 @@ pub(super) fn translate_setters<'a>(
     query: &mut Query,
     setters: impl IntoIterator<Item = (&'a Arc<EntityType>, usize, &'a mut ExpressionNode)>,
 ) -> Result<()> {
-    if !query.has_converters() {
+    if !query.needs_translation() {
         return Ok(());
     }
     let columns = translate(query)?;
@@ -324,6 +356,12 @@ impl Columns {
                     None => self.store(node, node.clone(), target),
                 }
             }
+            ExpressionNode::Unary(UnaryOperator::IsType(type_id), operand) => {
+                let ExpressionNode::Property(column) = &**operand else { return Err(type_not_known()) };
+                let entity_type = self.columns[*column].property.as_ref().map(|(entity_type, _)| entity_type);
+                let condition = entity_type.and_then(|e| e.is_type(*type_id, *column));
+                self.convert(&condition.ok_or_else(type_not_known)?, target)
+            }
             _ => self.store(node, self.convert_operands(node)?, target),
         }
     }
@@ -423,6 +461,13 @@ fn or_null(node: &ExpressionNode, is_nullable: bool, value: ExpressionNode, db_t
     }
     let is_null = ExpressionNode::unary(UnaryOperator::IsNull, node.clone());
     ExpressionNode::conditional(is_null, ExpressionNode::Constant(DbValue::Null, db_type), value)
+}
+
+fn type_not_known() -> Exception {
+    Exception::invalid_operation(
+        "The query could not be translated, because the type of an entity is only known while the query has all of its \
+         columns.",
+    )
 }
 
 fn not_translated(converted: &Converted, other: Option<&Converted>) -> Exception {

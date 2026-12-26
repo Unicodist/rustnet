@@ -3,7 +3,11 @@
 
 use std::any::TypeId;
 
+use rustnet_system::Result;
+
+use crate::entity::{DerivedEntity, Entity, Tracked};
 use crate::metadata::{IndexDefinition, NavigationDefinition, ValueGenerated};
+use crate::navigation::AnyTracked;
 use crate::value::{DbType, DbValue, PropertyValue};
 
 /// The description of an entity type by its attributes. `#[derive(Entity)]`
@@ -15,9 +19,33 @@ pub struct EntityDefinition {
     pub(crate) table: Option<&'static str>,
     pub(crate) schema: Option<&'static str>,
     pub(crate) is_keyless: bool,
+    pub(crate) is_abstract: bool,
     pub(crate) properties: Vec<PropertyDefinition>,
     pub(crate) navigations: Vec<NavigationDefinition>,
     pub(crate) indexes: Vec<IndexDefinition>,
+    /// The types that derive directly from this one.
+    pub(crate) derived: Vec<TypeDefinition>,
+}
+
+/// A Rust type of an entity.
+#[derive(Debug, Clone)]
+pub(crate) struct TypeDefinition {
+    pub(crate) type_id: TypeId,
+    pub(crate) full_name: &'static str,
+    /// Creates an entity from the values of its properties.
+    pub(crate) create: fn(&[DbValue]) -> Result<AnyTracked>,
+    pub(crate) definition: fn() -> EntityDefinition,
+}
+
+impl TypeDefinition {
+    pub(crate) fn new<T: Entity>() -> Self {
+        Self {
+            type_id: TypeId::of::<T>(),
+            full_name: std::any::type_name::<T>(),
+            create: |values| Ok(AnyTracked(Tracked::new(T::from_values(values)?).as_cell())),
+            definition: T::definition,
+        }
+    }
 }
 
 impl EntityDefinition {
@@ -28,9 +56,11 @@ impl EntityDefinition {
             table: None,
             schema: None,
             is_keyless: false,
+            is_abstract: false,
             properties,
             navigations: Vec::new(),
             indexes: Vec::new(),
+            derived: Vec::new(),
         }
     }
 
@@ -61,6 +91,19 @@ impl EntityDefinition {
     /// `[Keyless]`
     pub fn keyless(mut self) -> Self {
         self.is_keyless = true;
+        self
+    }
+
+    /// `abstract class`: there are only entities of the derived types.
+    pub fn is_abstract(mut self) -> Self {
+        self.is_abstract = true;
+        self
+    }
+
+    /// `D` derives from the type `T` that this describes.
+    #[doc(hidden)]
+    pub fn derived<T: Entity, D: DerivedEntity<Base = T>>(mut self) -> Self {
+        self.derived.push(TypeDefinition::new::<D>());
         self
     }
 }

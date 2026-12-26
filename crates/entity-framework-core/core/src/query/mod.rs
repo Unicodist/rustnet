@@ -16,7 +16,7 @@ mod values;
 
 pub(crate) use element::Data;
 #[doc(hidden)]
-pub use element::{Layout, Rows, entity_layout};
+pub use element::{Layout, Rows, as_type, entity_layout, is_type};
 pub use element::{
     NoTracking, Optional, OptionalExpressions, Projection, QueryElement, QueryResult, QueryTrackingBehavior,
     SqlQueryResult, TrackAll,

@@ -9,10 +9,11 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 use rustnet_system::{Exception, Result};
 
-use crate::entity::{Entity, conversion_error};
-use crate::metadata::{ForeignKey, Index, Navigation};
+use crate::entity::{Entity, EntityCell, conversion_error};
+use crate::metadata::{ForeignKey, Hierarchy, Index, Navigation};
 use crate::navigation::AnyTracked;
 use crate::property_set::PropertySet;
+use crate::query::ExpressionNode;
 use crate::value::{self, DbType, DbValue};
 use crate::value_conversion::AnyValueConverter;
 
@@ -88,7 +89,8 @@ impl Model {
         Ok(downcast(self.annotations.write().entry(TypeId::of::<T>()).or_insert(value)))
     }
 
-    /// `GetEntityTypes()`
+    /// `GetEntityTypes()`. Types that derive from others come after all that
+    /// don't.
     pub fn entity_types(&self) -> &[Arc<EntityType>] {
         &self.entity_types
     }
@@ -100,18 +102,53 @@ impl Model {
 
     /// `FindEntityType(typeof(T))`
     pub fn find_entity_type<T: Entity>(&self) -> Option<&Arc<EntityType>> {
-        self.by_type.get(&TypeId::of::<T>()).map(|i| &self.entity_types[*i])
+        self.by_type_id(TypeId::of::<T>())
+    }
+
+    fn by_type_id(&self, type_id: TypeId) -> Option<&Arc<EntityType>> {
+        self.by_type.get(&type_id).map(|i| &self.entity_types[*i])
+    }
+
+    /// The type of an entity that is known to be of `entity_type`, or of a type
+    /// that derives from it.
+    pub(crate) fn type_of<'a>(
+        &'a self,
+        entity: &dyn EntityCell,
+        entity_type: &'a Arc<EntityType>,
+    ) -> &'a Arc<EntityType> {
+        if entity_type.hierarchy.is_none() || entity_type.type_id == entity.entity_type_id() {
+            return entity_type;
+        }
+        self.by_type_id(entity.entity_type_id()).expect("a model has all types of a hierarchy")
     }
 }
 
 /// `IEntityType`: an entity type and its mapping.
-#[derive(Debug)]
+///
+/// All types of an [inheritance](trait@Entity#inheritance) hierarchy have the
+/// same table and the same lists of [properties](Self::properties),
+/// [navigations](Self::navigations) and [foreign keys](Self::foreign_keys), so
+/// that one row fits all of them. [`has_property`](Self::has_property) says which
+/// properties belong to the type itself.
+#[derive(Debug, Clone)]
 pub struct EntityType {
     pub(crate) name: &'static str,
     pub(crate) full_name: &'static str,
     pub(crate) type_id: TypeId,
+    /// The position in the model of the type at the top of the hierarchy, which
+    /// has the key and the table.
+    pub(crate) root: usize,
     /// The position in the model.
-    pub(crate) index: usize,
+    pub(crate) position: usize,
+    /// None for a type without inheritance.
+    pub(crate) hierarchy: Option<Arc<Hierarchy>>,
+    /// The position in the hierarchy.
+    pub(crate) ordinal: usize,
+    pub(crate) base_type: Option<usize>,
+    /// The properties that the type declares or inherits.
+    pub(crate) members: PropertySet,
+    /// Those with the ones of all types that derive from it.
+    pub(crate) readable: PropertySet,
     /// Creates an entity from the values of its properties.
     pub(crate) create: fn(&[DbValue]) -> Result<AnyTracked>,
     pub(crate) table_name: String,
@@ -131,6 +168,8 @@ pub struct EntityType {
     pub(crate) indexes: Vec<Index>,
     /// Whether a property is stored as another type.
     pub(crate) has_converters: bool,
+    /// Whether a type of the hierarchy is part of a relationship.
+    pub(crate) has_relationships: bool,
 }
 
 impl EntityType {
@@ -146,7 +185,63 @@ impl EntityType {
 
     /// The position in [`Model::entity_types`].
     pub fn index(&self) -> usize {
-        self.index
+        self.position
+    }
+
+    /// `BaseType`: the position of the type that this one derives from in
+    /// [`Model::entity_types`].
+    pub fn base_type(&self) -> Option<usize> {
+        self.base_type
+    }
+
+    /// `GetRootType()`: the position of the type at the top of the hierarchy, or
+    /// of this type. Its table has the entities of all types of the hierarchy.
+    pub fn root_type(&self) -> usize {
+        self.root
+    }
+
+    /// `GetRootType().Name`: the [full name](Self::full_name) of the type at the
+    /// top of the hierarchy, or of this type.
+    pub fn root_type_name(&self) -> &str {
+        self.hierarchy.as_ref().map_or(self.full_name, |h| h.root_name)
+    }
+
+    /// `GetDerivedTypes()`: the positions of the types that derive from this
+    /// one, directly or not.
+    pub fn derived_types(&self) -> impl Iterator<Item = usize> + '_ {
+        let derived = self.hierarchy.iter().flat_map(|h| &h.types[h.derived_inclusive(self.ordinal)]);
+        derived.skip(1).map(|t| t.position)
+    }
+
+    /// `IsAbstract()`: whether all entities are of a type that derives from this
+    /// one.
+    pub fn is_abstract(&self) -> bool {
+        self.hierarchy.as_ref().is_some_and(|h| h.types[self.ordinal].value.is_none())
+    }
+
+    /// `FindDiscriminatorProperty()`: the property that says of which type of the
+    /// hierarchy a row is.
+    pub fn discriminator_property(&self) -> Option<&Property> {
+        self.hierarchy.as_ref().map(|h| &self.properties[h.discriminator])
+    }
+
+    /// `GetDiscriminatorValue()`: what the discriminator is for entities of this
+    /// type, as the property has it.
+    pub fn discriminator_value(&self) -> Option<&DbValue> {
+        self.hierarchy.as_ref()?.types[self.ordinal].value.as_ref()
+    }
+
+    /// Whether the property belongs to the type, or to one that it derives from.
+    /// The other ones are those of other types in the same hierarchy; entities of
+    /// this type have no value for them, and their columns are null.
+    pub fn has_property(&self, property: &Property) -> bool {
+        self.members.contains(property.index)
+    }
+
+    /// Whether a query for the type needs the column: it belongs to the type
+    /// itself, or to one that derives from it.
+    pub fn is_read(&self, property: &Property) -> bool {
+        self.readable.contains(property.index)
     }
 
     /// `GetTableName()`, or `GetViewName()` for a [view](Self::is_view).
@@ -166,14 +261,15 @@ impl EntityType {
     }
 
     /// `GetProperties()`, in the order of their indexes. Rows and value lists
-    /// have the same order.
+    /// have the same order. In a hierarchy, these are the properties of all types;
+    /// see [`has_property`](Self::has_property).
     pub fn properties(&self) -> &[Property] {
         &self.properties
     }
 
-    /// `FindProperty(name)`
+    /// `FindProperty(name)`: a property that the type declares or inherits.
     pub fn find_property(&self, name: &str) -> Option<&Property> {
-        self.properties.iter().find(|p| p.name == name)
+        self.properties.iter().find(|p| p.name == name && self.has_property(p))
     }
 
     /// `FindPrimaryKey() == null`: whether the type has no key, so that its
@@ -189,7 +285,7 @@ impl EntityType {
     }
 
     /// `GetForeignKeys()`: the relationships in which this is the dependent
-    /// type.
+    /// type, or another one of its hierarchy.
     pub fn foreign_keys(&self) -> &[Arc<ForeignKey>] {
         &self.foreign_keys
     }
@@ -205,9 +301,61 @@ impl EntityType {
         &self.navigations
     }
 
-    /// `FindNavigation(name)`
+    /// `FindNavigation(name)`: a navigation that the type declares or inherits.
     pub fn find_navigation(&self, name: &str) -> Option<&Navigation> {
-        self.navigations.iter().find(|n| n.name == name)
+        self.navigations.iter().find(|n| n.name == name && self.has_navigation(n))
+    }
+
+    /// Whether the navigation belongs to the type, and not to another one of the
+    /// hierarchy.
+    pub(crate) fn has_navigation(&self, navigation: &Navigation) -> bool {
+        navigation.owners().contains(&self.ordinal)
+    }
+
+    /// The foreign keys that refer to this type, but not to `other`, which has
+    /// the same key.
+    pub(crate) fn referencing_foreign_keys_without(
+        &self,
+        other: Option<&Arc<EntityType>>,
+    ) -> impl Iterator<Item = &Arc<ForeignKey>> {
+        self.referencing_foreign_keys.iter().filter(move |fk| !other.is_some_and(|other| fk.has_principal(other)))
+    }
+
+    /// The foreign keys that entities of this type have. Another type of the
+    /// hierarchy can have more.
+    pub(crate) fn own_foreign_keys(&self) -> impl Iterator<Item = &Arc<ForeignKey>> {
+        self.foreign_keys.iter().filter(|fk| fk.has_dependent(self))
+    }
+
+    /// The values of an entity, in the order of the properties.
+    pub(crate) fn values_of(&self, entity: &dyn EntityCell) -> Result<Vec<DbValue>> {
+        let mut values = entity.values(self.properties.len())?;
+        // The one that says of which type it is, if no field has it.
+        if let Some(hierarchy) = self.hierarchy.as_ref().filter(|h| !h.is_mapped) {
+            if let Some(value) = &hierarchy.types[self.ordinal].value {
+                values[hierarchy.discriminator] = value.clone();
+            }
+        }
+        Ok(values)
+    }
+
+    /// If an entity has its discriminator in a field: the position and the only
+    /// value that it can have.
+    pub(crate) fn mapped_discriminator(&self) -> Option<(usize, &DbValue)> {
+        let hierarchy = self.hierarchy.as_ref().filter(|h| h.is_mapped)?;
+        Some((hierarchy.discriminator, hierarchy.types[self.ordinal].value.as_ref()?))
+    }
+
+    /// Fails if a new entity says that it is of another type.
+    pub(crate) fn check_discriminator(&self, values: &[DbValue]) -> Result<()> {
+        match self.mapped_discriminator() {
+            Some((index, expected)) if values[index] != *expected => Err(Exception::invalid_operation(format!(
+                "The discriminator property '{0}.{1}' of an entity of type '{0}' has the value '{2}', but it must be \
+                 '{expected}'. Leave it at its default value to have it set when the entity is added.",
+                self.name, self.properties[index].name, values[index]
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// `GetIndexes()`: those that were configured, and one for every foreign key
@@ -218,7 +366,71 @@ impl EntityType {
 
     /// Whether the type is part of a relationship.
     pub(crate) fn has_relationships(&self) -> bool {
-        !self.foreign_keys.is_empty() || !self.referencing_foreign_keys.is_empty()
+        self.has_relationships
+    }
+
+    /// The condition that a row of the table is an entity of this type, or of one
+    /// that derives from it. `None` if all are.
+    pub(crate) fn condition(&self) -> Option<ExpressionNode> {
+        let hierarchy = self.hierarchy.as_ref().filter(|h| h.has_other_rows(self.ordinal))?;
+        let discriminator = &self.properties[hierarchy.discriminator];
+        Some(hierarchy.is_type(self.ordinal, discriminator.index, discriminator.model_type))
+    }
+
+    /// Whether [`condition`](Self::condition) is true for a row.
+    pub(crate) fn is_met_by(&self, row: &mut [DbValue]) -> Result<bool> {
+        match self.hierarchy.as_ref().filter(|h| h.has_other_rows(self.ordinal)) {
+            Some(hierarchy) => Ok(self.ordinal_of(hierarchy, row)?.is_some()),
+            None => Ok(true),
+        }
+    }
+
+    fn ordinal_of(&self, hierarchy: &Hierarchy, row: &mut [DbValue]) -> Result<Option<usize>> {
+        let discriminator = &mut row[hierarchy.discriminator];
+        if discriminator.is_null() {
+            return Ok(None);
+        }
+        self.normalize(hierarchy.discriminator, discriminator)?;
+        Ok(hierarchy.find(self.ordinal, discriminator))
+    }
+
+    /// Whether the entity in a row has the property. The discriminator must have
+    /// its own value already, and not the stored one.
+    pub(crate) fn is_property_of_row(&self, property: usize, row: &mut [DbValue]) -> Result<bool> {
+        let Some(hierarchy) = &self.hierarchy else { return Ok(true) };
+        let ordinal = self.ordinal_of(hierarchy, row)?;
+        Ok(ordinal.is_some_and(|o| hierarchy.types[o].members.contains(property)))
+    }
+
+    /// Normalizes the values of a row, and returns the position in the hierarchy
+    /// of the type that it is of.
+    pub(crate) fn normalize_row(&self, row: &mut [DbValue]) -> Result<usize> {
+        let Some(hierarchy) = &self.hierarchy else {
+            row.iter_mut().enumerate().try_for_each(|(index, value)| self.normalize(index, value))?;
+            return Ok(0);
+        };
+        let Some(ordinal) = self.ordinal_of(hierarchy, row)? else {
+            return Err(hierarchy.unknown_type(self.ordinal, &row[hierarchy.discriminator]));
+        };
+        let members = &hierarchy.types[ordinal].members;
+        for (index, value) in row.iter_mut().enumerate() {
+            match members.contains(index) {
+                true => self.normalize(index, value)?,
+                // Another type can use the same column.
+                false => *value = DbValue::Null,
+            }
+        }
+        Ok(ordinal)
+    }
+
+    /// The condition that the entity whose discriminator would be in the last
+    /// one of its columns, at `column`, is of a type of the same hierarchy.
+    pub(crate) fn is_type(&self, type_id: TypeId, column: usize) -> Option<ExpressionNode> {
+        let hierarchy = self.hierarchy.as_ref()?;
+        let ordinal = hierarchy.types.iter().position(|t| t.type_id == type_id)?;
+        let discriminator = &self.properties[hierarchy.discriminator];
+        let column = column + 1 + discriminator.index - self.properties.len();
+        Some(hierarchy.is_type(ordinal, column, discriminator.model_type))
     }
 
     /// Checks that a value has the type of its property. Databases with fewer
@@ -303,6 +515,9 @@ pub struct Property {
     pub(crate) sentinel: Option<DbValue>,
     /// `PropertyValue::unset_value`
     pub(crate) unset_value: fn() -> Option<DbValue>,
+    /// What a discriminator is for rows that are older than the column, as it is
+    /// stored.
+    pub(crate) value_of_rows: Option<DbValue>,
 }
 
 impl Property {
@@ -425,11 +640,15 @@ impl Property {
 
     /// What rows that exist already can get, as it is stored, when the column is
     /// added: the default of the type, such as `0` or the first variant of an
-    /// enum. `None` if it can't be stored, or not be read again.
+    /// enum. For a discriminator, it is the value of the first type that isn't
+    /// abstract. `None` if it can't be stored, or not be read again.
     ///
     /// It calls the functions of the converter, which may not expect a value that
     /// the application doesn't use. So a panic in them means `None`, too.
     pub fn default_for_rows(&self) -> Option<DbValue> {
+        if self.value_of_rows.is_some() {
+            return self.value_of_rows.clone();
+        }
         let value = (self.unset_value)()?;
         let Some(converter) = &self.converter else { return Some(value) };
         let convert = || {
