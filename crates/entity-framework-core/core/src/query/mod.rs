@@ -1,6 +1,7 @@
 //! `System.Linq.Expressions` and `IQueryable`: queries as data, which a
 //! provider translates or evaluates.
 
+mod conversion;
 mod element;
 mod enumerable;
 mod execute;

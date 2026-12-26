@@ -174,9 +174,9 @@ impl<T: Entity> DbSet<T> {
                 exists = false;
                 continue;
             }
-            match convert_key(value, property.db_type()) {
+            match convert_key(value, property.model_type) {
                 Ok(value) => converted.push(value),
-                Err(value) if value.as_integer().is_some() && property.db_type().is_integer() => exists = false,
+                Err(value) if value.as_integer().is_some() && property.model_type.is_integer() => exists = false,
                 Err(value) => {
                     return Err(Exception::argument(
                         "key",

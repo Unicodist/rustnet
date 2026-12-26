@@ -1,10 +1,13 @@
 //! `Microsoft.EntityFrameworkCore.Migrations.Operations`: what a migration
 //! does, and the parts of a table that the operations are about.
 
+use std::sync::Arc;
+
 use rustnet_entity_framework_core::metadata::{DeleteBehavior, Property};
 use rustnet_entity_framework_core::{DbType, DbValue};
 
 use crate::migrations::database_model::mentions_column;
+use crate::storage::IRelationalProvider;
 
 /// The name of a table, with its schema if it isn't in the default one. A text
 /// is the name of a table in the default schema.
@@ -79,6 +82,19 @@ pub struct DatabaseColumn {
     pub collation: Option<String>,
     /// Whether the database numbers the rows with this column.
     pub is_identity: bool,
+    /// What the column is for, if it comes from a model.
+    pub(crate) property: MappedProperty,
+}
+
+/// The property of a column. It isn't part of the definition, so it makes no
+/// difference when columns are compared.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MappedProperty(Option<Arc<Property>>);
+
+impl PartialEq for MappedProperty {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl DatabaseColumn {
@@ -98,12 +114,25 @@ impl DatabaseColumn {
             is_stored: false,
             collation: None,
             is_identity: false,
+            property: MappedProperty::default(),
         }
     }
 
     /// Whether the database computes the column with the column `name`.
     pub fn uses_column(&self, name: &str) -> bool {
         self.computed_column_sql.as_ref().is_some_and(|sql| mentions_column(sql, name))
+    }
+
+    /// The value for the rows that exist when the column is added, or `None` if
+    /// nobody knows one. A property that is stored in another way has its own.
+    pub(crate) fn default_for_rows(&self, provider: &dyn IRelationalProvider) -> Option<DbValue> {
+        if let Some(property) = &self.property.0 {
+            let value = property.default_for_rows()?;
+            if value != self.db_type.default_value() {
+                return Some(value);
+            }
+        }
+        provider.default_for_rows(self)
     }
 
     /// The column that the model gives to a property.
@@ -115,6 +144,7 @@ impl DatabaseColumn {
             scale: property.scale(),
             default_value: property.default_value().filter(|v| !v.is_null()).cloned(),
             default_value_sql: property.default_value_sql().map(str::to_owned),
+            property: MappedProperty(Some(Arc::new(property.clone()))),
             ..Self::new(property.column_name(), property.db_type(), property.is_nullable())
         }
     }

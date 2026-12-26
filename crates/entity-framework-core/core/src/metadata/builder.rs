@@ -14,8 +14,9 @@ use crate::metadata::{
     PropertyDefinition, ReferenceNavigationBuilder, ValueGenerated,
 };
 use crate::navigation::{AnyTracked, Collection, NavigationExpression, Reference};
-use crate::query::MemberExpression;
+use crate::query::{MemberExpression, NonNullable, Nullability};
 use crate::value::{DbType, DbValue, IntoPropertyValue, PropertyValue};
+use crate::value_conversion::{AnyValueConverter, ConvertTo, ValueConverter};
 
 /// `ModelBuilder`: configures the entity types of a context. The context's
 /// `on_model_creating` gets it after the attributes of the types are applied,
@@ -52,6 +53,8 @@ use crate::value::{DbType, DbValue, IntoPropertyValue, PropertyValue};
 pub struct ModelBuilder {
     entities: Vec<EntityDraft>,
     pub(super) relationships: Vec<RelationshipDraft>,
+    /// What applies to all properties of a type.
+    types: Vec<(TypeId, PropertyDraft)>,
 }
 
 #[derive(Debug)]
@@ -84,6 +87,34 @@ struct PropertyDraft {
     default_value: Option<DbValue>,
     default_value_sql: Option<String>,
     sentinel: Option<DbValue>,
+    converter: Option<AnyValueConverter>,
+    /// Whether the converter is the one of the type, so that a foreign key can
+    /// still take that of its key.
+    is_converter_of_type: bool,
+    is_column_type_of_type: bool,
+}
+
+impl PropertyDraft {
+    /// Takes what isn't set from the configuration of the type.
+    fn inherit(&mut self, other: &Self) {
+        // The column type would win over what the property says itself.
+        let has_own_type = self.column_type.is_some()
+            || self.converter.is_some()
+            || self.precision.is_some()
+            || self.max_length.is_some();
+        if !has_own_type {
+            self.column_type.clone_from(&other.column_type);
+            self.is_column_type_of_type = true;
+        }
+        if self.precision.is_none() {
+            (self.precision, self.scale) = (other.precision, other.scale);
+        }
+        self.max_length = self.max_length.or(other.max_length);
+        if self.converter.is_none() {
+            self.converter.clone_from(&other.converter);
+            self.is_converter_of_type = true;
+        }
+    }
 }
 
 impl ModelBuilder {
@@ -103,6 +134,43 @@ impl ModelBuilder {
     pub fn entity_with<T: Entity>(&mut self, configure: impl FnOnce(&mut EntityTypeBuilder<'_, T>)) -> &mut Self {
         configure(&mut self.entity::<T>());
         self
+    }
+
+    /// `configurationBuilder.Properties<P>()` in `ConfigureConventions`:
+    /// configures all properties of a type, also those that are an `Option` of
+    /// it, in all entities. What is said about a single property with
+    /// [`property`](EntityTypeBuilder::property) wins over it, and it wins over
+    /// attributes that say the same thing. A property with its own conversion, length or precision
+    /// doesn't take the column type.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{DbType, Entity, ModelBuilder, PropertyValue};
+    /// use rustnet_system::Decimal;
+    ///
+    /// #[derive(PropertyValue)]
+    /// enum Status { Open, Closed }
+    ///
+    /// #[derive(Entity)]
+    /// struct Order { id: i32, status: Status, total: Decimal }
+    ///
+    /// let mut model = ModelBuilder::new();
+    /// model.entity::<Order>();
+    /// model.properties::<Status>().have_conversion::<String>().have_max_length(20);
+    /// model.properties::<Decimal>().have_precision_and_scale(18, 2);
+    /// let model = model.finalize_model()?;
+    /// let order = model.find_entity_type::<Order>().unwrap();
+    /// assert_eq!(order.find_property("status").unwrap().db_type(), DbType::String);
+    /// # assert_eq!(order.find_property("status").unwrap().max_length(), Some(20));
+    /// # assert_eq!(order.find_property("total").unwrap().scale(), Some(2));
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    pub fn properties<P: NonNullable>(&mut self) -> PropertiesConfigurationBuilder<'_, P> {
+        let type_id = TypeId::of::<P>();
+        let index = self.types.iter().position(|(id, _)| *id == type_id).unwrap_or_else(|| {
+            self.types.push((type_id, PropertyDraft::default()));
+            self.types.len() - 1
+        });
+        PropertiesConfigurationBuilder { draft: &mut self.types[index].1, _property: PhantomData }
     }
 
     /// Adds the type of a `DbSet`, which gives the table its name.
@@ -141,6 +209,13 @@ impl ModelBuilder {
     /// `FinalizeModel()`: applies the conventions, checks the configuration
     /// and returns the model.
     pub fn finalize_model(mut self) -> Result<Model> {
+        for entity in &mut self.entities {
+            for (definition, draft) in entity.definition.properties.iter().zip(&mut entity.properties) {
+                if let Some((_, of_type)) = self.types.iter().find(|(id, _)| *id == definition.value_type) {
+                    draft.inherit(of_type);
+                }
+            }
+        }
         let keys = self.entities.iter().map(EntityDraft::find_key).collect::<Result<Vec<_>>>()?;
         let relationships = relationships::discover(&self.entities, &keys, self.relationships)?;
         let mut is_foreign_key: Vec<_> =
@@ -152,6 +227,7 @@ impl ModelBuilder {
             }
             configure_nullability(&mut self.entities[entity], &keys[entity], relationship)?;
         }
+        inherit_converters(&mut self.entities, &keys, &relationships)?;
         let mut entity_types = Vec::with_capacity(self.entities.len());
         let drafts = self.entities.into_iter().zip(keys).zip(is_foreign_key);
         let mut navigations = Vec::with_capacity(drafts.len());
@@ -228,6 +304,67 @@ impl ModelBuilder {
     }
 }
 
+/// `GetValueConverter()` of a foreign key is the one of the key that it refers
+/// to, unless it has its own.
+fn inherit_converters(entities: &mut [EntityDraft], keys: &[Vec<usize>], relationships: &[Relationship]) -> Result<()> {
+    let pairs: Vec<_> = relationships
+        .iter()
+        .flat_map(|relationship| {
+            let (dependent, principal) = (relationship.dependent.entity(), relationship.principal.entity());
+            let properties = relationship.properties.iter().zip(&keys[principal]);
+            properties.map(move |(property, key)| ((dependent, *property), (principal, *key)))
+        })
+        .collect();
+    // A key can be a foreign key itself, so go on while something changes.
+    let mut is_changed = true;
+    while std::mem::take(&mut is_changed) {
+        for ((dependent, property), (principal, key)) in &pairs {
+            let types = |entity: usize, property: usize| entities[entity].definition.properties[property].value_type;
+            let converter = entities[*principal].properties[*key].converter.clone();
+            let has_same_type = types(*dependent, *property) == types(*principal, *key);
+            let draft = &mut entities[*dependent].properties[*property];
+            let has_own = draft.converter.is_some() && !draft.is_converter_of_type;
+            if has_own || !has_same_type || converter.is_none() || draft.converter == converter {
+                continue;
+            }
+            draft.converter = converter;
+            // Not again, so that this ends if it refers to several keys.
+            draft.is_converter_of_type = false;
+            // It is for the values of the other converter.
+            if std::mem::take(&mut draft.is_column_type_of_type) {
+                draft.column_type = None;
+            }
+            is_changed = true;
+        }
+    }
+    for ((dependent, property), (principal, key)) in pairs {
+        let converter = |entity: usize, property: usize| &entities[entity].properties[property].converter;
+        // With the same stored type, the rows would be written, but not found.
+        let is_same = converter(dependent, property) == converter(principal, key)
+            && entities[dependent].stored_type(property) == entities[principal].stored_type(key);
+        if !is_same {
+            let name = |entity: usize, property: usize| {
+                let definition = &entities[entity].definition;
+                format!("{}.{}", definition.name, definition.properties[property].name)
+            };
+            let describe = |entity: usize, property: usize| match converter(entity, property) {
+                Some(converter) => format!("with the {converter:?}"),
+                None => "without a converter".to_owned(),
+            };
+            return Err(Exception::invalid_operation(format!(
+                "The foreign key property '{}' is stored {}, but the key property '{}' that it refers to is stored \
+                 {}. Give both the same type and configure only the conversion of the key, or use the same \
+                 `ValueConverter` for both.",
+                name(dependent, property),
+                describe(dependent, property),
+                name(principal, key),
+                describe(principal, key)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// `IsRequired` of a relationship is about its properties.
 fn configure_nullability(entity: &mut EntityDraft, key: &[usize], relationship: &Relationship) -> Result<()> {
     let Some(is_required) = relationship.is_required else { return Ok(()) };
@@ -252,6 +389,12 @@ fn configure_nullability(entity: &mut EntityDraft, key: &[usize], relationship: 
 }
 
 impl EntityDraft {
+    /// The type of the column.
+    fn stored_type(&self, property: usize) -> DbType {
+        let converter = &self.properties[property].converter;
+        converter.as_ref().map_or(self.definition.properties[property].db_type, AnyValueConverter::provider_type)
+    }
+
     fn finish(self, index: usize, key: Vec<usize>, is_foreign_key: &[bool]) -> Result<EntityType> {
         let name = self.definition.name;
         let mut properties = Vec::with_capacity(self.properties.len());
@@ -277,6 +420,7 @@ impl EntityDraft {
                 .filter(|p| !p.is_key && !p.value_generated.for_update())
                 .map(|p| p.index)
                 .collect(),
+            has_converters: properties.iter().any(|p| p.converter.is_some()),
             properties,
             key,
             foreign_keys: Vec::new(),
@@ -335,6 +479,7 @@ impl PropertyDraft {
     ) -> Result<Property> {
         let is_key = key.contains(&index);
         let name = definition.name;
+        let stored_type = self.converter.as_ref().map_or(definition.db_type, AnyValueConverter::provider_type);
         if self.is_required == Some(false) {
             if !definition.type_is_nullable {
                 return Err(Exception::invalid_operation(format!(
@@ -357,8 +502,14 @@ impl PropertyDraft {
         let generated_by_convention = is_key
             && !is_foreign_key
             && key.len() == 1
-            && (definition.db_type == DbType::Guid
-                || (definition.db_type.is_integer() && definition.db_type != DbType::Byte));
+            && !definition.is_enum
+            && match definition.db_type {
+                // The context generates it.
+                DbType::Guid => true,
+                DbType::Byte => false,
+                // The database does.
+                db_type => db_type.is_integer() && stored_type.is_integer(),
+            };
         // RelationalValueGenerationConvention: the database has a value.
         let has_default = self.default_value.is_some() || self.default_value_sql.is_some();
         let is_generated = generated_by_convention || has_default;
@@ -366,11 +517,13 @@ impl PropertyDraft {
         let is_required = self.is_required.unwrap_or(definition.is_required);
         // With `true` as the default, `false` is the value that someone has set.
         let is_true = self.default_value == Some(DbValue::Boolean(true)) && !definition.type_is_nullable;
-        let sentinel = self.sentinel.or_else(|| is_true.then_some(DbValue::Boolean(true)));
-        Ok(Property {
+        let sentinel =
+            self.sentinel.or_else(|| is_true.then_some(DbValue::Boolean(true))).or_else(|| definition.sentinel.clone());
+        let mut property = Property {
             name,
             index,
-            db_type: definition.db_type,
+            model_type: definition.db_type,
+            converter: self.converter,
             type_is_nullable: definition.type_is_nullable,
             is_nullable: definition.type_is_nullable && !is_required && !is_key,
             is_key,
@@ -383,10 +536,15 @@ impl PropertyDraft {
             scale: if self.precision.is_some() { self.scale } else { definition.scale },
             column_name: self.column_name.unwrap_or_else(|| definition.column.unwrap_or(name).to_owned()),
             column_type: self.column_type.or_else(|| definition.column_type.map(str::to_owned)),
-            default_value: self.default_value,
+            default_value: None,
             default_value_sql: self.default_value_sql,
             sentinel,
-        })
+            unset_value: definition.unset_value,
+        };
+        if let Some(value) = self.default_value {
+            property.default_value = Some(property.convert_to_provider(entity, value)?);
+        }
+        Ok(property)
     }
 }
 
@@ -677,6 +835,146 @@ impl<P: PropertyValue> PropertyBuilder<'_, P> {
 
     fn value_generated(&mut self, value: ValueGenerated) -> &mut Self {
         self.draft.value_generated = Some(value);
+        self
+    }
+}
+
+/// Another type for the stored values.
+impl<P: Nullability> PropertyBuilder<'_, P> {
+    /// `HasConversion<S>()`: stores the values as another type, in the way that
+    /// is usual for the two types; [`ConvertTo`] lists them.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{Entity, ModelBuilder, PropertyValue};
+    ///
+    /// #[derive(PropertyValue)]
+    /// enum Status { Draft, Published }
+    ///
+    /// #[derive(Entity)]
+    /// struct Post { id: i32, status: Status }
+    ///
+    /// let mut model = ModelBuilder::new();
+    /// // The column has the texts `Draft` and `Published`, not 0 and 1.
+    /// model.entity::<Post>().property(|p| p.status).has_conversion::<String>();
+    /// # model.finalize_model()?;
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    ///
+    /// The database compares and sorts what is stored: `lt`, `gt`, `order_by`
+    /// and `max_async` use the order of the texts then, as in .NET. Calculating
+    /// with the property in a query, or calling methods such as `contains`,
+    /// isn't possible. SQL of your own works with the stored values. No row
+    /// equals a value that can't be stored, such as 1000 as an `u8`; `lt` and
+    /// `gt` with it are errors.
+    ///
+    /// A foreign key is stored like the key that it refers to, without a call
+    /// of its own.
+    pub fn has_conversion<S: NonNullable>(&mut self) -> &mut Self
+    where
+        P::NonNull: ConvertTo<S>,
+    {
+        self.has_converter(<P::NonNull as ConvertTo<S>>::converter())
+    }
+
+    /// `HasConversion(v => ..., v => ...)`: stores the values as another type,
+    /// with a function for each direction. For an `Option`, they get the value
+    /// in it, and null stays null.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::{Entity, ModelBuilder};
+    /// use rustnet_system::Exception;
+    ///
+    /// # #[derive(Entity)]
+    /// # struct Person { id: i32, nickname: Option<String>, height: f64 }
+    /// # let mut model = ModelBuilder::new();
+    /// model.entity_with::<Person>(|person| {
+    ///     person.property(|p| p.nickname).has_conversion_with(
+    ///         |name| name.to_lowercase().into_bytes(),
+    ///         |bytes| String::from_utf8(bytes).map_err(|e| Exception::format(e.to_string())),
+    ///     );
+    ///     // Millimeters
+    ///     person.property(|p| p.height).has_conversion_with(|h| (h * 1000.0) as i32, |mm| Ok(f64::from(mm) / 1000.0));
+    /// });
+    /// # model.finalize_model()?;
+    /// # Ok::<(), rustnet_system::Exception>(())
+    /// ```
+    ///
+    /// The context compares the values of the property to find changes, not
+    /// the stored ones. For the same conversion in several properties, make a
+    /// [`ValueConverter`]: a query can only compare two properties with each
+    /// other if they have the same one.
+    pub fn has_conversion_with<S: NonNullable>(
+        &mut self,
+        convert_to_provider: impl Fn(&P::NonNull) -> S + Send + Sync + 'static,
+        convert_from_provider: impl Fn(S) -> Result<P::NonNull> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.has_converter(ValueConverter::new(convert_to_provider, convert_from_provider))
+    }
+
+    /// `HasConversion(converter)`
+    pub fn has_converter<S: NonNullable>(&mut self, converter: impl Into<ValueConverter<P::NonNull, S>>) -> &mut Self {
+        self.draft.converter = Some(converter.into().as_any().clone());
+        self
+    }
+}
+
+/// `PropertiesConfigurationBuilder<P>`: configures all properties of a type;
+/// see [`ModelBuilder::properties`].
+#[derive(Debug)]
+pub struct PropertiesConfigurationBuilder<'a, P> {
+    draft: &'a mut PropertyDraft,
+    _property: PhantomData<fn() -> P>,
+}
+
+impl<P: NonNullable> PropertiesConfigurationBuilder<'_, P> {
+    /// `HaveConversion<S>()`; see
+    /// [`has_conversion`](PropertyBuilder::has_conversion).
+    pub fn have_conversion<S: NonNullable>(&mut self) -> &mut Self
+    where
+        P: ConvertTo<S>,
+    {
+        self.have_converter(P::converter())
+    }
+
+    /// `HaveConversion` with a function for each direction; see
+    /// [`has_conversion_with`](PropertyBuilder::has_conversion_with).
+    pub fn have_conversion_with<S: NonNullable>(
+        &mut self,
+        convert_to_provider: impl Fn(&P) -> S + Send + Sync + 'static,
+        convert_from_provider: impl Fn(S) -> Result<P> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.have_converter(ValueConverter::new(convert_to_provider, convert_from_provider))
+    }
+
+    /// `HaveConversion<TConverter>()`
+    pub fn have_converter<S: NonNullable>(&mut self, converter: impl Into<ValueConverter<P, S>>) -> &mut Self {
+        self.draft.converter = Some(converter.into().as_any().clone());
+        self
+    }
+
+    /// `HaveMaxLength(length)`
+    pub fn have_max_length(&mut self, length: usize) -> &mut Self {
+        self.draft.max_length = Some(length);
+        self
+    }
+
+    /// `HavePrecision(precision)`
+    pub fn have_precision(&mut self, precision: u32) -> &mut Self {
+        self.draft.precision = Some(precision);
+        self.draft.scale = None;
+        self
+    }
+
+    /// `HavePrecision(precision, scale)`
+    pub fn have_precision_and_scale(&mut self, precision: u32, scale: u32) -> &mut Self {
+        self.have_precision(precision);
+        self.draft.scale = Some(scale);
+        self
+    }
+
+    /// `HaveColumnType(name)`
+    pub fn have_column_type(&mut self, name: impl Into<String>) -> &mut Self {
+        self.draft.column_type = Some(name.into());
         self
     }
 }

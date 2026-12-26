@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use rustnet_system::{Exception, Result};
 
+use super::conversion::translate_setters;
 use super::element::{QueryElement, QueryResult};
 use super::expression::MemberExpression;
 use super::node::ExpressionNode;
@@ -142,7 +143,9 @@ impl<T: QueryResult, M> Queryable<T, M> {
             balance(&mut value)?;
             properties.push(PropertySetter { property: origin.property, value });
         }
-        let (query, target) = self.target(*column, &first)?;
+        let (mut query, target) = self.target(*column, &first)?;
+        let values = properties.iter_mut().map(|s| (&target.entity_type, s.property, &mut s.value));
+        translate_setters(&mut query, values)?;
         self.context
             .execute(&self.token, |database, token| database.execute_update(&query, &target, &properties, token))
             .await
@@ -190,7 +193,8 @@ impl<T: Entity, M> Queryable<T, M> {
         self.check_context()?;
         // All columns are those of the entity.
         let origin = origin(&self.query, 0).ok_or_else(|| invalid_property("0"))?;
-        let (query, target) = self.target(0, &origin)?;
+        let (mut query, target) = self.target(0, &origin)?;
+        translate_setters(&mut query, [])?;
         self.context.execute(&self.token, |database, token| database.execute_delete(&query, &target, token)).await
     }
 }

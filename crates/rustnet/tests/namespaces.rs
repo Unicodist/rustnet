@@ -268,14 +268,22 @@ fn microsoft_extensions_http() -> rustnet::system::Result<()> {
 #[tokio::test]
 async fn microsoft_entity_framework_core() -> rustnet::system::Result<()> {
     use rustnet::microsoft::entity_framework_core::{
-        DbContext, DbContextOptionsBuilder, DbSet, Entity, InMemoryDbContextOptionsExtensions,
+        DbContext, DbContextOptionsBuilder, DbSet, Entity, InMemoryDbContextOptionsExtensions, PropertyValue,
     };
 
     // The derives find the crate through `rustnet`.
+    #[derive(Debug, Default, PartialEq, PropertyValue)]
+    enum Kind {
+        #[default]
+        Private,
+        Public,
+    }
+
     #[derive(Entity, Default)]
     struct Blog {
         id: i32,
         url: String,
+        kind: Kind,
     }
 
     #[derive(DbContext)]
@@ -286,8 +294,9 @@ async fn microsoft_entity_framework_core() -> rustnet::system::Result<()> {
 
     let options = DbContextOptionsBuilder::new().use_in_memory_database("namespaces").options();
     let db = BloggingContext::new(options)?;
-    db.blogs.add(Blog { url: "a".into(), ..Default::default() })?;
+    db.blogs.add(Blog { url: "a".into(), kind: Kind::Public, ..Default::default() })?;
     assert_eq!(db.save_changes_async().await?, 1);
+    assert_eq!(db.blogs.where_(|b| b.kind.eq(Kind::Public)).count_async().await?, 1);
     assert_eq!(db.blogs.find_async(1).await?.unwrap().read().url, "a");
     Ok(())
 }

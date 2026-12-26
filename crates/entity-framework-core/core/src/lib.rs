@@ -59,6 +59,9 @@
 //! | `context.Entry(blog).Collection(b => b.Posts).LoadAsync()` | [`context.entry(&blog)?.collection(\|b\| b.posts).load_async()`](change_tracking::NavigationEntry::load_async) |
 //! | `[Index(nameof(Url), IsUnique = true)]`, `.HasIndex(b => b.Url).IsUnique()` | `#[index(url, is_unique = true)]`, [`.has_index(\|b\| b.url).is_unique(true)`](metadata::EntityTypeBuilder::has_index) |
 //! | `.Property(b => b.Rating).HasDefaultValue(3)` | [`.property(\|b\| b.rating).has_default_value(3)`](metadata::PropertyBuilder::has_default_value) |
+//! | `public Status Status { get; set; }` with an enum | [`#[derive(PropertyValue)]`](trait@PropertyValue) on the enum |
+//! | `.Property(p => p.Status).HasConversion<string>()`, `.HasConversion(v => ..., v => ...)` | [`.property(\|p\| p.status).has_conversion::<String>()`](metadata::PropertyBuilder::has_conversion), [`has_conversion_with`](metadata::PropertyBuilder::has_conversion_with) |
+//! | `configurationBuilder.Properties<Status>().HaveConversion<string>()` in `ConfigureConventions` | [`model.properties::<Status>().have_conversion::<String>()`](ModelBuilder::properties) in `on_model_creating` |
 //! | `context.Database.MigrateAsync()` | `context.database().migrate_async()`, see the module `migrations` of the provider |
 //! | `dotnet ef migrations add AddRating`, `dotnet ef database update` | `rustnet ef migrations add AddRating`, `rustnet ef database update` |
 //! | `EF.IsDesignTime` | [`EF::is_design_time()`](EF::is_design_time) |
@@ -235,6 +238,27 @@
 //! sql!("SELECT * FROM people WHERE name LIKE '%{name}%'"); // error: write `LIKE {format!("%{name}%")}`
 //! ```
 //!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! #[derive(PropertyValue)]
+//! enum Shape { Circle(f64) } // error: a variant with fields can't be stored as a number or a name
+//! ```
+//!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! #[derive(PropertyValue)]
+//! enum Size { Huge = 3_000_000_000 } // error: the number of this variant doesn't fit into `i32`
+//! ```
+//!
+//! ```compile_fail
+//! # use rustnet_entity_framework_core::*;
+//! # #[derive(Entity)]
+//! # struct Person { id: i32, name: String }
+//! # fn example(model: &mut ModelBuilder) {
+//! model.entity::<Person>().property(|p| p.name).has_conversion::<i32>(); // error: there is no conversion from `String` to `i32`
+//! # }
+//! ```
+//!
 //! ## Differences from .NET
 //!
 //! - Values in a query are sent as parameters, also literals. Only when `is_in`
@@ -260,11 +284,18 @@
 //! - The partner in a [`left_join`](Queryable::left_join) is an
 //!   [`Optional`], so a value of it is always an `Option`. .NET fails when such
 //!   a value is null and its type can't be.
+//! - A number or a name in the database that no variant of an enum has is an
+//!   error; a Rust enum can't hold it. Combinations of `[Flags]` need a type of
+//!   their own.
+//! - A query that calculates with a converted property, or calls a method on it,
+//!   is an error. .NET runs some of them on the stored values.
+//! - `ConfigureConventions` is the part of `on_model_creating` that calls
+//!   [`ModelBuilder::properties`]; its place there makes no difference.
 //! - Not implemented yet: groups with all their elements, navigations in the
 //!   expressions of a query (`p.blog.url`; use a join), `union` and other set
 //!   operations, many-to-many relationships without an entity for the join
-//!   table, filters in `include`, alternate keys, value converters, shadow
-//!   properties, inheritance, owned types and interceptors. See `ROADMAP.md`.
+//!   table, filters in `include`, alternate keys, shadow properties, inheritance,
+//!   owned types and interceptors. See `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -291,6 +322,7 @@ mod service_collection;
 mod set;
 pub mod storage;
 mod value;
+pub mod value_conversion;
 
 pub use change_tracking::EntityState;
 pub use context::{DatabaseFacade, DbContext, DbContextTransaction, IDbContext};
@@ -317,6 +349,9 @@ pub use rustnet_entity_framework_core_macros::DbContext;
 pub use rustnet_entity_framework_core_macros::Entity;
 /// `#[derive(Projection)]`: see [`Queryable::select`].
 pub use rustnet_entity_framework_core_macros::Projection;
+/// `#[derive(PropertyValue)]` for enums: see the trait
+/// [`PropertyValue`](trait@PropertyValue).
+pub use rustnet_entity_framework_core_macros::PropertyValue;
 /// SQL with values, as `$"..."` in C#: `sql!("SELECT * FROM blogs WHERE rating > {min}")`.
 /// Makes a [`FormattableSql`].
 ///
@@ -357,5 +392,6 @@ pub mod __private {
     pub use crate::query::{Layout, Operand, Rows, entity_layout};
     pub use crate::raw_sql::SqlArgument;
     pub use crate::storage::SqlColumn;
+    pub use crate::value_conversion::enum_from_db_value;
     pub use rustnet_system::Result;
 }

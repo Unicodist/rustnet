@@ -1,7 +1,6 @@
 //! `MigrationsModelDiffer`: the operations that turn the tables of the
 //! migrations into those of the model, and back.
 
-use rustnet_entity_framework_core::DbValue;
 use rustnet_system::Result;
 
 use crate::metadata::RelationalModel;
@@ -279,7 +278,11 @@ impl<'a> Differences<'a> {
         // rows that there were.
         let is_filler = !old.is_nullable
             && old.default_value_sql.is_none()
-            && old.default_value.as_ref().is_some_and(DbValue::is_default);
+            && new.default_value.is_none()
+            && old
+                .default_value
+                .as_ref()
+                .is_some_and(|value| value.is_default() || new.default_for_rows(self.provider).as_ref() == Some(value));
         let (old_default, new_default) = (self.sql.default_value(old)?, self.sql.default_value(new)?);
         Ok(old_default == new_default || (is_filler && new_default.is_none()))
     }
@@ -506,7 +509,7 @@ impl<'a> Differences<'a> {
         if has_value {
             return;
         }
-        column.default_value = self.provider.default_for_rows(column);
+        column.default_value = column.default_for_rows(self.provider);
     }
 
     fn add_constraints(&mut self, table: &DatabaseTable) {

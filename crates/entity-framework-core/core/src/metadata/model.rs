@@ -3,16 +3,18 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
 use rustnet_system::{Exception, Result};
 
-use crate::entity::Entity;
+use crate::entity::{Entity, conversion_error};
 use crate::metadata::{ForeignKey, Index, Navigation};
 use crate::navigation::AnyTracked;
 use crate::property_set::PropertySet;
-use crate::value::{DbType, DbValue};
+use crate::value::{self, DbType, DbValue};
+use crate::value_conversion::AnyValueConverter;
 
 /// `ValueGenerated`: when the value of a property comes from a value
 /// generator or the database instead of the entity.
@@ -127,6 +129,8 @@ pub struct EntityType {
     pub(crate) principal_count: usize,
     pub(crate) navigations: Vec<Navigation>,
     pub(crate) indexes: Vec<Index>,
+    /// Whether a property is stored as another type.
+    pub(crate) has_converters: bool,
 }
 
 impl EntityType {
@@ -217,28 +221,46 @@ impl EntityType {
         !self.foreign_keys.is_empty() || !self.referencing_foreign_keys.is_empty()
     }
 
-    /// Converts a value from the database to the type of its property.
-    /// Databases with fewer integer types than Rust return wider ones.
+    /// Checks that a value has the type of its property. Databases with fewer
+    /// integer types than Rust return wider ones, which are converted.
     pub(crate) fn normalize(&self, index: usize, value: &mut DbValue) -> Result<()> {
+        self.normalize_to(self.properties[index].model_type, index, value)
+    }
+
+    /// The same for a value as it is stored.
+    pub(crate) fn normalize_stored(&self, index: usize, value: &mut DbValue) -> Result<()> {
+        self.normalize_to(self.properties[index].db_type(), index, value)
+    }
+
+    fn normalize_to(&self, db_type: DbType, index: usize, value: &mut DbValue) -> Result<()> {
         let property = &self.properties[index];
-        let is_valid = match value.db_type() {
-            Some(db_type) => db_type == property.db_type,
-            None => property.type_is_nullable,
-        };
+        let is_valid = if value.is_null() { property.type_is_nullable } else { value::normalize(value, db_type) };
         if is_valid {
             return Ok(());
         }
-        let converted = value.as_integer().and_then(|v| DbValue::from_integer(v, property.db_type));
-        *value = converted.ok_or_else(|| {
-            Exception::invalid_cast(format!(
-                "The database value of type '{}' for the property '{}.{}' can't be converted to type '{}'.",
-                value.db_type().map_or("null", DbType::type_name),
-                self.name,
-                property.name,
-                property.db_type.type_name()
-            ))
-        })?;
-        Ok(())
+        Err(Exception::invalid_cast(format!(
+            "The database value of type '{}' for the property '{}.{}' can't be converted to type '{}'.",
+            value.db_type().map_or("null", DbType::type_name),
+            self.name,
+            property.name,
+            db_type.type_name()
+        )))
+    }
+
+    /// Turns a stored value into the one of the property.
+    pub(crate) fn convert_from_provider(&self, index: usize, value: &mut DbValue) -> Result<()> {
+        if let Some(converter) = &self.properties[index].converter {
+            let stored = std::mem::replace(value, DbValue::Null);
+            *value = converter
+                .convert_from_provider(stored)
+                .map_err(|e| conversion_error(e, self.name, self.properties[index].name))?;
+        }
+        self.normalize(index, value)
+    }
+
+    /// The value to store for one of the property.
+    pub(crate) fn convert_to_provider(&self, index: usize, value: DbValue) -> Result<DbValue> {
+        self.properties[index].convert_to_provider(self.name, value)
     }
 
     /// The primary key among the values of all properties.
@@ -247,12 +269,23 @@ impl EntityType {
     }
 }
 
+pub(crate) fn storing_error(error: Exception, entity: &str, property: &str) -> Exception {
+    Exception::invalid_operation(format!(
+        "An error occurred while converting a value of the property '{entity}.{property}' to the type that is stored. \
+         See the inner exception for more information."
+    ))
+    .with_inner(error)
+}
+
 /// `IProperty`: a property and its mapping.
 #[derive(Debug, Clone)]
 pub struct Property {
     pub(crate) name: &'static str,
     pub(crate) index: usize,
-    pub(crate) db_type: DbType,
+    /// The type of the values that entities have.
+    pub(crate) model_type: DbType,
+    /// How they are stored, if not as they are.
+    pub(crate) converter: Option<AnyValueConverter>,
     pub(crate) type_is_nullable: bool,
     pub(crate) is_nullable: bool,
     pub(crate) is_key: bool,
@@ -264,9 +297,12 @@ pub struct Property {
     pub(crate) scale: Option<u32>,
     pub(crate) column_name: String,
     pub(crate) column_type: Option<String>,
+    /// As it is stored.
     pub(crate) default_value: Option<DbValue>,
     pub(crate) default_value_sql: Option<String>,
     pub(crate) sentinel: Option<DbValue>,
+    /// `PropertyValue::unset_value`
+    pub(crate) unset_value: fn() -> Option<DbValue>,
 }
 
 impl Property {
@@ -280,9 +316,24 @@ impl Property {
         self.index
     }
 
-    /// The type of the stored value.
+    /// The type of the stored value: the `ProviderClrType` of the converter if
+    /// there is one.
     pub fn db_type(&self) -> DbType {
-        self.db_type
+        self.converter.as_ref().map_or(self.model_type, AnyValueConverter::provider_type)
+    }
+
+    /// `GetValueConverter()`: how the values of the property are stored, if
+    /// `has_conversion` was used. The context converts them, so a database
+    /// provider only gets stored values.
+    pub fn value_converter(&self) -> Option<&AnyValueConverter> {
+        self.converter.as_ref()
+    }
+
+    pub(crate) fn convert_to_provider(&self, entity: &str, value: DbValue) -> Result<DbValue> {
+        match &self.converter {
+            Some(converter) => converter.convert_to_provider(value).map_err(|e| storing_error(e, entity, self.name)),
+            None => Ok(value),
+        }
     }
 
     /// `IsNullable`: whether the column accepts null.
@@ -339,7 +390,8 @@ impl Property {
         self.column_type.as_deref()
     }
 
-    /// `GetDefaultValue()`: the default of the column, if it is a constant.
+    /// `GetDefaultValue()`: the default of the column as it is stored, if it is
+    /// a constant.
     pub fn default_value(&self) -> Option<&DbValue> {
         self.default_value.as_ref()
     }
@@ -371,6 +423,22 @@ impl Property {
         }
     }
 
+    /// What rows that exist already can get, as it is stored, when the column is
+    /// added: the default of the type, such as `0` or the first variant of an
+    /// enum. `None` if it can't be stored, or not be read again.
+    ///
+    /// It calls the functions of the converter, which may not expect a value that
+    /// the application doesn't use. So a panic in them means `None`, too.
+    pub fn default_for_rows(&self) -> Option<DbValue> {
+        let value = (self.unset_value)()?;
+        let Some(converter) = &self.converter else { return Some(value) };
+        let convert = || {
+            let stored = converter.convert_to_provider(value).ok()?;
+            converter.convert_from_provider(stored.clone()).is_ok().then_some(stored)
+        };
+        std::panic::catch_unwind(AssertUnwindSafe(convert)).ok().flatten()
+    }
+
     /// The value of a property that isn't set.
     pub(crate) fn unset_value(&self) -> DbValue {
         if let Some(sentinel) = &self.sentinel {
@@ -378,13 +446,13 @@ impl Property {
         } else if self.type_is_nullable {
             DbValue::Null
         } else {
-            self.db_type.default_value()
+            self.model_type.default_value()
         }
     }
 
     /// The type as written in Rust, for messages.
     pub(crate) fn type_name(&self) -> String {
-        let name = self.db_type.type_name();
+        let name = self.model_type.type_name();
         if self.type_is_nullable { format!("Option<{name}>") } else { name.to_owned() }
     }
 }

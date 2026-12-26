@@ -18,6 +18,7 @@ use std::sync::Arc;
 use common::*;
 use migrations::*;
 use rustnet_entity_framework_core::design::execute;
+use rustnet_entity_framework_core::value_conversion::ValueConverter;
 use rustnet_entity_framework_core::*;
 use rustnet_entity_framework_core_postgresql::*;
 use rustnet_entity_framework_core_sqlite::*;
@@ -479,6 +480,218 @@ async fn names_of_migrations() -> Result<()> {
     assert_eq!(error(&db, "migrations remove", json!({})).await, "There is no migration to remove.");
     // No database is needed to add one.
     assert!(!file.path().exists());
+    Ok(())
+}
+
+/// The columns have the types and the defaults that are stored.
+#[tokio::test]
+async fn a_conversion_that_changes() -> Result<()> {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, PropertyValue)]
+    enum Status {
+        #[default]
+        Draft,
+        Published,
+    }
+
+    #[derive(Entity, Default)]
+    struct Post {
+        id: i32,
+        status: Status,
+        previous: Option<Status>,
+    }
+
+    #[derive(DbContext)]
+    struct Numbers {
+        context: DbContext,
+        posts: DbSet<Post>,
+    }
+
+    #[derive(DbContext)]
+    struct Names {
+        context: DbContext,
+        posts: DbSet<Post>,
+    }
+
+    impl Names {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.properties::<Status>().have_conversion::<String>().have_max_length(20);
+            model.entity::<Post>().property(|p| p.status).has_default_value(Status::Published);
+            Ok(())
+        }
+    }
+
+    struct CreatePosts;
+
+    impl Migration for CreatePosts {
+        fn id(&self) -> &str {
+            "20270101000000_CreatePosts"
+        }
+
+        fn up(&self, migration: &mut MigrationBuilder) -> Result<()> {
+            migration.create_table("posts", |table| {
+                table.column::<i32>("id").identity();
+                table.column::<i32>("status");
+                table.column::<Option<i32>>("previous");
+                table.primary_key("PK_posts", "id");
+            });
+            Ok(())
+        }
+    }
+
+    struct NamesOfStatus;
+
+    impl Migration for NamesOfStatus {
+        fn id(&self) -> &str {
+            "20270101000001_NamesOfStatus"
+        }
+
+        fn up(&self, migration: &mut MigrationBuilder) -> Result<()> {
+            migration.alter_column::<String>("status", "posts").max_length(20).default_value("Published");
+            migration.alter_column::<Option<String>>("previous", "posts").max_length(20);
+            Ok(())
+        }
+    }
+
+    let servers = Servers::new();
+    for server in &servers.connection_strings() {
+        let numbers: Numbers = context(server, || vec![Box::new(CreatePosts)]);
+        check_up_to_date(&numbers).await?;
+        numbers.context.database().migrate_async().await?;
+        numbers.posts.add(Post { status: Status::Published, previous: Some(Status::Draft), ..Default::default() })?;
+        numbers.save_changes_async().await?;
+
+        let names: Names = context(server, || vec![Box::new(CreatePosts)]);
+        let result = run(&names, "migrations add", json!({ "name": "NamesOfStatus" })).await?;
+        let code = result["code"].as_str().unwrap();
+        assert!(code.contains(".alter_column::<String>(\"status\", \"posts\")"), "{code}");
+        assert!(code.contains(".default_value(\"Published\")"), "{code}");
+        assert!(code.contains(".alter_column::<Option<String>>(\"previous\", \"posts\")"), "{code}");
+
+        let names: Names = context(server, || vec![Box::new(CreatePosts), Box::new(NamesOfStatus)]);
+        check_up_to_date(&names).await?;
+        names.context.database().migrate_async().await?;
+        names.context.database().execute_sql_raw_async("INSERT INTO posts (previous) VALUES (NULL)", ()).await?;
+        // The texts of the numbers can be read.
+        let posts = names.posts.order_by(|p| p.id).select(|p| (p.status, p.previous)).to_array_async().await?;
+        assert_eq!(posts, [(Status::Published, Some(Status::Draft)), (Status::Published, None)]);
+        assert!(names.context.database().ensure_deleted_async().await?);
+    }
+    Ok(())
+}
+
+/// Rows that exist get values that the properties can read.
+#[tokio::test]
+async fn values_for_rows_of_converted_columns() -> Result<()> {
+    use rustnet_system::{Decimal, Guid};
+
+    #[derive(Debug, Clone, Copy, PartialEq, PropertyValue)]
+    #[has_conversion(String)]
+    enum Color {
+        Red,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, PropertyValue)]
+    enum Size {
+        Small = 1,
+    }
+
+    #[derive(Entity)]
+    struct Item {
+        id: i32,
+        color: Color,
+        price: Decimal,
+        code: Guid,
+        is_active: bool,
+    }
+
+    #[derive(Entity)]
+    #[table("items")]
+    struct SizedItem {
+        id: i32,
+        size: Size,
+    }
+
+    #[derive(DbContext)]
+    struct Items {
+        context: DbContext,
+        items: DbSet<Item>,
+    }
+
+    #[derive(DbContext)]
+    struct SizedItems {
+        context: DbContext,
+        items: DbSet<SizedItem>,
+    }
+
+    impl Items {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.entity_with::<Item>(|item| {
+                item.property(|i| i.price).has_conversion::<String>();
+                item.property(|i| i.code).has_conversion::<String>();
+                item.property(|i| i.is_active)
+                    .has_converter(ValueConverter::bool_to_two_values("N".to_owned(), "Y".to_owned()));
+            });
+            Ok(())
+        }
+    }
+
+    struct CreateItems;
+
+    impl Migration for CreateItems {
+        fn id(&self) -> &str {
+            "20270101000000_CreateItems"
+        }
+
+        fn up(&self, migration: &mut MigrationBuilder) -> Result<()> {
+            migration.create_table("items", |table| {
+                table.column::<i32>("id").identity();
+                table.primary_key("PK_items", "id");
+            });
+            migration.insert_data("items", ["id"], [(1,)])
+        }
+    }
+
+    struct AddColumns;
+
+    impl Migration for AddColumns {
+        fn id(&self) -> &str {
+            "20270101000001_AddColumns"
+        }
+
+        fn up(&self, migration: &mut MigrationBuilder) -> Result<()> {
+            migration.add_column::<String>("color", "items").default_value("Red");
+            migration.add_column::<String>("price", "items").default_value("0");
+            migration.add_column::<String>("code", "items").default_value("00000000-0000-0000-0000-000000000000");
+            migration.add_column::<String>("is_active", "items").default_value("N");
+            Ok(())
+        }
+    }
+
+    let servers = Servers::new();
+    for server in &servers.connection_strings() {
+        let items: Items = context(server, || vec![Box::new(CreateItems)]);
+        let result = run(&items, "migrations add", json!({ "name": "AddColumns" })).await?;
+        let code = result["code"].as_str().unwrap();
+        for value in ["Red", "0", "00000000-0000-0000-0000-000000000000", "N"] {
+            assert!(code.contains(&format!(".default_value(\"{value}\")")), "{code}");
+        }
+        assert_eq!(result["warnings"], json!([]));
+
+        let items: Items = context(server, || vec![Box::new(CreateItems), Box::new(AddColumns)]);
+        // These defaults were only for the rows, so the model is the same.
+        check_up_to_date(&items).await?;
+        items.context.database().migrate_async().await?;
+        let found = items.items.where_(|i| i.is_active.eq(false) & i.color.eq(Color::Red));
+        let item = found.as_no_tracking().single_async().await?;
+        assert_eq!((item.price, item.code), (Decimal::ZERO, Guid::EMPTY));
+
+        // Nothing is right for a size.
+        let sized: SizedItems = context(server, || vec![Box::new(CreateItems)]);
+        let result = run(&sized, "migrations add", json!({ "name": "AddSize" })).await?;
+        assert!(!result["code"].as_str().unwrap().contains("default_value"));
+        assert!(result["warnings"][0].as_str().unwrap().contains("The column 'size'"), "{result}");
+        assert!(items.context.database().ensure_deleted_async().await?);
+    }
     Ok(())
 }
 

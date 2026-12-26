@@ -405,7 +405,7 @@ pub(crate) fn convert_property_owned<T: PropertyValue>(value: DbValue, entity: &
     T::from_owned_db_value(value).map_err(|e| conversion_error(e, entity, property))
 }
 
-fn conversion_error(error: Exception, entity: &str, property: &str) -> Exception {
+pub(crate) fn conversion_error(error: Exception, entity: &str, property: &str) -> Exception {
     Exception::invalid_operation(format!(
         "An error occurred while reading a database value for property '{entity}.{property}'. See the inner exception \
          for more information."

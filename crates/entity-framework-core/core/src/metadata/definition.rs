@@ -1,8 +1,10 @@
 //! What `#[derive(Entity)]` knows about a type, before conventions and
 //! `on_model_creating`.
 
+use std::any::TypeId;
+
 use crate::metadata::{IndexDefinition, NavigationDefinition, ValueGenerated};
-use crate::value::{DbType, PropertyValue};
+use crate::value::{DbType, DbValue, PropertyValue};
 
 /// The description of an entity type by its attributes. `#[derive(Entity)]`
 /// creates it; write one yourself only when implementing
@@ -69,6 +71,12 @@ pub struct PropertyDefinition {
     pub(crate) name: &'static str,
     pub(crate) db_type: DbType,
     pub(crate) type_is_nullable: bool,
+    /// The Rust type without `Option`.
+    pub(crate) value_type: TypeId,
+    pub(crate) is_enum: bool,
+    pub(crate) sentinel: Option<DbValue>,
+    /// `PropertyValue::unset_value`
+    pub(crate) unset_value: fn() -> Option<DbValue>,
     pub(crate) is_key: bool,
     pub(crate) is_required: bool,
     pub(crate) column: Option<&'static str>,
@@ -87,6 +95,10 @@ impl PropertyDefinition {
             name,
             db_type: T::DB_TYPE,
             type_is_nullable: T::IS_NULLABLE,
+            value_type: T::non_null_type(),
+            is_enum: T::IS_ENUM,
+            sentinel: T::sentinel(),
+            unset_value: T::unset_value,
             is_key: false,
             is_required: false,
             column: None,
