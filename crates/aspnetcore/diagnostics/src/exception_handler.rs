@@ -4,6 +4,7 @@ use crate::{client_left, logger, options, routing_branch};
 use rustnet_aspnetcore_http::{
     ApplicationBuilder, Endpoint, HttpContext, HttpResponse, IApplicationBuilder, IProblemDetailsService, PathString,
     ProblemDetails, ProblemDetailsContext, RequestDelegate, RouteValueDictionary, StatusCodes, catch_panics,
+    forget_https_compression,
 };
 use rustnet_extensions_dependency_injection_abstractions::{
     ActivatorUtilities, Injectable, ServiceCollection, ServiceProviderExt,
@@ -412,6 +413,7 @@ impl Middleware {
         };
         // An endpoint may have been selected already: start over.
         response.clear()?;
+        forget_https_compression(context);
         context.set_endpoint(None);
         request.set_route_values(RouteValueDictionary::new());
         context.features().set(feature);

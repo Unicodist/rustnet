@@ -37,6 +37,11 @@
 //! requests get 304 and 412 responses, and a single byte range gets 206 or
 //! 416; a request for several ranges gets the whole file.
 //!
+//! With [`serve_precompressed_files`](StaticFileOptions::serve_precompressed_files),
+//! a request for `app.js` gets `app.js.br`, `app.js.zst` or `app.js.gz` if
+//! the client accepts it. To compress other files as they are sent, add the
+//! middleware of `rustnet-aspnetcore-response-compression` before this one.
+//!
 //! In a `WebApplication` routing comes first, and as in .NET it also answers
 //! 405 for a path that only has endpoints for other methods: with
 //! `map_post("/", ...)`, `GET /` is not a request for `index.html`. Call

@@ -1,7 +1,7 @@
 //! `StaticFileOptions`, `DefaultFilesOptions` and `FileServerOptions`.
 
 use crate::IContentTypeProvider;
-use rustnet_aspnetcore_http::{HttpContext, HttpTask, PathString};
+use rustnet_aspnetcore_http::{HttpContext, HttpTask, HttpsCompressionMode, PathString};
 use rustnet_extensions_file_providers::{IFileInfo, IFileProvider};
 use rustnet_system::Result;
 use std::fmt;
@@ -19,7 +19,8 @@ pub type PrepareResponseAsync = Arc<dyn Fn(StaticFileResponseContext) -> HttpTas
 pub struct StaticFileResponseContext {
     /// `Context`
     pub context: HttpContext,
-    /// `File`
+    /// `File`: the one that was asked for, also if a precompressed one is
+    /// served for it.
     pub file: Arc<dyn IFileInfo>,
 }
 
@@ -55,7 +56,7 @@ impl fmt::Debug for StaticFileResponseContext {
 ///     Ok(())
 /// }
 /// ```
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StaticFileOptions {
     /// `RequestPath`: the path the files are served under. Doesn't end in
     /// a slash.
@@ -71,11 +72,43 @@ pub struct StaticFileOptions {
     /// `DefaultContentType`: the content type of unknown files, if they are
     /// served.
     pub default_content_type: Option<String>,
+    /// `HttpsCompression`: whether response compression, if the application
+    /// uses it, may compress the files over HTTPS. `Compress` by default:
+    /// files that are the same for everyone have no secrets to reveal.
+    pub https_compression: HttpsCompressionMode,
+    /// Serves `app.js.br`, `app.js.zst` or `app.js.gz` as `app.js`, with
+    /// the right `Content-Encoding`, to clients that accept it. Such files
+    /// are made once, when the application is published, so they can be
+    /// compressed as well as possible and cost nothing to serve. Off by
+    /// default.
+    ///
+    /// The original has to exist too. A compressed file that is older is
+    /// left alone, as it was probably made from an earlier version; copy
+    /// files with their times (`cp -p`, `rsync -t`).
+    ///
+    /// In .NET, `MapStaticAssets` does this.
+    pub serve_precompressed_files: bool,
     /// `OnPrepareResponse`: called when the status code and headers have
     /// been set, to change them.
     pub on_prepare_response: Option<PrepareResponse>,
     /// `OnPrepareResponseAsync`: called after `on_prepare_response`.
     pub on_prepare_response_async: Option<PrepareResponseAsync>,
+}
+
+impl Default for StaticFileOptions {
+    fn default() -> Self {
+        Self {
+            request_path: PathString::default(),
+            file_provider: None,
+            content_type_provider: None,
+            serve_unknown_file_types: false,
+            default_content_type: None,
+            https_compression: HttpsCompressionMode::Compress,
+            serve_precompressed_files: false,
+            on_prepare_response: None,
+            on_prepare_response_async: None,
+        }
+    }
 }
 
 impl StaticFileOptions {
@@ -103,6 +136,8 @@ impl fmt::Debug for StaticFileOptions {
             .field("request_path", &self.request_path)
             .field("serve_unknown_file_types", &self.serve_unknown_file_types)
             .field("default_content_type", &self.default_content_type)
+            .field("https_compression", &self.https_compression)
+            .field("serve_precompressed_files", &self.serve_precompressed_files)
             .finish_non_exhaustive()
     }
 }

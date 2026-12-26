@@ -1,10 +1,11 @@
 //! `HttpContext`, `HttpRequest`, `HttpResponse` and `ConnectionInfo`.
 
+use crate::application::panic_exception;
 use crate::headers::content_length;
 use crate::values::{self, ValueSource};
 use crate::{
     Endpoint, HeaderDictionary, HostString, PathString, QueryCollection, QueryString, RequestBody,
-    RequestCookieCollection, ResponseCookies, RouteValueDictionary, StatusCodes,
+    RequestCookieCollection, ResponseBodyFilter, ResponseCookies, RouteValueDictionary, StatusCodes,
 };
 use bytes::{Bytes, BytesMut};
 use http::header::{CONTENT_TYPE, HOST, HeaderMap, HeaderValue, LOCATION};
@@ -19,9 +20,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -30,6 +33,13 @@ use std::task::{Poll, Waker};
 /// Writes wait once this much response data is waiting to be sent
 /// (Kestrel's `MaxResponseBufferSize`).
 const MAX_BUFFERED: usize = 64 * 1024;
+
+/// How much a [`ResponseBodyFilter`] works on before other requests get a
+/// turn.
+const FILTER_PIECE: usize = 64 * 1024;
+
+/// Less than this (about a packet) isn't sent alone if a filter holds more.
+const WORTH_SENDING: usize = 1024;
 
 /// `HttpContext`: everything about one request. As in .NET it is a
 /// reference: clones share the same request, so middleware can keep one
@@ -101,6 +111,18 @@ pub(crate) struct ResponseState {
     /// Total body bytes written, and the `Content-Length` they must match.
     pub written: u64,
     declared_length: Option<u64>,
+    /// Rewrites what is written, until the body is complete.
+    filter: Option<Box<dyn ResponseBodyFilter>>,
+    /// The filter has had data since it was last flushed.
+    unflushed: bool,
+    /// Written, but not filtered yet: the rest of large writes and what was
+    /// written after them. And its size.
+    unfiltered: VecDeque<Bytes>,
+    unfiltered_size: u64,
+    /// There is or was a filter, so what is sent isn't what is written.
+    pub filtered: bool,
+    /// The response is starting because the pipeline ended without a write.
+    starting_empty: bool,
     /// Written but not sent yet. The first write is kept as is, so a
     /// response written in one go is never copied.
     first: Bytes,
@@ -121,6 +143,114 @@ impl ResponseState {
         self.first.len() + self.rest.len()
     }
 
+    /// Adds data to what will be sent. If there is a filter, only a piece of
+    /// it may be done; [`filter_next`](Self::filter_next) does the others.
+    fn write(&mut self, data: Bytes) -> Result<()> {
+        self.written += data.len() as u64;
+        if self.discard {
+            return Ok(());
+        }
+        if self.filter.is_some() {
+            if data.len() <= FILTER_PIECE && self.unfiltered.is_empty() {
+                return self.filter_piece(&data);
+            }
+            self.unfiltered_size += data.len() as u64;
+            self.unfiltered.push_back(data);
+            return self.filter_next();
+        }
+        if self.buffered() == 0 {
+            self.first = data;
+        } else {
+            self.rest.extend_from_slice(&data);
+        }
+        Ok(())
+    }
+
+    /// Runs the filter, if there is one. It isn't used again after it fails,
+    /// and the response can't look complete then, even if the application
+    /// ignores the exception.
+    fn run_filter(&mut self, run: impl FnOnce(&mut dyn ResponseBodyFilter, &mut BytesMut) -> Result<()>) -> Result<()> {
+        let Some(mut filter) = self.filter.take() else { return Ok(()) };
+        let rest = &mut self.rest;
+        // The server calls this too, outside of what catches the pipeline's
+        // panics.
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            run(&mut *filter, rest)?;
+            Ok(filter)
+        }));
+        match result.unwrap_or_else(|payload| Err(panic_exception(&*payload))) {
+            Ok(filter) => {
+                self.filter = Some(filter);
+                Ok(())
+            }
+            Err(exception) => {
+                self.failed = true;
+                self.stop_writing();
+                Err(exception)
+            }
+        }
+    }
+
+    fn filter_piece(&mut self, data: &[u8]) -> Result<()> {
+        self.unflushed = true;
+        self.run_filter(|filter, output| filter.write(data, output))
+    }
+
+    /// Filters a piece of what still has to be.
+    fn filter_next(&mut self) -> Result<()> {
+        let Some(data) = self.unfiltered.front_mut() else { return Ok(()) };
+        let piece = data.split_to(data.len().min(FILTER_PIECE));
+        if data.is_empty() {
+            self.unfiltered.pop_front();
+        }
+        self.unfiltered_size -= piece.len() as u64;
+        self.filter_piece(&piece)
+    }
+
+    /// Whether some of what was written has yet to be filtered.
+    pub fn is_filtering(&self) -> bool {
+        !self.unfiltered.is_empty()
+    }
+
+    /// Gets everything out of the filter that was written to it.
+    fn flush_filter(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.unflushed) {
+            self.run_filter(|filter, output| filter.flush(output))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The pipeline waits: what it has written must not. If there is enough
+    /// to send anyway, the filter can keep the rest, as flushing costs some
+    /// of the compression.
+    pub fn flush_small(&mut self) -> Result<()> {
+        // The writer may wait for something else first, so don't rely on it.
+        if self.buffered() < WORTH_SENDING {
+            self.filter_next()?;
+        }
+        if self.buffered() < WORTH_SENDING && !self.is_filtering() { self.flush_filter() } else { Ok(()) }
+    }
+
+    /// The body is complete.
+    pub fn finish_filter(&mut self) -> Result<()> {
+        if self.filter.is_none() {
+            return Ok(());
+        }
+        self.run_filter(|filter, output| filter.finish(output))?;
+        // A task that still writes would add to a body that has ended.
+        self.stop_writing();
+        Ok(())
+    }
+
+    /// Ignores what is written from now on.
+    fn stop_writing(&mut self) {
+        self.discard = true;
+        self.filter = None;
+        self.unfiltered.clear();
+        self.unfiltered_size = 0;
+    }
+
     /// The next buffered data to send, if any. Wakes waiting writers.
     pub fn take_chunk(&mut self) -> Option<Bytes> {
         let chunk = if self.first.is_empty() { self.rest.split().freeze() } else { std::mem::take(&mut self.first) };
@@ -129,7 +259,7 @@ impl ResponseState {
     }
 
     pub fn discard_buffer(&mut self) {
-        self.discard = true;
+        self.stop_writing();
         self.first = Bytes::new();
         self.rest = BytesMut::new();
         self.wake_writers();
@@ -155,7 +285,7 @@ impl ResponseState {
         if self.discard || !self.allows_body() {
             return Ok(());
         }
-        let length = if self.started { self.declared_length } else { content_length(&self.headers) };
+        let length = if self.started || self.filtered { self.declared_length } else { content_length(&self.headers) };
         match length.filter(|length| self.written < *length) {
             Some(length) => Err(Exception::invalid_operation(format!(
                 "Response Content-Length mismatch: too few bytes written ({} of {length}).",
@@ -174,6 +304,9 @@ impl ResponseState {
     pub fn reset(&mut self, status_code: u16) {
         self.status_code = status_code;
         self.headers.clear();
+        self.filter = None;
+        self.filtered = false;
+        self.declared_length = None;
     }
 }
 
@@ -298,6 +431,12 @@ impl HttpContext {
                     discard,
                     written: 0,
                     declared_length: None,
+                    filter: None,
+                    unflushed: false,
+                    unfiltered: VecDeque::new(),
+                    unfiltered_size: 0,
+                    filtered: false,
+                    starting_empty: false,
                     first: Bytes::new(),
                     rest: BytesMut::new(),
                     on_starting: Vec::new(),
@@ -855,6 +994,38 @@ impl HttpResponse {
         self.start(true).await
     }
 
+    /// For an `OnStarting` callback: whether the pipeline has ended without
+    /// writing a body.
+    #[doc(hidden)]
+    pub fn is_starting_empty(&self) -> bool {
+        self.context.lock_response().starting_empty
+    }
+
+    /// Rewrites the body from here on: what the application writes goes to
+    /// `filter`, and what that makes of it to the client. For middleware
+    /// that compresses responses, for example; call it in an
+    /// [`on_starting`](Self::on_starting) callback, when the headers are
+    /// known.
+    ///
+    /// `Content-Length` is removed, since the length changes, but the
+    /// application must still write as much as it declared. Fails with
+    /// `InvalidOperationException` once the response has started, or if it
+    /// has a filter.
+    pub fn set_body_filter(&self, filter: impl ResponseBodyFilter + 'static) -> Result<()> {
+        let mut response = self.context.lock_response();
+        response.throw_if_started("The response body cannot be replaced, the response has already started.")?;
+        if response.filtered {
+            return Err(Exception::invalid_operation("The response body already has a filter."));
+        }
+        response.declared_length = content_length(&response.headers);
+        response.headers.remove(http::header::CONTENT_LENGTH);
+        response.filtered = true;
+        if !response.discard {
+            response.filter = Some(Box::new(filter));
+        }
+        Ok(())
+    }
+
     async fn start(&self, empty: bool) -> Result<()> {
         loop {
             // The callbacks may register more, and must run unlocked.
@@ -863,6 +1034,7 @@ impl HttpResponse {
                 if response.started {
                     return Ok(());
                 }
+                response.starting_empty = empty;
                 match response.on_starting.pop() {
                     Some(callback) => callback,
                     None => {
@@ -870,7 +1042,9 @@ impl HttpResponse {
                             response.check_length()?;
                         }
                         response.started = true;
-                        response.declared_length = content_length(&response.headers);
+                        if !response.filtered {
+                            response.declared_length = content_length(&response.headers);
+                        }
                         return Ok(());
                     }
                 }
@@ -885,8 +1059,13 @@ impl HttpResponse {
     /// what was written before long work that never waits.
     pub async fn flush_async(&self) -> Result<()> {
         self.start_async().await?;
-        if let Some(server) = self.context.lock_response().server.take() {
-            server.wake();
+        self.filter_written().await?;
+        {
+            let mut response = self.context.lock_response();
+            response.flush_filter()?;
+            if let Some(server) = response.server.take() {
+                server.wake();
+            }
         }
         // The pipeline and the server take turns: this is the server's.
         let mut yielded = false;
@@ -913,11 +1092,11 @@ impl HttpResponse {
     pub async fn write_bytes_async(&self, data: impl Into<Bytes>) -> Result<()> {
         let data = data.into();
         self.start_async().await?;
+        if data.is_empty() {
+            return Ok(());
+        }
         {
             let mut response = self.context.lock_response();
-            if data.is_empty() {
-                return Ok(());
-            }
             if !response.allows_body() {
                 return Err(Exception::invalid_operation(format!(
                     "Writing to the response body is invalid for responses with status code {}.",
@@ -930,34 +1109,61 @@ impl HttpResponse {
                     "Response Content-Length mismatch: too many bytes written ({written} of {length})."
                 )));
             }
-            response.written = written;
-            if response.discard {
-                return Ok(());
-            }
-            if response.buffered() == 0 {
-                response.first = data;
-            } else {
-                response.rest.extend_from_slice(&data);
-            }
+            response.write(data)?;
             // Set only while the server waits, so for a write from another task.
             if let Some(server) = response.server.take() {
                 server.wake();
             }
-            if response.buffered() < MAX_BUFFERED {
+            if !response.is_filtering() && response.buffered() < MAX_BUFFERED {
                 return Ok(());
             }
         }
+        self.wait_for_room().await;
+        self.filter_written().await
+    }
+
+    /// Waits until the filter, if any, has had what was written so far. Lets
+    /// other requests have a turn after each piece.
+    pub(crate) async fn filter_written(&self) -> Result<()> {
+        let end = {
+            let response = self.context.lock_response();
+            if !response.is_filtering() {
+                return Ok(());
+            }
+            response.written
+        };
+        loop {
+            tokio::task::yield_now().await;
+            {
+                let mut response = self.context.lock_response();
+                // Others that write or the server may have done it.
+                if response.written - response.unfiltered_size < end {
+                    response.filter_next()?;
+                    if let Some(server) = response.server.take() {
+                        server.wake();
+                    }
+                }
+                if response.written - response.unfiltered_size >= end && response.buffered() < MAX_BUFFERED {
+                    return Ok(());
+                }
+            }
+            self.wait_for_room().await;
+        }
+    }
+
+    /// Waits until less than [`MAX_BUFFERED`] is waiting to be sent.
+    async fn wait_for_room(&self) {
         poll_fn(|cx| {
             let mut response = self.context.lock_response();
             if response.discard || response.buffered() < MAX_BUFFERED {
-                return Poll::Ready(Ok(()));
+                return Poll::Ready(());
             }
             if !response.writers.iter().any(|waker| waker.will_wake(cx.waker())) {
                 response.writers.push(cx.waker().clone());
             }
             Poll::Pending
         })
-        .await
+        .await;
     }
 
     /// `WriteAsJsonAsync(value)`: writes `value` as the JSON body, with

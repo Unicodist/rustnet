@@ -4,6 +4,7 @@ use crate::{client_left, logger};
 use rustnet_aspnetcore_http::{
     BadHttpRequestExceptionExt, HttpContext, IApplicationBuilder, IProblemDetailsService, ProblemDetails,
     ProblemDetailsContext, ReasonPhrases, RequestDelegate, StatusCodes, accepted_media_types, catch_panics,
+    forget_https_compression,
 };
 use rustnet_extensions_dependency_injection_abstractions::ServiceProviderExt;
 use rustnet_extensions_logging_abstractions::{log_error, log_warning};
@@ -73,6 +74,7 @@ async fn display(
 ) -> Result<()> {
     let response = context.response();
     response.clear()?;
+    forget_https_compression(context);
     // The status the server would have used.
     let status_code = error.bad_request_status_code().unwrap_or(StatusCodes::STATUS_500_INTERNAL_SERVER_ERROR);
     response.set_status_code(status_code)?;

@@ -323,12 +323,13 @@ pub mod microsoft {
                 EndpointFilterDelegate, EndpointFilterFactoryContext, EndpointFilterInvocationContext,
                 EndpointFilterTask, EndpointMetadataCollection, EndpointParameter, FeatureCollection, HeaderDictionary,
                 HostString, HttpContext, HttpRequest, HttpResponse, HttpResult, HttpTask, HttpValidationProblemDetails,
-                IBindableFromHttpContext, IEndpointFilter, IMiddleware, IProblemDetailsService, IProblemDetailsWriter,
-                IResult, ItemsDictionary, Json, Method, ParameterBinder, PathString, ProblemDetails,
-                ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
+                HttpsCompressionMode, IBindableFromHttpContext, IEndpointFilter, IMiddleware, IProblemDetailsService,
+                IProblemDetailsWriter, IResult, ItemsDictionary, Json, Method, ParameterBinder, PathString,
+                ProblemDetails, ProblemDetailsContext, ProblemDetailsExtensions, ProblemDetailsOptions,
                 ProblemDetailsServiceCollectionExtensions, ProblemDetailsTask, QueryCollection, QueryString,
-                ReasonPhrases, RequestBody, RequestCookieCollection, RequestDelegate, ResponseCookies, Results,
-                SameSiteMode, SendFileResponseExtensions, StatusCodes, bad_http_request_exception,
+                ReasonPhrases, RequestBody, RequestCookieCollection, RequestDelegate, ResponseBodyFilter,
+                ResponseCookies, Results, SameSiteMode, SendFileResponseExtensions, StatusCodes,
+                bad_http_request_exception,
             };
         }
 
@@ -457,6 +458,21 @@ pub mod microsoft {
                 DefaultFilesOptions, FileExtensionContentTypeProvider, FileServerOptions, IContentTypeProvider,
                 PrepareResponse, PrepareResponseAsync, StaticFileOptions, StaticFileResponseContext,
                 StaticFilesApplicationBuilderExtensions, StaticFilesEndpointRouteBuilderExtensions,
+            };
+        }
+
+        /// `Microsoft.AspNetCore.ResponseCompression`:
+        /// `app.use_response_compression()`. Requires the feature
+        /// `aspnetcore-response-compression`.
+        #[cfg(feature = "aspnetcore-response-compression")]
+        pub mod response_compression {
+            pub use rustnet_aspnetcore_response_compression::{
+                BrotliCompressionProvider, BrotliCompressionProviderOptions, CompressionLevel, CompressionOutput,
+                CompressionProviderCollection, CompressionStream, GzipCompressionProvider,
+                GzipCompressionProviderOptions, HttpsCompressionMode, ICompressionProvider,
+                IResponseCompressionProvider, ResponseCompressionBuilderExtensions, ResponseCompressionDefaults,
+                ResponseCompressionOptions, ResponseCompressionProvider, ResponseCompressionServicesExtensions,
+                ZstandardCompressionOptions, ZstandardCompressionProvider, ZstandardCompressionProviderOptions,
             };
         }
 
@@ -702,6 +718,10 @@ pub mod prelude {
     pub use crate::microsoft::asp_net_core::mvc::{
         ActionResult, FromBody, FromHeader, FromQuery, FromRoute, FromServices, MvcServiceCollectionExtensions,
         api_controller,
+    };
+    #[cfg(feature = "aspnetcore-response-compression")]
+    pub use crate::microsoft::asp_net_core::response_compression::{
+        ResponseCompressionBuilderExtensions, ResponseCompressionServicesExtensions,
     };
     #[cfg(feature = "aspnetcore-test-host")]
     pub use crate::microsoft::asp_net_core::test_host::{

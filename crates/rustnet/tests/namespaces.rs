@@ -364,6 +364,20 @@ fn microsoft_asp_net_core_static_files_and_health_checks() -> rustnet::system::R
     Ok(())
 }
 
+#[cfg(feature = "aspnetcore-response-compression")]
+#[test]
+fn microsoft_asp_net_core_response_compression() -> rustnet::system::Result<()> {
+    use rustnet::microsoft::asp_net_core::response_compression::{BrotliCompressionProviderOptions, CompressionLevel};
+    use rustnet::prelude::*;
+
+    let mut builder = WebApplication::create_builder();
+    builder.services.add_response_compression_with(|options| options.enable_for_https = true);
+    builder.services.configure::<BrotliCompressionProviderOptions>(|options| options.level = CompressionLevel::Optimal);
+    let app = builder.build()?;
+    app.use_response_compression().use_static_files();
+    Ok(())
+}
+
 /// Without a server: nothing connects before it has to.
 #[cfg(feature = "efcore-postgresql")]
 #[tokio::test]

@@ -13,6 +13,7 @@
 //! | `Request.Cookies`, `Response.Cookies`, `CookieOptions` | [`HttpRequest::cookies`], [`HttpResponse::cookies`], [`CookieOptions`] |
 //! | `PathString`, `QueryString`, `HostString` | [`PathString`], [`QueryString`], [`HostString`] |
 //! | `HttpRequest.Body` | [`RequestBody`] |
+//! | `HttpResponse.Body = stream`, `IHttpsCompressionFeature` | [`HttpResponse::set_body_filter`], [`HttpsCompressionMode`] |
 //! | `Endpoint`, `EndpointMetadataCollection` | [`Endpoint`], [`EndpointMetadataCollection`] |
 //! | `HttpContext.User`, `ClaimsPrincipal` | [`HttpContext::user`], [`ClaimsPrincipal`] |
 //! | `[Authorize]`, `[AllowAnonymous]` | [`AuthorizeAttribute`], [`AllowAnonymousAttribute`] |
@@ -48,6 +49,7 @@ mod application;
 mod body;
 mod builder;
 mod collections;
+mod compression;
 mod context;
 mod cookies;
 mod endpoint;
@@ -66,6 +68,9 @@ pub use application::{HostingApplication, ProcessRequest, ResponseAborted, Respo
 pub use body::RequestBody;
 pub use builder::{ApplicationBuilder, HttpTask, IApplicationBuilder, IMiddleware, MiddlewareFactory, RequestDelegate};
 pub use collections::{QueryCollection, RouteValueDictionary};
+pub use compression::{HttpsCompressionMode, ResponseBodyFilter};
+#[doc(hidden)]
+pub use compression::{forget_https_compression, select_encoding, vary_by_accept_encoding};
 pub use context::{
     ConnectionInfo, FeatureCollection, HttpContext, HttpRequest, HttpResponse, ItemsDictionary, RequestServicesScope,
 };

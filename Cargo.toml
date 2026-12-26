@@ -54,6 +54,7 @@ members = [
     "crates/aspnetcore/kestrel",
     "crates/aspnetcore/static-files",
     "crates/aspnetcore/health-checks",
+    "crates/aspnetcore/response-compression",
     "crates/aspnetcore/diagnostics",
     "crates/aspnetcore/mvc",
     "crates/aspnetcore/mvc-macros",
@@ -139,6 +140,7 @@ rustnet-aspnetcore-routing = { path = "crates/aspnetcore/routing", version = "0.
 rustnet-aspnetcore-server-kestrel = { path = "crates/aspnetcore/kestrel", version = "0.1.0" }
 rustnet-aspnetcore-static-files = { path = "crates/aspnetcore/static-files", version = "0.1.0" }
 rustnet-aspnetcore-health-checks = { path = "crates/aspnetcore/health-checks", version = "0.1.0" }
+rustnet-aspnetcore-response-compression = { path = "crates/aspnetcore/response-compression", version = "0.1.0" }
 rustnet-aspnetcore-diagnostics = { path = "crates/aspnetcore/diagnostics", version = "0.1.0" }
 rustnet-aspnetcore-mvc = { path = "crates/aspnetcore/mvc", version = "0.1.0" }
 rustnet-aspnetcore-mvc-macros = { path = "crates/aspnetcore/mvc-macros", version = "0.1.0" }

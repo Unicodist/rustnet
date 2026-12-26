@@ -645,3 +645,58 @@ async fn problem_results_and_customization() {
     assert_eq!((problem.status, problem.extensions.count()), (Some(400), 0));
     assert_eq!(serde_json::to_string(&problem).unwrap(), response.body);
 }
+
+/// A page about an error may repeat what the request sent, so permission to
+/// compress what failed isn't permission to compress that.
+#[tokio::test]
+async fn https_compression_is_decided_again_for_an_error_page() {
+    type Configure = fn(&TestApp);
+    let page = |context: HttpContext| async move {
+        let mode = context.features().get::<HttpsCompressionMode>();
+        context.response().write_async(format!("{mode:?}")).await
+    };
+    let cases: [(&str, Configure); 4] = [
+        ("/fail", |app| _ = app.use_exception_handler_with_path("/page")),
+        ("/missing", |app| _ = app.use_status_code_pages_with_re_execute("/page", None)),
+        ("/missing", |app| {
+            app.use_status_code_pages_with_handler(|context| async move {
+                let context = context.http_context;
+                let mode = context.features().get::<HttpsCompressionMode>();
+                context.response().write_async(format!("{mode:?}")).await
+            });
+        }),
+        ("/fail", |app| _ = app.use_developer_exception_page()),
+    ];
+    for (mode, expected) in
+        [(HttpsCompressionMode::Compress, "None"), (HttpsCompressionMode::DoNotCompress, "Some(DoNotCompress)")]
+    {
+        for (index, (path, configure)) in cases.iter().enumerate() {
+            let app = TestApp::new();
+            app.map_get("/page", page);
+            let after = Arc::new(Mutex::new(String::new()));
+            let seen = after.clone();
+            app.use_(move |context, next| {
+                let seen = seen.clone();
+                async move {
+                    next.invoke(context.clone()).await?;
+                    *seen.lock().unwrap() = format!("{:?}", context.features().get::<HttpsCompressionMode>());
+                    Ok(())
+                }
+            });
+            configure(&app);
+            app.map_get("/fail", move |context: HttpContext| async move {
+                context.features().set(mode);
+                Err::<(), _>(Exception::new("fails"))
+            });
+            app.map_get("/missing", move |context: HttpContext| async move {
+                context.features().set(mode);
+                context.response().set_status_code(404)
+            });
+            let response = app.start().get(path).await;
+            assert_eq!(*after.lock().unwrap(), expected, "{index}");
+            if index < 3 {
+                assert_eq!(response.body, expected, "{index}");
+            }
+        }
+    }
+}
