@@ -192,6 +192,7 @@ impl<T: QueryResult, M> Queryable<T, M> {
     ) -> Result<usize> {
         let setters = set_property_calls(UpdateSettersBuilder { setters: Vec::new(), _element: PhantomData }).setters;
         self.check_context()?;
+        let this = self.filtered()?;
         // CoreStrings.NoSetPropertyInvocation
         let nothing = || {
             Exception::invalid_operation(
@@ -200,11 +201,11 @@ impl<T: QueryResult, M> Queryable<T, M> {
             )
         };
         let Setter { column, name, .. } = setters.first().ok_or_else(nothing)?;
-        let first = origin(&self.query, *column).ok_or_else(|| invalid_property(name))?;
+        let first = origin(&this.query, *column).ok_or_else(|| invalid_property(name))?;
         let mut properties = Vec::with_capacity(setters.len());
         let mut guards = Vec::with_capacity(setters.len());
         for Setter { column, name, value, whole } in &setters {
-            let origin = origin(&self.query, *column).ok_or_else(|| invalid_property(name))?;
+            let origin = origin(&this.query, *column).ok_or_else(|| invalid_property(name))?;
             if origin.path != first.path {
                 // RelationalStrings.MultipleTablesInExecuteUpdate
                 return Err(Exception::invalid_operation(format!(
@@ -227,7 +228,7 @@ impl<T: QueryResult, M> Queryable<T, M> {
                     origin.name()
                 )));
             }
-            guards.push(self.null_markers(&origin, *column, whole)?);
+            guards.push(this.null_markers(&origin, *column, whole)?);
             let is_null = |node: &ExpressionNode| matches!(node, ExpressionNode::Constant(value, _) if value.is_null());
             // A null value of the complex property sets its marker to null, too.
             let is_whole_null = || {
@@ -248,7 +249,7 @@ impl<T: QueryResult, M> Queryable<T, M> {
         if properties.is_empty() {
             return Err(nothing());
         }
-        let (mut query, target) = self.target(*column, &first)?;
+        let (mut query, target) = this.target(*column, &first)?;
         let values = properties.iter_mut().map(|s| (&target.entity_type, s.property, &mut s.value));
         translate_setters(&mut query, values)?;
         for (setter, markers) in properties.iter_mut().zip(guards) {
@@ -329,9 +330,10 @@ impl<T: Entity, M> Queryable<T, M> {
     /// is up to the foreign keys of the database.
     pub async fn execute_delete_async(&self) -> Result<usize> {
         self.check_context()?;
+        let this = self.filtered()?;
         // All columns are those of the entity.
-        let origin = origin(&self.query, 0).ok_or_else(|| invalid_property("0"))?;
-        let (mut query, target) = self.target(0, &origin)?;
+        let origin = origin(&this.query, 0).ok_or_else(|| invalid_property("0"))?;
+        let (mut query, target) = this.target(0, &origin)?;
         translate_setters(&mut query, [])?;
         self.context.execute(&self.token, |database, token| database.execute_delete(&query, &target, token)).await
     }

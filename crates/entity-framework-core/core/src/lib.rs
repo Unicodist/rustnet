@@ -64,6 +64,9 @@
 //! | `public Status Status { get; set; }` with an enum | [`#[derive(PropertyValue)]`](trait@PropertyValue) on the enum |
 //! | `.Property(p => p.Status).HasConversion<string>()`, `.HasConversion(v => ..., v => ...)` | [`.property(\|p\| p.status).has_conversion::<String>()`](metadata::PropertyBuilder::has_conversion), [`has_conversion_with`](metadata::PropertyBuilder::has_conversion_with) |
 //! | `configurationBuilder.Properties<Status>().HaveConversion<string>()` in `ConfigureConventions` | [`model.properties::<Status>().have_conversion::<String>()`](ModelBuilder::properties) in `on_model_creating` |
+//! | `.HasQueryFilter(p => !p.IsDeleted)`, `.HasQueryFilter("Tenant", o => o.TenantId == TenantId)` | [`.has_query_filter(\|p\| !p.is_deleted)`](metadata::EntityTypeBuilder::has_query_filter), [`.has_named_query_filter_for("tenant", \|db: &ShopContext, o\| o.tenant_id.eq(db.tenant_id.get()))`](metadata::EntityTypeBuilder::has_named_query_filter_for) |
+//! | `db.Posts.IgnoreQueryFilters()`, `IgnoreQueryFilters(["Tenant"])` | [`db.posts.ignore_query_filters()`](Queryable::ignore_query_filters), [`ignore_named_query_filters(["tenant"])`](Queryable::ignore_named_query_filters) |
+//! | `public int TenantId { get; set; }` in a context | a field [`tenant_id: ContextProperty<i32>`](ContextProperty) |
 //! | `context.Database.MigrateAsync()` | `context.database().migrate_async()`, see the module `migrations` of the provider |
 //! | `dotnet ef migrations add AddRating`, `dotnet ef database update` | `rustnet ef migrations add AddRating`, `rustnet ef database update` |
 //! | `EF.IsDesignTime` | [`EF::is_design_time()`](EF::is_design_time) |
@@ -302,6 +305,10 @@
 //! - [Owned types](trait@Entity#owned-types) have a table of their own, and
 //!   `#[owned]` is always needed. .NET also takes a type for an owned one because
 //!   of a call of `OwnsMany`.
+//! - An `include` never leaves out entities because of a
+//!   [query filter](metadata::EntityTypeBuilder::has_query_filter) of the
+//!   included ones: the reference is empty then. .NET uses an inner join for a
+//!   required reference.
 //! - `ConfigureConventions` is the part of `on_model_creating` that calls
 //!   [`ModelBuilder::properties`]; its place there makes no difference.
 //! - Not implemented yet: groups with all their elements, navigations in the
@@ -320,6 +327,7 @@ extern crate self as rustnet_entity_framework_core;
 pub mod change_tracking;
 mod complex_type;
 mod context;
+mod context_property;
 #[cfg(feature = "design")]
 #[doc(hidden)]
 pub mod design;
@@ -342,6 +350,7 @@ pub mod value_conversion;
 pub use change_tracking::EntityState;
 pub use complex_type::{ComplexField, ComplexType};
 pub use context::{DatabaseFacade, DbContext, DbContextTransaction, IDbContext};
+pub use context_property::ContextProperty;
 pub use ef::EF;
 pub use entity::{Entity, IntoTracked, MemberSelection, Tracked};
 pub use metadata::ModelBuilder;

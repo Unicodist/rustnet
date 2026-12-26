@@ -761,7 +761,7 @@ pub mod prelude {
     pub use crate::microsoft::entity_framework_core::InMemoryDbContextOptionsExtensions;
     #[cfg(feature = "efcore")]
     pub use crate::microsoft::entity_framework_core::{
-        Collection, DbContext, DbContextOptions, DbContextOptionsBuilder, DbSet, Entity,
+        Collection, ContextProperty, DbContext, DbContextOptions, DbContextOptionsBuilder, DbSet, Entity,
         EntityFrameworkServiceCollectionExtensions, EntityState, Expression, IDbContext, IDbContextFactory,
         ModelBuilder, NoTracking, Projection, PropertyValue, Queryable, Reference, Tracked, sql,
     };

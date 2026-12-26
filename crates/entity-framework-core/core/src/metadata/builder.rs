@@ -7,6 +7,7 @@ use std::sync::Arc;
 use rustnet_system::{Exception, Result};
 
 use crate::complex_type::{ComplexField, ComplexType};
+use crate::context::{DbContext, IDbContext};
 use crate::entity::{Entity, MemberSelection, OwnedEntity};
 use crate::metadata::hierarchy::{self, DiscriminatorBuilder, DiscriminatorDraft, TypeDraft};
 use crate::metadata::index::{self, IndexBuilder, IndexDraft};
@@ -14,11 +15,11 @@ use crate::metadata::ownership::{self, Ownership};
 use crate::metadata::relationships::{self, Relationship, RelationshipDraft};
 use crate::metadata::{
     CollectionNavigationBuilder, DeleteBehavior, EntityDefinition, EntityType, ForeignKey, Model, Navigation,
-    OwnedNavigationBuilder, Property, PropertyDefinition, ReferenceNavigationBuilder, ValueGenerated,
+    OwnedNavigationBuilder, Property, PropertyDefinition, QueryFilter, ReferenceNavigationBuilder, ValueGenerated,
 };
 use crate::navigation::{Collection, NavigationExpression, Reference};
 use crate::property_set::PropertySet;
-use crate::query::{ComplexPropertyExpression, MemberExpression, NonNullable, Nullability};
+use crate::query::{ComplexPropertyExpression, Expression, ExpressionNode, MemberExpression, NonNullable, Nullability};
 use crate::value::{DbType, DbValue, IntoPropertyValue, PropertyValue};
 use crate::value_conversion::{AnyValueConverter, ConvertTo, ValueConverter};
 
@@ -104,6 +105,7 @@ pub(super) struct EntityDraft {
     key: Option<Vec<usize>>,
     pub(super) properties: Vec<PropertyDraft>,
     indexes: Vec<IndexDraft>,
+    query_filters: Vec<QueryFilter>,
     pub(super) ownership: Option<Ownership>,
 }
 
@@ -257,6 +259,7 @@ impl ModelBuilder {
             key: None,
             properties: vec![PropertyDraft::default(); definition.properties.len()],
             indexes: definition.indexes.iter().map(IndexDraft::from).collect(),
+            query_filters: Vec::new(),
             definition,
             ownership,
         });
@@ -583,6 +586,7 @@ impl EntityDraft {
             principal_count: 0,
             navigations: Vec::new(),
             indexes,
+            query_filters: self.query_filters,
             declared_count,
             ownership: None,
             has_owned: false,
@@ -1017,6 +1021,154 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
         IndexBuilder::new(&mut self.draft().indexes, columns, Some(name.into()))
     }
 
+    /// `HasQueryFilter(p => !p.IsDeleted)`: a condition that is added to all
+    /// queries for the entities. Usually it hides rows that are only marked as
+    /// deleted, or those of other [tenants](Self::has_query_filter_for).
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{DbContext, DbSet, Entity, ModelBuilder};
+    /// use rustnet_system::Result;
+    ///
+    /// #[derive(Entity)]
+    /// struct Post { id: i32, title: String, is_deleted: bool }
+    ///
+    /// #[derive(DbContext)]
+    /// struct BlogContext { context: DbContext, posts: DbSet<Post> }
+    ///
+    /// impl BlogContext {
+    ///     fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+    ///         model.entity::<Post>().has_query_filter(|p| !p.is_deleted);
+    ///         Ok(())
+    ///     }
+    /// }
+    ///
+    /// async fn example(db: &BlogContext) -> Result<()> {
+    ///     let visible = db.posts.count_async().await?;
+    ///     let all = db.posts.ignore_query_filters().count_async().await?;
+    ///     assert!(visible <= all);
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// - It applies wherever a query reads the type: also in joins, `include`,
+    ///   `find_async`, `from_sql`, `execute_update_async` and
+    ///   `execute_delete_async`. Only [`ignore_query_filters`] leaves it out.
+    ///   SQL that can't be a subquery, such as `INSERT ... RETURNING`, needs that.
+    /// - It is about reading. An entity that the context tracks already can be
+    ///   returned by `find_async` and be in navigations, and saving checks nothing: a new row can have
+    ///   values that hide it.
+    /// - The lambda is called for every query, so a value such as
+    ///   `DateTime::utc_now()` in it is always the current one.
+    /// - An `include` of an entity that is filtered out leaves the navigation
+    ///   empty. In .NET, the entity that needs it disappears as well.
+    /// - Only the root of a hierarchy can have filters, and an owned type can't.
+    ///   They can't use navigations.
+    ///
+    /// Calling it again replaces the filter. For several of them, use
+    /// [`has_named_query_filter`](Self::has_named_query_filter).
+    ///
+    /// [`ignore_query_filters`]: crate::Queryable::ignore_query_filters
+    pub fn has_query_filter<N: Into<ExpressionNode>>(
+        &mut self,
+        filter: impl Fn(T::Properties) -> Expression<T, bool, N> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.add_query_filter(None, move |_| Ok(filter(T::properties()).into_node()))
+    }
+
+    /// `HasQueryFilter(o => o.TenantId == TenantId)`: like
+    /// [`has_query_filter`](Self::has_query_filter), with a condition that uses
+    /// the context that runs the query. In C#, that is `this`.
+    ///
+    /// ```
+    /// use rustnet_entity_framework_core::{ContextProperty, DbContext, DbSet, Entity, ModelBuilder};
+    /// use rustnet_system::Result;
+    ///
+    /// #[derive(Entity)]
+    /// struct Order { id: i32, tenant_id: i32 }
+    ///
+    /// #[derive(DbContext)]
+    /// struct ShopContext {
+    ///     context: DbContext,
+    ///     orders: DbSet<Order>,
+    ///     tenant_id: ContextProperty<Option<i32>>,
+    /// }
+    ///
+    /// impl ShopContext {
+    ///     fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+    ///         // No rows until `db.tenant_id.set(Some(7))`.
+    ///         model.entity::<Order>().has_query_filter_for(|db: &ShopContext, o| o.tenant_id.eq(db.tenant_id.get()));
+    ///         Ok(())
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The model is made once for all instances of the context, so
+    /// `on_model_creating` itself has no context and no tenant.
+    pub fn has_query_filter_for<C: IDbContext, N: Into<ExpressionNode>>(
+        &mut self,
+        filter: impl Fn(&C, T::Properties) -> Expression<T, bool, N> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.add_query_filter(None, for_context(filter))
+    }
+
+    /// `HasQueryFilter("SoftDelete", p => !p.IsDeleted)`: a
+    /// [filter](Self::has_query_filter) with a name. A type can have several of
+    /// them, and a query can ignore some with
+    /// [`ignore_named_query_filters`](crate::Queryable::ignore_named_query_filters).
+    ///
+    /// Calling it again with the same name replaces the filter. A type can't have
+    /// filters with and without names.
+    pub fn has_named_query_filter<N: Into<ExpressionNode>>(
+        &mut self,
+        name: impl Into<String>,
+        filter: impl Fn(T::Properties) -> Expression<T, bool, N> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.add_query_filter(Some(name.into()), move |_| Ok(filter(T::properties()).into_node()))
+    }
+
+    /// `HasQueryFilter("Tenant", o => o.TenantId == TenantId)`: a
+    /// [filter that uses the context](Self::has_query_filter_for), with a
+    /// [name](Self::has_named_query_filter).
+    pub fn has_named_query_filter_for<C: IDbContext, N: Into<ExpressionNode>>(
+        &mut self,
+        name: impl Into<String>,
+        filter: impl Fn(&C, T::Properties) -> Expression<T, bool, N> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.add_query_filter(Some(name.into()), for_context(filter))
+    }
+
+    fn add_query_filter(
+        &mut self,
+        name: Option<String>,
+        predicate: impl Fn(&DbContext) -> Result<ExpressionNode> + Send + Sync + 'static,
+    ) -> &mut Self {
+        if T::IS_OWNED {
+            // CoreStrings.BadFilterOwnedType
+            let message = format!(
+                "A query filter cannot be specified for owned entity type '{}'. A filter may only be applied to an \
+                 entity type that is not owned. See https://aka.ms/efcore-docs-owned for more information and examples.",
+                self.draft().definition.name
+            );
+            self.model.fail(message);
+            return self;
+        }
+        // CoreStrings.BadFilterDerivedType
+        let is_root = self.check_root(|derived, root| {
+            format!(
+                "A query filter cannot be specified for entity type '{derived}'. A filter may only be applied to the \
+                 root entity type '{root}'."
+            )
+        });
+        if is_root {
+            let result = QueryFilter::new(name, predicate).set(&mut self.draft().query_filters);
+            if let Err(message) = result {
+                let message = format!("The entity type '{}': {message}", self.draft().definition.name);
+                self.model.fail(message);
+            }
+        }
+        self
+    }
+
     /// `HasOne(p => p.Blog)`: configures the relationship of a
     /// [`Reference`]. Conventions and attributes are enough for most:
     /// a [`Reference<Blog>`](Reference) named `blog` uses the property
@@ -1169,6 +1321,13 @@ impl<T: Entity> EntityTypeBuilder<'_, T> {
         configure(&mut self.owns_many(navigation));
         self
     }
+}
+
+/// The predicate of a filter that uses the context.
+fn for_context<C: IDbContext, T: Entity, N: Into<ExpressionNode>>(
+    filter: impl Fn(&C, T::Properties) -> Expression<T, bool, N> + Send + Sync + 'static,
+) -> impl Fn(&DbContext) -> Result<ExpressionNode> + Send + Sync + 'static {
+    move |context| Ok(filter(&C::from_context(context.clone())?, T::properties()).into_node())
 }
 
 /// `ComplexPropertyBuilder<C>`: configures the properties of a complex type, for

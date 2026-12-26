@@ -14,11 +14,14 @@ use rustnet_threading::CancellationToken;
 use crate::change_tracking::state_manager::Key;
 use crate::change_tracking::state_manager::{StateManager, owned_without_owner};
 use crate::change_tracking::{AnyEntityEntry, ChangeTracker, EntityEntry, EntityState};
+use crate::context_property::ContextProperty;
 use crate::entity::{Entity, Tracked};
 use crate::errors::short_name;
 use crate::metadata::{EntityType, Model, ModelBuilder, Navigation};
 use crate::options::{CoreOptions, DbContextOptions, DbContextOptionsBuilder};
-use crate::query::{self, Data, IncludeRoot, QueryResult, QueryTrackingBehavior, Queryable, Rows, SqlQueryResult};
+use crate::query::{
+    self, Data, IncludeRoot, QueryFilters, QueryResult, QueryTrackingBehavior, Queryable, Rows, SqlQueryResult,
+};
 use crate::raw_sql::FormattableSql;
 use crate::set::DbSet;
 use crate::storage::{DatabaseFuture, IDatabase, IDbContextTransaction, Query, QuerySource, UpdateEntry};
@@ -42,6 +45,9 @@ use crate::value::{DbValue, ENTRIES_DATA_KEY, KeyValues};
 ///     blogs: DbSet<Blog>, // the table `blogs`
 /// }
 /// ```
+///
+/// Other values that belong to a context, such as the current tenant, are fields
+/// of type [`ContextProperty`].
 ///
 /// The derive adds `BloggingContext::new(options)`, and makes the methods of
 /// [`DbContext`] available on the struct. Like in C#, a context can override
@@ -82,11 +88,18 @@ pub trait IDbContext: Sized + Send + Sync + 'static {
 
     /// The base class.
     fn context(&self) -> &DbContext;
+
+    /// The struct of a context that exists already, which shares everything with
+    /// it. Fails if the context is of another type.
+    fn from_context(context: DbContext) -> Result<Self>;
 }
 
 pub(crate) struct ContextInner {
     /// The name of the derived type.
     name: &'static str,
+    type_id: TypeId,
+    /// The values of the `ContextProperty` fields, in their order.
+    properties: Mutex<Vec<Arc<dyn Any + Send + Sync>>>,
     options: Arc<CoreOptions>,
     model: Arc<Model>,
     pub(crate) database: Arc<dyn IDatabase>,
@@ -167,12 +180,15 @@ impl ContextInner {
         &self,
         query: &Query,
         includes: &[IncludeRoot],
+        mut filters: QueryFilters<'_>,
         token: &CancellationToken,
     ) -> Result<Vec<M::Result<T>>> {
         token.throw_if_cancellation_requested()?;
         let _section = self.enter_critical_section()?;
         let layout = T::layout(&self.model)?;
-        let rows = self.execute_query(query, token).await?;
+        let query = filters.apply(query)?;
+        layout.prepare_includes(0, includes, &mut filters)?;
+        let rows = self.execute_query(&query, token).await?;
         let mut data = Data::new(&layout, rows)?;
         if !includes.is_empty() || layout.has_owned() {
             let mut entities = Vec::new();
@@ -180,7 +196,7 @@ impl ContextInner {
             for (offset, sets) in entities {
                 let root = includes.iter().find(|i| i.offset == offset);
                 if root.is_some() || sets[0].has_owned() {
-                    query::load(self, token, sets, root.map_or(&[], |r| &r.includes)).await?;
+                    query::load(self, token, sets, root.map_or(&[], |r| &r.includes), Some(&mut filters)).await?;
                 }
             }
         }
@@ -337,6 +353,8 @@ impl DbContext {
         let context = Self {
             inner: Arc::new(ContextInner {
                 name,
+                type_id: TypeId::of::<TContext>(),
+                properties: Mutex::new(Vec::new()),
                 options,
                 model,
                 database,
@@ -349,6 +367,36 @@ impl DbContext {
         #[cfg(feature = "design")]
         crate::design::on_context_created::<TContext>(&context);
         Ok(context)
+    }
+
+    /// Fails if this is the context of another struct; called by the derive.
+    #[doc(hidden)]
+    pub fn __check_type<TContext: Any>(&self) -> Result<()> {
+        if self.inner.type_id == TypeId::of::<TContext>() {
+            return Ok(());
+        }
+        Err(Exception::invalid_operation(format!(
+            "A '{}' was expected, but the context is a '{}'. A query filter that uses the context must name the type of \
+             the context that the model belongs to.",
+            short_name(std::any::type_name::<TContext>()),
+            self.inner.name
+        )))
+    }
+
+    /// The value of the field at `index` among those of type `ContextProperty`;
+    /// called by the derive, in the order of the fields.
+    #[doc(hidden)]
+    pub fn __property<T: Default + Send + Sync + 'static>(&self, index: usize) -> ContextProperty<T> {
+        let find = || {
+            let properties = self.inner.properties.lock();
+            properties.get(index).map(|p| p.downcast_ref::<ContextProperty<T>>().expect("the fields stay").clone())
+        };
+        find().unwrap_or_else(|| {
+            // Not under the lock: this runs code of the application.
+            let property = ContextProperty::new(T::default());
+            self.inner.properties.lock().push(Arc::new(property.clone()));
+            property
+        })
     }
 
     /// `Set<T>()`: the entities of a type, which must be part of the model.

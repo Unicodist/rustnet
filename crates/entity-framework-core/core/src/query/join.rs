@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::element::{Marker, OptionalExpressions, Projection, QueryElement, QueryResult};
 use super::expression::Expression;
+use super::filters::IgnoredFilters;
 use super::include::{IncludeRoot, sides};
 use super::node::ExpressionNode;
 use super::queryable::{Mistake, Queryable};
@@ -107,6 +108,7 @@ pub struct JoinSource {
     query: Query,
     keys: Vec<(ExpressionNode, ExpressionNode)>,
     includes: Vec<IncludeRoot>,
+    ignored_filters: IgnoredFilters,
     /// None for the context of the query itself.
     context: Option<Arc<ContextInner>>,
     mistake: Option<Mistake>,
@@ -131,6 +133,7 @@ impl<S: Entity, T: Entity> CollectionSelector<Outer<S>> for NavigationExpression
                 query: Query::from_source(outer.source.clone()),
                 keys: Vec::new(),
                 includes: Vec::new(),
+                ignored_filters: IgnoredFilters::None,
                 context: None,
                 mistake: Some(Mistake::OtherContext),
             };
@@ -142,6 +145,7 @@ impl<S: Entity, T: Entity> CollectionSelector<Outer<S>> for NavigationExpression
             query: Query::all(entity_types[navigation.target_entity_type()].clone()),
             keys: keys.map(|(l, r)| (ExpressionNode::Property(*l), ExpressionNode::Property(*r))).collect(),
             includes: Vec::new(),
+            ignored_filters: IgnoredFilters::None,
             context: None,
             mistake: None,
         }
@@ -156,6 +160,7 @@ impl<S, T: QueryResult, M> CollectionSelector<S> for Queryable<T, M> {
             query: self.query,
             keys: Vec::new(),
             includes: self.includes,
+            ignored_filters: self.ignored_filters,
             context: Some(self.context),
             mistake: self.mistake,
         }
@@ -202,6 +207,7 @@ impl<T: QueryResult, M> Queryable<T, M> {
         let mistake = is_other.then_some(Mistake::OtherContext);
         query.mistake = mistake.or(query.mistake).or(inner.mistake);
         query.query.operators.push(QueryOperator::Join { kind, inner: Box::new(inner.query), keys: inner.keys });
+        query.ignored_filters.extend(inner.ignored_filters);
         query.includes.extend(inner.includes.into_iter().map(|i| i.moved_by(offset)));
         query.project(result)
     }
@@ -262,6 +268,7 @@ impl<T: QueryResult, M> Queryable<T, M> {
             query: self.query.clone(),
             keys: outer.into_iter().zip(key_nodes(key(T::expressions(&mut 0)))).collect(),
             includes: self.includes.clone(),
+            ignored_filters: self.ignored_filters.clone(),
             context: Some(self.context.clone()),
             mistake: self.mistake,
         }

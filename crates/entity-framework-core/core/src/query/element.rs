@@ -10,7 +10,8 @@ use std::vec;
 use rustnet_system::{Exception, Result};
 
 use super::expression::{Expression, MemberExpression};
-use super::include::{self, RowSet};
+use super::filters::QueryFilters;
+use super::include::{self, IncludeRoot, RowSet};
 use super::node::{ExpressionNode, UnaryOperator};
 use super::values::Nullability;
 use crate::complex_type::ComplexType;
@@ -168,6 +169,45 @@ impl Layout {
             Self::Entity(entity_type) => entity_type.has_owned,
             Self::Group(parts) => parts.iter().any(Self::has_owned),
             Self::Optional(inner) => inner.has_owned(),
+        }
+    }
+
+    /// The number of columns.
+    fn width(&self) -> usize {
+        match self {
+            Self::Value => 1,
+            Self::Entity(entity_type) if entity_type.is_owned() => entity_type.declared_count,
+            Self::Entity(entity_type) => entity_type.properties().len(),
+            Self::Group(parts) => parts.iter().map(Self::width).sum(),
+            Self::Optional(inner) => 1 + inner.width(),
+        }
+    }
+
+    /// Asks the filters of all entities that will be included.
+    pub(crate) fn prepare_includes(
+        &self,
+        offset: usize,
+        includes: &[IncludeRoot],
+        filters: &mut QueryFilters<'_>,
+    ) -> Result<()> {
+        if includes.is_empty() {
+            return Ok(());
+        }
+        match self {
+            Self::Value => Ok(()),
+            Self::Entity(entity_type) => match includes.iter().find(|i| i.offset == offset) {
+                Some(root) => filters.prepare(entity_type, &root.includes),
+                None => Ok(()),
+            },
+            Self::Group(parts) => {
+                let mut offset = offset;
+                for part in parts {
+                    part.prepare_includes(offset, includes, filters)?;
+                    offset += part.width();
+                }
+                Ok(())
+            }
+            Self::Optional(inner) => inner.prepare_includes(offset + 1, includes, filters),
         }
     }
 }

@@ -8,6 +8,7 @@ mod hierarchy;
 mod index;
 mod model;
 mod ownership;
+mod query_filter;
 mod relationships;
 
 pub use crate::navigation::NavigationDefinition;
@@ -22,6 +23,7 @@ pub use index::{Index, IndexBuilder, IndexDefinition};
 pub(crate) use model::storing_error;
 pub use model::{EntityType, Model, Property, ValueGenerated};
 pub use ownership::{OwnedNavigationBuilder, OwnershipBuilder};
+pub use query_filter::QueryFilter;
 pub use relationships::{
     CollectionNavigationBuilder, OneToOneBuilder, ReferenceNavigationBuilder, RelationshipBuilder,
 };

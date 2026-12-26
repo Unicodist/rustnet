@@ -13,6 +13,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let mut base: Option<&Ident> = None;
     let mut sets = Vec::new();
+    let mut properties = Vec::new();
     for field in &fields.named {
         let ident = field.ident.as_ref().expect("fields are named");
         let segment = last_segment(&field.ty);
@@ -23,10 +24,12 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
             Some("DbSet") => sets.push((ident, entity_of(&field.ty)?)),
+            Some("ContextProperty") => properties.push(ident),
             _ => {
                 return Err(syn::Error::new_spanned(
                     field,
-                    "a context has one field of type `DbContext`, and `DbSet<T>` fields",
+                    "a context has one field of type `DbContext`, `DbSet<T>` fields, and `ContextProperty<T>` fields for other \
+                     values",
                 ));
             }
         }
@@ -43,6 +46,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let set_ident: Vec<_> = sets.iter().map(|(ident, _)| ident).collect();
     let set_name = sets.iter().map(|(ident, _)| ident.unraw().to_string());
+    let property_index = 0..properties.len();
     let set_entity = sets.iter().map(|(_, entity)| entity);
 
     Ok(quote! {
@@ -65,8 +69,14 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #(#krate::__private::__add_set::<#set_entity>(model, #set_name);)*
                     Self::on_model_creating(model)
                 })?;
+                Self::from_context(context)
+            }
+
+            fn from_context(context: #krate::DbContext) -> #krate::__private::Result<Self> {
+                context.__check_type::<Self>()?;
                 ::core::result::Result::Ok(Self {
                     #(#set_ident: context.set()?,)*
+                    #(#properties: context.__property(#property_index),)*
                     #base: context,
                 })
             }

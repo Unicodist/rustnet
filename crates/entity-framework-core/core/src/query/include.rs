@@ -9,6 +9,7 @@ use hashbrown::{HashMap, HashSet};
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
+use super::filters::QueryFilters;
 use super::join::width;
 use super::node::{BinaryOperator, ExpressionNode, NodeRef};
 use super::queryable::Queryable;
@@ -120,8 +121,8 @@ impl<T, M, P> fmt::Debug for IncludableQueryable<T, M, P> {
 /// `IncludeTreeNode`: a navigation to read, and those of its entities.
 #[derive(Debug, Clone)]
 pub(crate) struct Include {
-    navigation: usize,
-    children: Vec<Include>,
+    pub(super) navigation: usize,
+    pub(super) children: Vec<Include>,
 }
 
 impl Include {
@@ -256,7 +257,7 @@ const COMPOSITE_KEYS_PER_QUERY: usize = 100;
 
 /// Reads the entities of navigations. `sets` has the rows that they belong to,
 /// and gets a set for each navigation; rows come after those that they belong
-/// to. Owned entities are always read.
+/// to. Owned entities are always read; they have no filters.
 ///
 /// The caller has begun the operation.
 pub(crate) async fn load(
@@ -264,6 +265,7 @@ pub(crate) async fn load(
     token: &CancellationToken,
     sets: &mut Vec<RowSet>,
     includes: &[Include],
+    mut filters: Option<&mut QueryFilters<'_>>,
 ) -> Result<()> {
     let mut waiting = vec![(0, includes)];
     while let Some((parent, includes)) = waiting.pop() {
@@ -300,8 +302,15 @@ pub(crate) async fn load(
             let keys: Vec<&Key> = all.iter().filter(|key| known.insert(*key)).collect();
             let size = if remote.len() == 1 { KEYS_PER_QUERY } else { COMPOSITE_KEYS_PER_QUERY };
             let mut related = Vec::new();
+            let filter = match &mut filters {
+                Some(filters) => filters.condition(&target)?,
+                None => None,
+            };
             for keys in keys.chunks(size) {
-                let query = related_query(&target, navigation, keys);
+                let mut query = related_query(&target, navigation, keys);
+                if let Some(filter) = &filter {
+                    query.filter_source(filter.clone());
+                }
                 related.extend(context.execute_query(&query, token).await?);
             }
             sort_owned(&mut related, &target, navigation);
@@ -334,17 +343,20 @@ pub(crate) fn has_key(entity_type: &EntityType, properties: &[usize], keys: &[&K
         let values = keys.iter().flat_map(|key| key.values().iter().cloned()).collect();
         return ExpressionNode::In(NodeRef::new(ExpressionNode::Property(*property)), values);
     }
-    let conditions = keys.iter().map(|key| {
-        let parts = properties.iter().zip(key.values()).map(|(property, value)| {
-            let value = ExpressionNode::Constant(value.clone(), entity_type.properties[*property].model_type);
-            ExpressionNode::binary(BinaryOperator::Equal, ExpressionNode::Property(*property), value)
-        });
-        let all = parts.reduce(|a, b| ExpressionNode::binary(BinaryOperator::AndAlso, a, b));
-        all.expect("keys have properties")
-    });
+    let conditions = keys.iter().map(|key| key_equals(entity_type, properties, key.values()));
     conditions
         .reduce(|a, b| ExpressionNode::binary(BinaryOperator::OrElse, a, b))
         .unwrap_or_else(|| has_key(entity_type, &properties[..1], &[]))
+}
+
+/// The condition that properties have these values.
+pub(crate) fn key_equals(entity_type: &EntityType, properties: &[usize], values: &[DbValue]) -> ExpressionNode {
+    let parts = properties.iter().zip(values).map(|(property, value)| {
+        let value = ExpressionNode::Constant(value.clone(), entity_type.properties[*property].model_type);
+        ExpressionNode::binary(BinaryOperator::Equal, ExpressionNode::Property(*property), value)
+    });
+    let all = parts.reduce(|a, b| ExpressionNode::binary(BinaryOperator::AndAlso, a, b));
+    all.expect("keys have properties")
 }
 
 /// Reads the entities of an ownership whose owner has this key, and tracks them.
@@ -362,7 +374,7 @@ pub(crate) async fn load_owned<T: Entity>(
     let mut rows = context.execute_query(&query, token).await?;
     sort_owned(&mut rows, target, navigation);
     let mut sets = vec![RowSet::new(target, rows)?];
-    load(context, token, &mut sets, &[]).await?;
+    load(context, token, &mut sets, &[], None).await?;
     track::<T>(context, sets)?;
     Ok(())
 }
@@ -408,7 +420,7 @@ pub(crate) async fn read_parts(
     let mut parts = Vec::new();
     for (entity_type, rows) in by_type {
         let mut sets = vec![RowSet { is_partial: false, ..RowSet::new(&entity_type, rows)? }];
-        load(context, token, &mut sets, &[]).await?;
+        load(context, token, &mut sets, &[], None).await?;
         for RowSet { entity_type, rows, .. } in sets.into_iter().skip(1).filter(|s| !s.entity_type.is_view()) {
             parts.extend(rows.into_iter().map(|row| (entity_type.clone(), row)));
         }
