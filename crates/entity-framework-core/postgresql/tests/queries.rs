@@ -861,6 +861,11 @@ struct Event {
     ends: Option<DateTime>,
     #[column("a_name_that_has_as_many_bytes_as_a_name_can_have_in_postgresql_")]
     name: String,
+    created: DateTime,
+    #[column(type_name = "varchar(3)")]
+    short: String,
+    #[column(type_name = "char(3)")]
+    fixed: String,
     #[column(type_name = "jsonb")]
     document: String,
     #[timestamp]
@@ -884,9 +889,11 @@ async fn column_types_in_projections() -> Result<()> {
     assert!(db.database().generate_create_script()?.contains(WITHOUT_TIME_ZONE));
     let starts = DateTime::new_hms(2024, 1, 2, 5, 0, 0)?;
     let noon = DateTime::new_hms(2024, 1, 2, 12, 0, 0)?;
-    db.events.add(Event { starts, name: "a".into(), document: "[1]".into(), ..Default::default() })?;
+    let created = DateTime::specify_kind(noon, DateTimeKind::Utc);
+    db.events.add(Event { starts, created, name: "a".into(), document: "[1]".into(), ..Default::default() })?;
     db.events.add(Event {
         starts,
+        created,
         ends: Some(noon),
         name: "b".into(),
         document: "[2]".into(),
@@ -919,6 +926,17 @@ async fn column_types_in_projections() -> Result<()> {
         Expression::<_, DateTime>::condition(e.id.eq(1), e.starts, constants)
     });
     assert_eq!(nested.select(|n| (n, n.hour())).to_array_async().await?, [(starts, 5), (noon, 12)]);
+    let mixed = events.select(|e| Expression::<_, DateTime>::condition(e.id.eq(1), e.starts, e.created));
+    let utc = |time| DateTime::specify_kind(time, DateTimeKind::Utc);
+    let expected = [(utc(starts), 5), (utc(noon), 12)];
+    assert_eq!(mixed.select(|m| (m, m.hour())).to_array_async().await?, expected);
+    let texts = events.select(|e| {
+        let constants = Expression::<_, String>::condition(e.id.eq(2), "longer", "other");
+        let short = Expression::<_, String>::condition(e.id.eq(1), e.short, constants.clone());
+        (short, Expression::<_, String>::condition(e.id.eq(1), e.fixed, constants))
+    });
+    assert_eq!(texts.to_array_async().await?[1], ("longer".to_owned(), "longer".to_owned()));
+
     let documents = events.select(|e| Expression::<_, Option<String>>::condition(e.id.eq(1), e.document, None));
     assert_eq!(documents.to_array_async().await?, [Some("[1]".to_owned()), None]);
     let days = [starts, noon];

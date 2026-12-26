@@ -328,11 +328,28 @@ pub trait IRelationalProvider: Send + Sync {
     }
 
     /// The SQL for a value that is compared, or `None` for `value` itself. The
-    /// value is computed from a column that has a type of its own. It is only
-    /// different in databases such as SQLite, where that decides how a value is
-    /// stored.
-    fn translate_comparand(&self, value: &SqlExpression, db_type: DbType) -> Option<SqlExpression> {
-        let _ = (value, db_type);
+    /// value is computed from a column that has the type `column_type` of its
+    /// own. It is only different in databases such as SQLite, where that
+    /// decides how a value is stored.
+    fn translate_comparand(&self, value: &SqlExpression, db_type: DbType, column_type: &str) -> Option<SqlExpression> {
+        let _ = (value, db_type, column_type);
+        None
+    }
+
+    /// The SQL that converts a value of a column that has the type
+    /// `column_type` of its own to [`type_name`](Self::type_name), for a `CASE`
+    /// or `COALESCE` whose other value has another type. `None` if the database
+    /// does the right thing by itself.
+    fn translate_store_type(&self, value: &SqlExpression, db_type: DbType, column_type: &str) -> Option<SqlExpression> {
+        let _ = (value, db_type, column_type);
+        None
+    }
+
+    /// The type for a constant that stands for a value of a column with the type
+    /// `column_type` of its own. It must not change the constant, so it has no
+    /// length. `None` for [`type_name`](Self::type_name).
+    fn constant_type_name(&self, db_type: DbType, column_type: &str) -> Option<String> {
+        let _ = (db_type, column_type);
         None
     }
 

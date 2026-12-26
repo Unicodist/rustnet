@@ -931,7 +931,7 @@ async fn group_by() -> Result<()> {
             let weights: Vec<f32> = p.iter().filter_map(|p| p.weight).collect();
             let sum = weights.iter().fold(0.0, |a, b| a + b);
             let max = weights.iter().copied().reduce(f32::max);
-            let average = (!weights.is_empty()).then(|| sum / weights.len() as f32);
+            let average = (!weights.is_empty()).then_some(sum / weights.len() as f32);
             (author, sum, max, average, author, author.unwrap_or(0) * p.len() as i32)
         }),
     )

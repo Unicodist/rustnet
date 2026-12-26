@@ -450,10 +450,13 @@ impl<'a> QueryTranslator<'a> {
             ExpressionNode::Property(index) => row.columns[*index].is_computed,
             _ => true,
         };
-        if !is_computed || self.column_type(node, row).is_none() {
-            return Ok(value);
-        }
-        Ok(self.provider.translate_comparand(&value, node.db_type(&row.infos)).unwrap_or(value))
+        let comparand = match self.column_type(node, row) {
+            Some(column_type) if is_computed => {
+                self.provider.translate_comparand(&value, node.db_type(&row.infos), column_type)
+            }
+            _ => None,
+        };
+        Ok(comparand.unwrap_or(value))
     }
 
     /// A conditional or `??`, of which SQL returns one of two values. A
@@ -465,10 +468,19 @@ impl<'a> QueryTranslator<'a> {
             | ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => (&**left, &**right),
             _ => return self.value(node, row),
         };
-        let column_type = column_type.or_else(|| self.column_type(node, row));
-        let value = |node: &ExpressionNode, other: &ExpressionNode| {
+        let own_type = self.column_type(node, row);
+        let column_type = own_type.or(column_type);
+        let value = |node: &ExpressionNode, other: &ExpressionNode| -> Result<SqlExpression> {
             let ExpressionNode::Constant(value, db_type) = node else {
-                return self.alternatives(node, row, column_type);
+                let sql = self.alternatives(node, row, column_type)?;
+                return Ok(match self.column_type(node, row) {
+                    // The other value has another type.
+                    Some(column_type) if own_type.is_none() => {
+                        let db_type = node.db_type(&row.infos);
+                        self.provider.translate_store_type(&sql, db_type, column_type).unwrap_or(sql)
+                    }
+                    _ => sql,
+                });
             };
             let sql = match value {
                 DbValue::Null => SqlExpression::raw("NULL"),
@@ -477,10 +489,8 @@ impl<'a> QueryTranslator<'a> {
             if has_type(other) {
                 return Ok(sql);
             }
-            // The type of a column can be one that only a table can have, such
-            // as `serial`.
-            let column_type = column_type.filter(|_| !db_type.is_integer());
-            Ok(sql.cast(column_type.unwrap_or_else(|| self.provider.type_name(*db_type))))
+            let type_name = column_type.and_then(|c| self.provider.constant_type_name(*db_type, c));
+            Ok(sql.cast(type_name.as_deref().unwrap_or_else(|| self.provider.type_name(*db_type))))
         };
         let (if_true, if_false) = (value(left, right)?, value(right, left)?);
         Ok(match node {
@@ -979,12 +989,19 @@ impl<'a> QueryTranslator<'a> {
     }
 
     /// The column type that the model gives to a value that comes from a column.
+    /// `None` is the type that the provider uses.
     fn column_type<'r>(&self, node: &ExpressionNode, row: &'r Row) -> Option<&'r str> {
         match node {
             ExpressionNode::Property(index) => row.columns[*index].column_type.as_deref(),
             ExpressionNode::Binary(BinaryOperator::Coalesce, left, right)
             | ExpressionNode::Conditional(_, left, right) => {
-                self.column_type(left, row).or_else(|| self.column_type(right, row))
+                let (a, b) = (self.column_type(left, row), self.column_type(right, row));
+                match (has_type(left), has_type(right)) {
+                    (true, false) => a,
+                    (false, true) => b,
+                    // See `alternatives` for types that differ.
+                    _ => a.filter(|a| b.is_some_and(|b| a.eq_ignore_ascii_case(b))),
+                }
             }
             _ => None,
         }

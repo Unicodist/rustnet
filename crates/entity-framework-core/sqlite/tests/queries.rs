@@ -942,7 +942,14 @@ struct Product {
     stock: i32,
     #[column(type_name = "text")]
     weight: Option<f64>,
+    #[column(type_name = "TEXT")]
+    exact: Decimal,
+    exact_too: Decimal,
+    #[column(type_name = "datetime")]
+    sold: DateTime,
 }
+
+type Columns = <Product as query::QueryElement>::Expressions<Product>;
 
 #[derive(DbContext)]
 struct Shop {
@@ -956,6 +963,7 @@ async fn computed_values_are_compared_like_their_columns() -> Result<()> {
     let db = Shop::new(database.options())?;
     db.database().ensure_created_async().await?;
     let price: Decimal = "1.5".parse()?;
+    let day = DateTime::new_hms(2024, 1, 2, 12, 0, 0)?;
     let product = |code: &str| Product { price, code: code.into(), stock: 7, weight: Some(2.0), ..Default::default() };
     db.products.add_range([product("42"), product("x")])?;
     db.save_changes_async().await?;
@@ -968,6 +976,31 @@ async fn computed_values_are_compared_like_their_columns() -> Result<()> {
     let all = products.group_by(|p| p.product_id).select(|g| (g.key, g.max(|p| p.code), g.min(|p| p.stock)));
     assert_eq!(all.where_(|r| r.1.eq("42")).count_async().await?, 1);
     assert_eq!(all.where_(|r| r.1.ne("x") & r.2.eq(7) & r.2.lt(10)).count_async().await?, 1);
+    // All digits count in a text.
+    let exact: Decimal = "0.12345678901234567891".parse()?;
+    products.add(Product { price, code: "y".into(), exact, exact_too: exact, sold: day, ..Default::default() })?;
+    db.save_changes_async().await?;
+    let computed = |p: Columns| Expression::<_, Decimal>::condition(p.product_id.gt(0), p.exact, p.exact);
+    let next: Decimal = "0.12345678901234567892".parse()?;
+    assert_eq!(products.count_where_async(|p| computed(p).eq(exact)).await?, 1);
+    assert_eq!(products.count_where_async(|p| computed(p).eq(next)).await?, 0);
+    // Two columns that store the same type in different ways.
+    let mixed = |p: Columns| Expression::<_, Decimal>::condition(p.product_id.lt(3), p.price, p.exact_too);
+    assert_eq!(products.count_where_async(|p| mixed(p).eq(price)).await?, 2);
+    assert_eq!(products.count_where_async(|p| mixed(p).eq(exact)).await?, 1);
+    // Constants stay as they are.
+    let constants = products.order_by_descending(|p| p.product_id).select(|p| {
+        let days = Expression::<_, DateTime>::condition(p.product_id.eq(2), day, day);
+        let codes = Expression::<_, String>::condition(p.product_id.eq(2), "z", "007");
+        (
+            Expression::<_, DateTime>::condition(p.product_id.eq(9), p.sold, days),
+            Expression::<_, String>::condition(p.product_id.eq(9), p.code, codes),
+        )
+    });
+    assert_eq!(constants.first_async().await?, (day, "007".to_owned()));
+    products.remove(products.first_where_async(|p| p.code.eq("y")).await?)?;
+    db.save_changes_async().await?;
+
     // Also after a subquery.
     let limited = all.order_by(|r| r.0).take(5);
     assert_eq!(limited.where_(|r| r.1.is_in(["42", "x"]) & r.2.gt(6)).count_async().await?, 2);
