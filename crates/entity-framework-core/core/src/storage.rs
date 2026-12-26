@@ -14,7 +14,7 @@ use crate::change_tracking::EntityState;
 use crate::metadata::{EntityType, Model, Property};
 use crate::options::CoreOptions;
 use crate::property_set::PropertySet;
-use crate::query::ExpressionNode;
+use crate::query::{Aggregation, ExpressionNode, NodeRef};
 use crate::value::{DbType, DbValue};
 
 pub use crate::context::OperationGuard;
@@ -39,9 +39,8 @@ pub trait IDatabaseProvider: Send + Sync {
 ///
 /// The context runs one operation at a time.
 pub trait IDatabase: Send + Sync {
-    /// The rows of `query`: for entities, each has the values of all
-    /// properties in the order of their indexes. Integers can have another
-    /// size than their property.
+    /// The rows of `query`, with the values of all [columns](Query::columns). Integers can have another
+    /// size than their column.
     fn query<'a>(&'a self, query: &'a Query, token: &'a CancellationToken) -> DatabaseFuture<'a, Vec<Vec<DbValue>>>;
 
     /// `ToQueryString()`: the text that is sent to the database.
@@ -155,10 +154,14 @@ fn savepoints_not_supported<'a>() -> DatabaseFuture<'a, ()> {
 }
 
 /// The rows to read.
+///
+/// The rows start with the columns of a table, and each operator says which
+/// ones they have after it. An [`ExpressionNode::Property`] is the number of a
+/// column of the rows that the operator gets.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Query {
-    /// The table.
+    /// The table. Its columns are the properties of the type.
     pub entity_type: Arc<EntityType>,
     /// The primary key of the row to read, in the order of the key's
     /// properties, or `None` for all rows. With a key, there are no operators
@@ -179,6 +182,11 @@ pub enum QueryOperator {
     Where(ExpressionNode),
     /// `OrderBy(key).ThenBy(key)`: sorts the rows. There is at least one key.
     OrderBy(Vec<Ordering>),
+    /// `ThenBy(key)`: sorts the rows that are equal in the order so far, which
+    /// may be from before other operators. There is at least one key.
+    ThenBy(Vec<Ordering>),
+    /// `Reverse()`: turns the order around.
+    Reverse,
     /// `Skip(offset).Take(limit)`: leaves out rows at the start, and then all
     /// after the limit.
     Limit {
@@ -187,6 +195,173 @@ pub enum QueryOperator {
         /// How many rows to keep, or `None` for all.
         limit: Option<u64>,
     },
+    /// `Select(...)`: the rows have a column for each of these. There is at
+    /// least one.
+    Select(Vec<ExpressionNode>),
+    /// `Distinct()`: keeps one of the rows that are equal in all columns. Null
+    /// equals null. The order may be lost.
+    Distinct,
+    /// `GroupBy(key)`: one row for each different combination of the keys, with
+    /// a column for each key and then one for each aggregation. Null is a key
+    /// like others. The order is lost.
+    GroupBy {
+        /// The keys, for the rows that are grouped. There is at least one.
+        keys: Vec<ExpressionNode>,
+        /// What to compute from the rows of each group. The expressions are for
+        /// these rows too.
+        aggregations: Vec<Aggregation>,
+    },
+    /// `Join(...)`: the pairs of the rows with those of another query. A pair
+    /// has the columns of the row, and then those of the inner one. The order
+    /// of the rows stays, and that of `inner` may be lost.
+    Join {
+        /// What happens to rows without a partner.
+        kind: JoinKind,
+        /// The other query. Its result is [`QueryResultKind::Rows`], and it has
+        /// no key.
+        inner: Box<Query>,
+        /// What must be equal: an expression for the rows, and one for those of
+        /// `inner`. Null equals nothing. All rows are pairs if there are none.
+        keys: Vec<(ExpressionNode, ExpressionNode)>,
+    },
+}
+
+/// The kinds of [`QueryOperator::Join`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum JoinKind {
+    /// Rows without a partner are left out.
+    Inner,
+    /// Rows without a partner get one whose columns are all null.
+    Left,
+    /// There are no keys: every row with every other one.
+    Cross,
+}
+
+/// A column of the rows of a query.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct QueryColumn {
+    /// The type of the values.
+    pub db_type: DbType,
+    /// Whether they can be null.
+    pub is_nullable: bool,
+    /// The property that the values come from, as it is stored, or `None` if
+    /// they are computed.
+    pub property: Option<(Arc<EntityType>, usize)>,
+}
+
+impl QueryColumn {
+    /// The columns of the table of an entity type.
+    pub fn of_entity(entity_type: &Arc<EntityType>) -> Vec<Self> {
+        let columns = entity_type.properties().iter().map(|property| Self {
+            db_type: property.db_type(),
+            is_nullable: property.is_nullable(),
+            property: Some((entity_type.clone(), property.index())),
+        });
+        columns.collect()
+    }
+
+    /// The property that the values come from.
+    pub fn property(&self) -> Option<&Property> {
+        self.property.as_ref().map(|(entity_type, index)| &entity_type.properties()[*index])
+    }
+
+    /// The values of an expression, for rows with `columns`.
+    fn of_node(node: &ExpressionNode, columns: &[Self]) -> Self {
+        match node {
+            ExpressionNode::Property(index) => columns[*index].clone(),
+            _ => Self { db_type: node.db_type(columns), is_nullable: node.is_nullable(columns), property: None },
+        }
+    }
+}
+
+impl QueryOperator {
+    /// The columns of the rows after the operator, or `None` if they are the
+    /// same as before it.
+    pub fn columns(&self, columns: &[QueryColumn]) -> Option<Vec<QueryColumn>> {
+        let of_nodes = |nodes: &[ExpressionNode]| nodes.iter().map(|n| QueryColumn::of_node(n, columns)).collect();
+        match self {
+            Self::Select(nodes) => Some(of_nodes(nodes)),
+            Self::GroupBy { keys, aggregations } => {
+                let mut after: Vec<QueryColumn> = of_nodes(keys);
+                after.extend(aggregations.iter().map(|aggregation| QueryColumn {
+                    db_type: aggregation.db_type,
+                    is_nullable: aggregation.is_nullable(columns),
+                    property: None,
+                }));
+                Some(after)
+            }
+            Self::Join { kind, inner, .. } => {
+                let mut after = columns.to_vec();
+                after.extend(inner.columns().into_iter().map(|column| QueryColumn {
+                    is_nullable: column.is_nullable || *kind == JoinKind::Left,
+                    ..column
+                }));
+                Some(after)
+            }
+            _ => None,
+        }
+    }
+
+    /// The expressions, without those of another query.
+    fn nodes_mut(&mut self) -> Vec<&mut ExpressionNode> {
+        match self {
+            Self::Where(predicate) => vec![predicate],
+            Self::OrderBy(orderings) | Self::ThenBy(orderings) => orderings.iter_mut().map(|o| &mut o.key).collect(),
+            Self::Select(nodes) => nodes.iter_mut().collect(),
+            Self::GroupBy { keys, .. } => keys.iter_mut().collect(),
+            Self::Join { keys, .. } => keys.iter_mut().flat_map(|(outer, inner)| [outer, inner]).collect(),
+            Self::Limit { .. } | Self::Reverse | Self::Distinct => Vec::new(),
+        }
+    }
+
+    fn is_shallow(&self) -> bool {
+        match self {
+            Self::Where(predicate) => predicate.is_shallow(),
+            Self::OrderBy(orderings) | Self::ThenBy(orderings) => orderings.iter().all(|o| o.key.is_shallow()),
+            Self::Select(nodes) => nodes.iter().all(ExpressionNode::is_shallow),
+            Self::GroupBy { keys, aggregations } => {
+                let mut operands = aggregations.iter().flat_map(|a| a.selector.iter().chain(&a.filter));
+                keys.iter().all(ExpressionNode::is_shallow) && operands.all(|o| o.is_shallow())
+            }
+            Self::Join { inner, keys, .. } => {
+                inner.is_shallow() && keys.iter().all(|(outer, inner)| outer.is_shallow() && inner.is_shallow())
+            }
+            Self::Limit { .. } | Self::Reverse | Self::Distinct => true,
+        }
+    }
+
+    fn balance(&mut self) -> Result<()> {
+        for node in self.nodes_mut() {
+            balance(node)?;
+        }
+        match self {
+            Self::GroupBy { aggregations, .. } => {
+                for operand in aggregations.iter_mut().flat_map(|a| a.selector.iter_mut().chain(&mut a.filter)) {
+                    let mut node = ExpressionNode::clone(operand);
+                    balance(&mut node)?;
+                    *operand = NodeRef::new(node);
+                }
+                Ok(())
+            }
+            Self::Join { inner, .. } => inner.balance(),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// More are an error, because providers recurse into them.
+const MAX_NESTED_QUERIES: usize = 64;
+
+fn balance(node: &mut ExpressionNode) -> Result<()> {
+    *node = node.balance().ok_or_else(|| {
+        Exception::invalid_operation(
+            "The query contains an expression with too many nested operations. Compute a part of it before the query, \
+             or use 'is_in' to compare with many values.",
+        )
+    })?;
+    Ok(())
 }
 
 /// A key to sort by.
@@ -202,8 +377,8 @@ pub struct Ordering {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum QueryResultKind {
-    /// The rows, each with the values of all properties.
-    Entities,
+    /// The rows, with all columns.
+    Rows,
     /// One row with one value: whether there are rows.
     Any,
     /// One row with one value: the number of rows.
@@ -223,6 +398,8 @@ pub enum QueryResultKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Aggregate {
+    /// The number of values. Only for groups; see [`QueryResultKind::Count`].
+    Count,
     /// The smallest value, or null if there is none.
     Min,
     /// The largest value, or null if there is none.
@@ -235,57 +412,84 @@ pub enum Aggregate {
 
 impl Query {
     pub(crate) fn all(entity_type: Arc<EntityType>) -> Self {
-        Self { entity_type, key: None, operators: Vec::new(), result: QueryResultKind::Entities }
+        Self { entity_type, key: None, operators: Vec::new(), result: QueryResultKind::Rows }
     }
 
     pub(crate) fn by_key(entity_type: Arc<EntityType>, key: Vec<DbValue>) -> Self {
         Self { key: Some(key), ..Self::all(entity_type) }
     }
 
+    /// The columns of the rows after all operators.
+    pub fn columns(&self) -> Vec<QueryColumn> {
+        let table = QueryColumn::of_entity(&self.entity_type);
+        self.operators.iter().fold(table, |columns, operator| operator.columns(&columns).unwrap_or(columns))
+    }
+
     /// The same query, with expressions that providers can recurse into.
     pub(crate) fn balanced(&self) -> Result<Cow<'_, Self>> {
-        let is_shallow = |operator: &QueryOperator| match operator {
-            QueryOperator::Where(predicate) => predicate.is_shallow(),
-            QueryOperator::OrderBy(orderings) => orderings.iter().all(|o| o.key.is_shallow()),
-            QueryOperator::Limit { .. } => true,
-        };
+        if !self.has_nesting_of_at_most(MAX_NESTED_QUERIES) {
+            return Err(Exception::invalid_operation(
+                "The query contains too many nested queries: the inner query of a join has a join with another inner \
+                 query, and so on. Read a part of the data before the query.",
+            ));
+        }
+        if self.is_shallow() {
+            return Ok(Cow::Borrowed(self));
+        }
+        let mut query = self.clone();
+        query.balance()?;
+        Ok(Cow::Owned(query))
+    }
+
+    fn has_nesting_of_at_most(&self, depth: usize) -> bool {
+        self.operators.iter().all(|operator| match operator {
+            QueryOperator::Join { inner, .. } => depth > 0 && inner.has_nesting_of_at_most(depth - 1),
+            _ => true,
+        })
+    }
+
+    fn is_shallow(&self) -> bool {
         let is_result_shallow = match &self.result {
             QueryResultKind::Aggregate { selector, .. } => selector.is_shallow(),
             _ => true,
         };
-        if is_result_shallow && self.operators.iter().all(is_shallow) {
-            return Ok(Cow::Borrowed(self));
-        }
-        let balance = |node: &mut ExpressionNode| -> Result<()> {
-            *node = node.balance().ok_or_else(|| {
-                Exception::invalid_operation(
-                    "The query contains an expression with too many nested operations. Compute a part of it before the \
-                     query, or use 'is_in' to compare with many values.",
-                )
-            })?;
-            Ok(())
-        };
-        let mut query = self.clone();
-        for operator in &mut query.operators {
-            match operator {
-                QueryOperator::Where(predicate) => balance(predicate)?,
-                QueryOperator::OrderBy(orderings) => orderings.iter_mut().try_for_each(|o| balance(&mut o.key))?,
-                QueryOperator::Limit { .. } => {}
-            }
-        }
-        if let QueryResultKind::Aggregate { selector, .. } = &mut query.result {
-            balance(selector)?;
-        }
-        Ok(Cow::Owned(query))
+        is_result_shallow && self.operators.iter().all(QueryOperator::is_shallow)
     }
 
-    /// The order of the rows, or nothing if they have none.
-    pub(crate) fn orderings(&self) -> &[Ordering] {
-        let orderings = self.operators.iter().rev().find_map(|o| match o {
-            QueryOperator::OrderBy(orderings) => Some(&orderings[..]),
-            _ => None,
-        });
-        orderings.unwrap_or_default()
+    fn balance(&mut self) -> Result<()> {
+        self.operators.iter_mut().try_for_each(QueryOperator::balance)?;
+        match &mut self.result {
+            QueryResultKind::Aggregate { selector, .. } => balance(selector),
+            _ => Ok(()),
+        }
+    }
+
+    /// Replaces the aggregates in an expression by columns of the last
+    /// [`GroupBy`](QueryOperator::GroupBy). The operators after it don't change
+    /// the columns, so new ones can be added at the end.
+    pub(crate) fn hoist_aggregates(&mut self, node: ExpressionNode) -> ExpressionNode {
+        for operator in self.operators.iter_mut().rev() {
+            match operator {
+                QueryOperator::GroupBy { keys, aggregations } => {
+                    return node.hoist_aggregates(aggregations, keys.len());
+                }
+                QueryOperator::Select(_) | QueryOperator::Join { .. } => return node,
+                _ => {}
+            }
+        }
+        node
+    }
+
+    /// Whether the rows have an order.
+    pub(crate) fn is_ordered(&self) -> bool {
+        for operator in self.operators.iter().rev() {
+            match operator {
+                QueryOperator::OrderBy(_) | QueryOperator::ThenBy(_) => return true,
+                QueryOperator::GroupBy { .. } | QueryOperator::Distinct => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The limit at the end, to change it.

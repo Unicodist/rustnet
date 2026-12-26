@@ -1,72 +1,259 @@
 //! Runs queries: what LINQ to Objects does in .NET.
 
 use std::borrow::Cow;
-use std::cmp::Ordering::{Greater, Less};
+use std::cmp::Ordering::{self, Greater, Less};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
-use rustnet_entity_framework_core::query::{BinaryOperator, ExpressionNode, Method, UnaryOperator};
-use rustnet_entity_framework_core::storage::{Aggregate, Query, QueryOperator, QueryResultKind};
+use rustnet_entity_framework_core::query::{Aggregation, BinaryOperator, ExpressionNode, Method, UnaryOperator};
+use rustnet_entity_framework_core::storage::{self, Aggregate, JoinKind, Query, QueryOperator, QueryResultKind};
 use rustnet_entity_framework_core::{DbType, DbValue};
 use rustnet_system::{Decimal, Exception, Result};
 
-use crate::store::Row;
+use crate::store::{Row, Store};
 
 const TRUE: DbValue = DbValue::Boolean(true);
 
-pub(crate) fn run<'a>(query: &Query, rows: impl Iterator<Item = &'a Row>) -> Result<Vec<Row>> {
-    let mut rows: Vec<&Row> = rows.collect();
-    for operator in &query.operators {
-        match operator {
-            QueryOperator::Where(predicate) => {
-                let mut kept = Vec::new();
-                for row in rows {
-                    if is_true(predicate, row)? {
-                        kept.push(row);
-                    }
-                }
-                rows = kept;
-            }
-            QueryOperator::OrderBy(orderings) => {
-                let mut keyed = Vec::with_capacity(rows.len());
-                for row in rows {
-                    let keys: Vec<_> = orderings.iter().map(|o| evaluate(&o.key, row)).collect::<Result<_>>()?;
-                    keyed.push((keys, row));
-                }
-                // Stable, like `Enumerable.OrderBy`.
-                keyed.sort_by(|(a, _), (b, _)| {
-                    let keys = orderings.iter().zip(a.iter().zip(b));
-                    let mut compared = keys.map(|(ordering, (a, b))| {
-                        let order = a.compare_to(b);
-                        if ordering.is_descending { order.reverse() } else { order }
-                    });
-                    compared.find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
-                });
-                rows = keyed.into_iter().map(|(_, row)| row).collect();
-            }
-            QueryOperator::Limit { offset, limit } => {
-                let length = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
-                rows.drain(..length(*offset).min(rows.len()));
-                rows.truncate(limit.map_or(usize::MAX, length));
-            }
-            _ => return Err(not_supported()),
-        }
-    }
+/// The rows after an operator.
+struct Rows<'a> {
+    rows: Vec<Cow<'a, Row>>,
+    /// The place of each row in the order so far. Rows that are equal in it
+    /// have the same one.
+    ranks: Vec<usize>,
+}
+
+pub(crate) fn run(query: &Query, store: &Store) -> Result<Vec<Row>> {
+    let rows = apply_operators(query, store)?.rows;
     let value = match &query.result {
-        QueryResultKind::Entities => return Ok(rows.into_iter().cloned().collect()),
+        QueryResultKind::Rows => return Ok(rows.into_iter().map(Cow::into_owned).collect()),
         QueryResultKind::Any => DbValue::Boolean(!rows.is_empty()),
         QueryResultKind::Count => DbValue::Int64(rows.len() as i64),
         QueryResultKind::Aggregate { aggregate: function, selector, db_type } => {
-            let mut values = Vec::with_capacity(rows.len());
-            for row in rows {
-                let value = evaluate(selector, row)?;
-                if !value.is_null() {
-                    values.push(value);
-                }
-            }
-            aggregate(*function, &values, *db_type)?
+            let values =
+                rows.iter().map(|row| evaluate(selector, row)).filter(|v| !v.as_ref().is_ok_and(|v| v.is_null()));
+            aggregate(*function, &values.collect::<Result<Vec<_>>>()?, *db_type)?
         }
         _ => return Err(not_supported()),
     };
     Ok(vec![vec![value]])
+}
+
+fn apply_operators<'a>(query: &Query, store: &'a Store) -> Result<Rows<'a>> {
+    let rows: Vec<_> = store.rows(&query.entity_type).map(Cow::Borrowed).collect();
+    let mut rows = Rows { ranks: vec![0; rows.len()], rows };
+    for operator in &query.operators {
+        rows = rows.apply(operator, store)?;
+    }
+    Ok(rows)
+}
+
+impl<'a> Rows<'a> {
+    fn unordered(rows: Vec<Cow<'a, Row>>) -> Self {
+        Self { ranks: vec![0; rows.len()], rows }
+    }
+
+    fn apply(mut self, operator: &QueryOperator, store: &'a Store) -> Result<Self> {
+        match operator {
+            QueryOperator::Where(predicate) => {
+                let mut kept = Self { rows: Vec::new(), ranks: Vec::new() };
+                for (row, rank) in self.rows.into_iter().zip(self.ranks) {
+                    if is_true(predicate, &row)? {
+                        kept.rows.push(row);
+                        kept.ranks.push(rank);
+                    }
+                }
+                Ok(kept)
+            }
+            QueryOperator::OrderBy(orderings) => {
+                self.ranks.fill(0);
+                self.then_by(orderings)
+            }
+            QueryOperator::ThenBy(orderings) => self.then_by(orderings),
+            QueryOperator::Reverse => {
+                self.rows.reverse();
+                self.ranks.reverse();
+                let last = self.ranks.first().copied().unwrap_or_default();
+                self.ranks.iter_mut().for_each(|rank| *rank = last - *rank);
+                Ok(self)
+            }
+            QueryOperator::Limit { offset, limit } => {
+                let length = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+                let offset = length(*offset).min(self.rows.len());
+                self.rows.drain(..offset);
+                self.ranks.drain(..offset);
+                self.rows.truncate(limit.map_or(usize::MAX, length));
+                self.ranks.truncate(self.rows.len());
+                Ok(self)
+            }
+            QueryOperator::Select(nodes) => {
+                let select = |row: &Cow<'a, Row>| {
+                    let values = nodes.iter().map(|n| Ok(evaluate(n, row)?.into_owned())).collect::<Result<_>>();
+                    values.map(Cow::Owned)
+                };
+                Ok(Self { rows: self.rows.iter().map(select).collect::<Result<_>>()?, ranks: self.ranks })
+            }
+            QueryOperator::Distinct => {
+                let mut known = HashSet::with_capacity(self.rows.len());
+                self.rows.retain(|row| known.insert(row.iter().map(Key::new).collect::<Vec<_>>()));
+                Ok(Self::unordered(self.rows))
+            }
+            QueryOperator::GroupBy { keys, aggregations } => self.group(keys, aggregations),
+            QueryOperator::Join { kind, inner, keys } => self.join(*kind, inner, keys, store),
+            _ => Err(not_supported()),
+        }
+    }
+
+    /// Sorts the rows, keeping the order so far. It is stable, like
+    /// `Enumerable.OrderBy`.
+    fn then_by(self, orderings: &[storage::Ordering]) -> Result<Self> {
+        let mut keyed = Vec::with_capacity(self.rows.len());
+        for (row, rank) in self.rows.into_iter().zip(self.ranks) {
+            let keys = orderings.iter().map(|o| Ok(evaluate(&o.key, &row)?.into_owned()));
+            keyed.push((rank, keys.collect::<Result<Vec<_>>>()?, row));
+        }
+        let compare = |(a_rank, a, _): &(usize, Vec<DbValue>, _), (b_rank, b, _): &(usize, Vec<DbValue>, _)| {
+            let mut compared = orderings.iter().zip(a.iter().zip(b)).map(|(ordering, (a, b))| {
+                let order = a.compare_to(b);
+                if ordering.is_descending { order.reverse() } else { order }
+            });
+            a_rank.cmp(b_rank).then_with(|| compared.find(|o| o.is_ne()).unwrap_or(Ordering::Equal))
+        };
+        keyed.sort_by(compare);
+        let mut ranks = Vec::with_capacity(keyed.len());
+        for (index, key) in keyed.iter().enumerate() {
+            let rank = match index.checked_sub(1) {
+                Some(previous) => ranks[previous] + usize::from(compare(&keyed[previous], key).is_ne()),
+                None => 0,
+            };
+            ranks.push(rank);
+        }
+        Ok(Self { rows: keyed.into_iter().map(|(.., row)| row).collect(), ranks })
+    }
+
+    fn group(self, keys: &[ExpressionNode], aggregations: &[Aggregation]) -> Result<Self> {
+        let mut positions = HashMap::new();
+        // The keys of each group, and its rows.
+        let mut groups: Vec<(Row, Vec<&Row>)> = Vec::new();
+        for row in &self.rows {
+            let values = keys.iter().map(|k| evaluate(k, row)).collect::<Result<Vec<_>>>()?;
+            let position = match positions.entry(values.iter().map(|v| Key::new(v)).collect::<Vec<_>>()) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    groups.push((values.into_iter().map(Cow::into_owned).collect(), Vec::new()));
+                    *entry.insert(groups.len() - 1)
+                }
+            };
+            groups[position].1.push(row);
+        }
+        let mut result = Vec::with_capacity(groups.len());
+        for (mut values, rows) in groups {
+            for aggregation in aggregations {
+                values.push(aggregate_group(aggregation, &rows)?);
+            }
+            result.push(Cow::Owned(values));
+        }
+        Ok(Self::unordered(result))
+    }
+
+    fn join(
+        self,
+        kind: JoinKind,
+        inner: &Query,
+        keys: &[(ExpressionNode, ExpressionNode)],
+        store: &'a Store,
+    ) -> Result<Self> {
+        if !matches!(kind, JoinKind::Inner | JoinKind::Left | JoinKind::Cross) {
+            return Err(not_supported());
+        }
+        let columns = inner.columns().len();
+        let inner = apply_operators(inner, store)?.rows;
+        // Rows with a null in the key equal none.
+        let mut partners: HashMap<Vec<Key>, Vec<usize>> = HashMap::new();
+        for (index, row) in inner.iter().enumerate() {
+            if let Some(key) = join_key(keys.iter().map(|(_, inner)| inner), row)? {
+                partners.entry(key).or_default().push(index);
+            }
+        }
+        let mut joined = Self { rows: Vec::new(), ranks: Vec::new() };
+        for (row, rank) in self.rows.iter().zip(self.ranks) {
+            let key = join_key(keys.iter().map(|(outer, _)| outer), row)?;
+            let partners = key.and_then(|key| partners.get(&key)).map_or(&[][..], |p| p);
+            let mut push = |partner: &mut dyn Iterator<Item = DbValue>| {
+                let mut values = Vec::with_capacity(row.len() + columns);
+                values.extend(row.iter().cloned());
+                values.extend(partner);
+                joined.rows.push(Cow::Owned(values));
+                joined.ranks.push(rank);
+            };
+            for partner in partners {
+                push(&mut inner[*partner].iter().cloned());
+            }
+            if partners.is_empty() && kind == JoinKind::Left {
+                push(&mut (0..columns).map(|_| DbValue::Null));
+            }
+        }
+        Ok(joined)
+    }
+}
+
+/// A value for finding equal ones, as `EqualityComparer<T>.Default` does.
+/// Integers of different sizes are equal, and so are times that are the same
+/// moment.
+#[derive(PartialEq, Eq, Hash)]
+enum Key {
+    Integer(i128),
+    Moment(i64),
+    Other(DbValue),
+}
+
+impl Key {
+    fn new(value: &DbValue) -> Self {
+        match (value.as_integer(), value) {
+            (Some(integer), _) => Self::Integer(integer),
+            (_, DbValue::DateTimeOffset(value)) => Self::Moment(value.utc_ticks()),
+            _ => Self::Other(value.clone()),
+        }
+    }
+}
+
+/// `None` if a part of the key is null.
+fn join_key<'n>(nodes: impl Iterator<Item = &'n ExpressionNode>, row: &[DbValue]) -> Result<Option<Vec<Key>>> {
+    let mut key = Vec::new();
+    for node in nodes {
+        let value = evaluate(node, row)?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        key.push(Key::new(&value));
+    }
+    Ok(Some(key))
+}
+
+fn aggregate_group(aggregation: &Aggregation, rows: &[&Row]) -> Result<DbValue> {
+    let mut known = HashSet::new();
+    let mut values = Vec::new();
+    let mut count = 0;
+    for row in rows {
+        if let Some(filter) = &aggregation.filter {
+            if !is_true(filter, row)? {
+                continue;
+            }
+        }
+        if let Some(selector) = &aggregation.selector {
+            let value = evaluate(selector, row)?;
+            if aggregation.is_distinct && !known.insert(Key::new(&value)) {
+                continue;
+            }
+            if !value.is_null() {
+                values.push(value);
+            }
+        }
+        count += 1;
+    }
+    match aggregation.aggregate {
+        Aggregate::Count => from_integer(count, aggregation.db_type),
+        function => aggregate(function, &values, aggregation.db_type),
+    }
 }
 
 fn not_supported() -> Exception {
@@ -88,7 +275,8 @@ fn aggregate(function: Aggregate, values: &[Cow<'_, DbValue>], db_type: DbType) 
         });
     }
     let integers = values.iter().filter_map(|v| v.as_integer()).sum::<i128>();
-    let floats = values.iter().filter_map(|v| as_float(v)).sum::<f64>();
+    // Not `sum`, which is -0.0 for no values.
+    let floats = values.iter().filter_map(|v| as_float(v)).fold(0.0, |sum, v| sum + v);
     let is_integer = values.first().is_none_or(|v| v.as_integer().is_some());
     Ok(match function {
         Aggregate::Min => first_by(values, Less),
@@ -165,6 +353,9 @@ fn evaluate<'a>(node: &'a ExpressionNode, row: &'a [DbValue]) -> Result<Cow<'a, 
             } else {
                 call(*method, &arguments)?
             }
+        }
+        ExpressionNode::Conditional(test, if_true, if_false) => {
+            return evaluate(if is_true(test, row)? { if_true } else { if_false }, row);
         }
         _ => return Err(not_supported()),
     }))

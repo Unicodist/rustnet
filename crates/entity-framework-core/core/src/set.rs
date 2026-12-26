@@ -14,7 +14,7 @@ use crate::context::{ContextInner, DbContext};
 use crate::entity::{Entity, Tracked};
 use crate::errors::check_has_key;
 use crate::metadata::EntityType;
-use crate::query::{QueryResult, Queryable, Rows};
+use crate::query::{Queryable, TrackAll};
 use crate::storage::Query;
 use crate::value::{DbType, DbValue, KeyValues, convert_key};
 
@@ -23,7 +23,7 @@ use crate::value::{DbType, DbValue, KeyValues, convert_key};
 ///
 /// It is also the [query](Queryable) for all of them, so it has the methods of
 /// [`Queryable`]: `db.blogs.where_(|b| b.rating.gt(3)).to_list_async()`.
-pub struct DbSet<T> {
+pub struct DbSet<T: Entity> {
     context: DbContext,
     entity_type: Arc<EntityType>,
     query: Queryable<T>,
@@ -134,8 +134,8 @@ impl<T: Entity> DbSet<T> {
             return Ok(tracked);
         }
         let query = Query::by_key(self.entity_type.clone(), key);
-        let sets = self.context.inner.query_entities(&query, &[], token).await?;
-        Ok(Tracked::from_rows(Rows { context: &self.context.inner, sets })?.into_iter().next())
+        let entities = self.context.inner.read::<T, TrackAll>(&query, &[], token).await?;
+        Ok(entities.into_iter().next())
     }
 
     fn convert_key(&self, key: Vec<DbValue>) -> Result<Option<Vec<DbValue>>> {
@@ -187,7 +187,7 @@ impl<T: Entity> DbSet<T> {
     }
 }
 
-impl<T> Deref for DbSet<T> {
+impl<T: Entity> Deref for DbSet<T> {
     type Target = Queryable<T>;
 
     fn deref(&self) -> &Queryable<T> {
@@ -195,13 +195,13 @@ impl<T> Deref for DbSet<T> {
     }
 }
 
-impl<T> Clone for DbSet<T> {
+impl<T: Entity> Clone for DbSet<T> {
     fn clone(&self) -> Self {
         Self { context: self.context.clone(), entity_type: self.entity_type.clone(), query: self.query.clone() }
     }
 }
 
-impl<T> fmt::Debug for DbSet<T> {
+impl<T: Entity> fmt::Debug for DbSet<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "DbSet<{}>", self.entity_type.name())
     }

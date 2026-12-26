@@ -360,7 +360,7 @@ async fn random_conditions_agree_with_the_in_memory_provider() -> Result<()> {
 
 #[tokio::test]
 async fn operators_are_applied_in_order() -> Result<()> {
-    type Operator = fn(&Queryable<Item, Item>) -> Queryable<Item, Item>;
+    type Operator = fn(&Queryable<Item, NoTracking>) -> Queryable<Item, NoTracking>;
     let f = Fixture::new().await?;
     let queries: [Operator; 16] = [
         |q| q.as_queryable(),
@@ -639,6 +639,13 @@ async fn a_view_is_read_through_a_keyless_type() -> Result<()> {
     assert_eq!(db.popular.as_no_tracking().where_(|p| p.rating.eq(6)).first_async().await?.rating, 6);
     // Rows without a key can't be told apart, so they aren't tracked.
     assert_eq!(db.entry(&popular[0])?.state(), EntityState::Detached);
+    // The columns of a view can always be null, so they don't tell whether there is a row.
+    let pairs = db.items.as_no_tracking().left_join(&db.popular, |i| i.name, |p| p.name, |i, p| (i, p));
+    assert!(pairs.to_query_string()?.contains("LEFT JOIN (\n    SELECT \"p\".\"name\", \"p\".\"rating\", "));
+    for (item, popular) in pairs.to_array_async().await? {
+        let is_popular = f.items.iter().any(|i| i.name == item.name && i.rating >= Some(5));
+        assert_eq!(popular.is_some(), is_popular);
+    }
     assert_eq!(db.change_tracker().entries()?.into_iter().count(), 0);
     assert!(db.popular.add(Popular::default()).unwrap_err().message().contains("does not have a primary key"));
     assert!(db.popular.remove(popular[0].clone()).is_err());

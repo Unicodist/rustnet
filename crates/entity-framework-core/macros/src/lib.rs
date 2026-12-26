@@ -1,4 +1,4 @@
-//! `#[derive(Entity)]` and `#[derive(DbContext)]`.
+//! `#[derive(Entity)]`, `#[derive(Projection)]` and `#[derive(DbContext)]`.
 //!
 //! Use them through `rustnet-entity-framework-core` or `rustnet`, which
 //! re-export them.
@@ -10,6 +10,7 @@ use syn::{Data, DeriveInput, Fields, FieldsNamed, Path, Type, parse_macro_input}
 
 mod context;
 mod entity;
+mod projection;
 
 /// Implements `Entity` for a struct, which maps it to a table. The attributes
 /// are those of `System.ComponentModel.DataAnnotations`; the `Entity` trait
@@ -40,6 +41,18 @@ mod entity;
 pub fn derive_entity(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     entity::expand(input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Makes a struct the result of a `select`: `BlogSummary` gets a struct
+/// `BlogSummaryProjection` with the same fields, which says how each one is
+/// computed. The fields have the types that a property of an entity can have.
+///
+/// `#[projection(crate = path)]` sets the path to
+/// `rustnet-entity-framework-core` when it isn't a direct dependency.
+#[proc_macro_derive(Projection, attributes(projection))]
+pub fn derive_projection(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    projection::expand(input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Makes a struct a database context, like a class that derives from

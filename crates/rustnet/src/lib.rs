@@ -762,8 +762,8 @@ pub mod prelude {
     #[cfg(feature = "efcore")]
     pub use crate::microsoft::entity_framework_core::{
         Collection, DbContext, DbContextOptions, DbContextOptionsBuilder, DbSet, Entity,
-        EntityFrameworkServiceCollectionExtensions, EntityState, IDbContext, IDbContextFactory, ModelBuilder,
-        Queryable, Reference, Tracked,
+        EntityFrameworkServiceCollectionExtensions, EntityState, Expression, IDbContext, IDbContextFactory,
+        ModelBuilder, NoTracking, Projection, Queryable, Reference, Tracked,
     };
     #[cfg(feature = "efcore-postgresql")]
     pub use crate::microsoft::entity_framework_core::{

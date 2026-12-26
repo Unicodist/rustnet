@@ -5,8 +5,12 @@ use rustnet_system::{Exception, ExceptionKind, Result};
 use crate::metadata::{EntityType, Property};
 use crate::value::{DbValue, update_exception};
 
-/// A type name without its modules: `my_app::Blog` is `Blog`.
+/// A type name without its modules: `my_app::Blog` is `Blog`. A tuple stays as
+/// it is.
 pub(crate) fn short_name(type_name: &str) -> &str {
+    if type_name.starts_with('(') {
+        return type_name;
+    }
     let end = type_name.find('<').unwrap_or(type_name.len());
     &type_name[type_name[..end].rfind("::").map_or(0, |i| i + 2)..]
 }
@@ -102,5 +106,6 @@ mod tests {
         assert_eq!(super::short_name("app::models::Blog"), "Blog");
         assert_eq!(super::short_name("app::Row<core::Item>"), "Row<core::Item>");
         assert_eq!(super::short_name("Blog"), "Blog");
+        assert_eq!(super::short_name("(app::Blog, i32)"), "(app::Blog, i32)");
     }
 }

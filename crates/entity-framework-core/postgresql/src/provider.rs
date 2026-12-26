@@ -189,6 +189,24 @@ impl IRelationalProvider for NpgsqlProvider {
         query::translate_in(operand, values, is_in)
     }
 
+    fn cast_aggregate(
+        &self,
+        sql: SqlExpression,
+        aggregate: Aggregate,
+        source: Option<DbType>,
+        result: DbType,
+    ) -> SqlExpression {
+        // `COUNT` returns `bigint`, `SUM` a type that is larger than that of the
+        // values, and `AVG` of `real` is `double precision`.
+        let is_other_type = match aggregate {
+            Aggregate::Count => result != DbType::Int64,
+            Aggregate::Sum => result.is_integer(),
+            Aggregate::Average => source == Some(DbType::Single),
+            _ => false,
+        };
+        if is_other_type { sql.cast(self.type_name(result)) } else { sql }
+    }
+
     fn null_ordering(&self, is_descending: bool) -> Option<&'static str> {
         self.reverse_null_ordering.then_some(if is_descending { "NULLS LAST" } else { "NULLS FIRST" })
     }

@@ -1,38 +1,126 @@
 //! `RelationalQueryableMethodTranslatingExpressionVisitor` and
 //! `QuerySqlGenerator`: turns queries into `SELECT` statements.
 
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use rustnet_entity_framework_core::metadata::EntityType;
-use rustnet_entity_framework_core::query::{BinaryOperator, ExpressionNode, Method, NodeRef, UnaryOperator};
-use rustnet_entity_framework_core::storage::{Aggregate, Ordering, Query, QueryOperator, QueryResultKind};
+use rustnet_entity_framework_core::query::{
+    Aggregation, BinaryOperator, ExpressionNode, Method, NodeRef, UnaryOperator,
+};
+use rustnet_entity_framework_core::storage::{
+    Aggregate, JoinKind, Ordering, Query, QueryColumn, QueryOperator, QueryResultKind,
+};
 use rustnet_entity_framework_core::{DbType, DbValue};
 use rustnet_system::{Exception, Result};
 
-use crate::metadata::Table;
+use crate::metadata::RelationalModel;
 use crate::sql::{Part, Precedence, SqlExpression, render};
 use crate::storage::{DbCommand, IRelationalProvider, MethodArgument};
 
-/// `SelectExpression`: a `SELECT` statement without its columns. Its rows
-/// have the columns of the table.
+/// `SelectExpression`: a `SELECT` statement.
 struct Select {
-    source: Source,
-    alias: String,
+    from: TableReference,
+    joins: Vec<Join>,
     predicate: Option<SqlExpression>,
-    /// Not translated yet, because a query around this one repeats them.
-    orderings: Vec<Ordering>,
+    /// Empty if the rows aren't grouped.
+    group_by: Vec<SqlExpression>,
+    having: Option<SqlExpression>,
+    is_distinct: bool,
+    orderings: Vec<SqlOrdering>,
     offset: u64,
     limit: Option<u64>,
+    /// What it returns.
+    row: Row,
+    /// How deep its subqueries are nested.
+    depth: usize,
+}
+
+/// `TableExpressionBase`: what stands after `FROM` or `JOIN`.
+struct TableReference {
+    source: Source,
+    alias: String,
 }
 
 enum Source {
-    Table,
-    Subquery(Box<Select>),
+    /// The name, quoted.
+    Table(String),
+    Subquery(Box<Subquery>),
 }
 
+struct Subquery {
+    /// For [`Part::Column`].
+    id: usize,
+    select: Select,
+    /// The columns that the query around it can use. The first are those of the
+    /// row.
+    columns: Vec<SubqueryColumn>,
+}
+
+struct SubqueryColumn {
+    sql: SqlExpression,
+    name: String,
+    /// Whether the name must be written.
+    needs_alias: bool,
+}
+
+struct Join {
+    kind: JoinKind,
+    table: TableReference,
+    condition: Option<SqlExpression>,
+}
+
+/// The columns that expressions refer to by number.
+#[derive(Default)]
+struct Row {
+    infos: Vec<QueryColumn>,
+    columns: Vec<Column>,
+}
+
+#[derive(Clone)]
+struct Column {
+    sql: SqlExpression,
+    /// The name, if it is just a column of a table or subquery.
+    name: Option<String>,
+    /// See [`QueryTranslator::can_be_undefined`].
+    can_be_undefined: bool,
+    /// The column type that the model gives to the values.
+    column_type: Option<String>,
+}
+
+#[derive(Clone)]
+struct SqlOrdering {
+    /// An error only matters if the order does.
+    sql: Result<SqlExpression>,
+    is_descending: bool,
+    is_nullable: bool,
+}
+
+/// A query that uses a value several times in each of its steps at least
+/// doubles with every step. Longer values are an error, before the memory is
+/// used up. A subquery for each step wouldn't help, because databases replace
+/// it by its expressions.
+const MAX_VALUE_PARTS: usize = 1_000_000;
+
+/// How deep subqueries can be nested. Databases have limits too, but writing
+/// the statement needs the stack as well.
+const MAX_DEPTH: usize = 128;
+
 impl Select {
-    fn new(source: Source, alias: String) -> Self {
-        Self { source, alias, predicate: None, orderings: Vec::new(), offset: 0, limit: None }
+    fn new(from: TableReference, row: Row) -> Self {
+        Self {
+            from,
+            joins: Vec::new(),
+            predicate: None,
+            group_by: Vec::new(),
+            having: None,
+            is_distinct: false,
+            orderings: Vec::new(),
+            offset: 0,
+            limit: None,
+            row,
+            depth: 0,
+        }
     }
 
     /// Whether rows are left out by number. What comes next then needs a query
@@ -41,24 +129,36 @@ impl Select {
         self.offset > 0 || self.limit.is_some()
     }
 
-    /// `PushdownIntoSubquery()`. The order stays, because the rows of a
-    /// subquery have none.
-    fn push_down(self, alias: String) -> Self {
-        let orderings = self.orderings.clone();
-        Self { orderings, ..Self::new(Source::Subquery(Box::new(self)), alias) }
+    /// Whether the rows are other ones than those of the tables.
+    fn is_reduced(&self) -> bool {
+        self.is_limited() || self.is_distinct || !self.group_by.is_empty()
+    }
+
+    /// Whether it only reads one table, so that it needs no subquery in a join.
+    fn is_table(&self) -> bool {
+        self.joins.is_empty() && self.predicate.is_none() && !self.is_reduced()
     }
 }
 
-/// What a `SELECT` returns.
-enum Projection {
-    Columns,
-    Expression(SqlExpression),
+/// Collects the columns of subqueries that expressions use.
+#[derive(Default)]
+struct UsedColumns(HashSet<(usize, usize)>);
+
+impl UsedColumns {
+    fn add(&mut self, sql: &SqlExpression) {
+        self.0.extend(sql.parts.iter().filter_map(|part| match part {
+            Part::Column { subquery, index, .. } => Some((*subquery, *index)),
+            _ => None,
+        }));
+    }
 }
 
 pub(crate) struct QueryTranslator<'a> {
     provider: &'a dyn IRelationalProvider,
-    table: &'a Table,
-    entity_type: &'a EntityType,
+    model: &'a RelationalModel,
+    /// How many tables have an alias that starts with this name.
+    aliases: RefCell<HashMap<String, usize>>,
+    subqueries: Cell<usize>,
 }
 
 fn not_supported() -> Exception {
@@ -74,74 +174,61 @@ fn always(value: bool) -> SqlExpression {
     one.binary("=", SqlExpression::raw(if value { "1" } else { "0" }), Precedence::Comparison)
 }
 
+fn and(earlier: Option<SqlExpression>, condition: SqlExpression) -> SqlExpression {
+    match earlier {
+        Some(earlier) => earlier.and(condition),
+        None => condition,
+    }
+}
+
 impl<'a> QueryTranslator<'a> {
-    pub(crate) fn new(provider: &'a dyn IRelationalProvider, table: &'a Table) -> Self {
-        Self { provider, table, entity_type: table.entity_type() }
+    pub(crate) fn new(provider: &'a dyn IRelationalProvider, model: &'a RelationalModel) -> Self {
+        Self { provider, model, aliases: RefCell::default(), subqueries: Cell::new(0) }
     }
 
     /// The statement for a query without a key.
     pub(crate) fn translate(&self, query: &Query) -> Result<DbCommand> {
-        let first = self.table.name().chars().next().filter(|c| c.is_alphabetic());
-        let name = first.map_or_else(|| "t".to_owned(), |c| c.to_lowercase().to_string());
-        let mut select = Select::new(Source::Table, name.clone());
-        let mut subqueries = 0;
-        let mut push_down = |select: Select| {
-            subqueries += 1;
-            select.push_down(format!("{name}{}", subqueries - 1))
-        };
-        for operator in &query.operators {
-            if select.is_limited() {
-                select = push_down(select);
-            }
-            match operator {
-                QueryOperator::Where(predicate) => {
-                    let predicate = self.predicate(predicate, false, &select.alias)?;
-                    select.predicate = Some(match select.predicate {
-                        Some(earlier) => earlier.and(predicate),
-                        None => predicate,
-                    });
-                }
-                QueryOperator::OrderBy(orderings) => select.orderings.clone_from(orderings),
-                QueryOperator::Limit { offset, limit } => (select.offset, select.limit) = (*offset, *limit),
-                _ => return Err(not_supported()),
-            }
-        }
-
-        let one = || Projection::Expression(SqlExpression::raw("1"));
-        let count = || Projection::Expression(SqlExpression::raw("COUNT(*)"));
+        let mut select = self.select(query)?;
+        let one = SqlExpression::raw("1");
+        let count = SqlExpression::raw("COUNT(*)");
         let mut parts = Vec::new();
         let columns: Arc<[DbType]> = match &query.result {
-            QueryResultKind::Entities => {
-                self.append_select(&mut parts, &select, &Projection::Columns, 0)?;
-                self.table.column_types.clone()
+            QueryResultKind::Rows => {
+                let columns: Vec<_> = select.row.columns.iter().map(|c| (&c.sql, None)).collect();
+                self.append_select(&mut parts, &select, &columns, 0)?;
+                select.row.infos.iter().map(|c| c.db_type).collect()
             }
             // Which rows are left out makes no difference to their number, so
             // these need no order.
             QueryResultKind::Any => {
                 select.orderings.clear();
                 parts.push(text("SELECT EXISTS (\n    "));
-                self.append_select(&mut parts, &select, &one(), 1)?;
+                // Whether rows are equal makes no difference either.
+                select.is_distinct &= select.is_limited();
+                if select.is_distinct {
+                    select = self.push_down(select);
+                }
+                self.append_select(&mut parts, &select, &[(&one, None)], 1)?;
                 parts.push(text(")"));
                 Arc::new([DbType::Boolean])
             }
             QueryResultKind::Count => {
                 select.orderings.clear();
-                if select.is_limited() {
-                    parts.push(text("SELECT COUNT(*)\nFROM (\n    "));
-                    self.append_select(&mut parts, &select, &one(), 1)?;
-                    parts.push(Part::Text(format!("\n) AS {}", self.delimit(&push_down(select).alias)).into()));
-                } else {
-                    self.append_select(&mut parts, &select, &count(), 0)?;
+                if select.is_reduced() {
+                    select = self.push_down(select);
                 }
+                self.append_select(&mut parts, &select, &[(&count, None)], 0)?;
                 Arc::new([DbType::Int64])
             }
             QueryResultKind::Aggregate { aggregate, selector, db_type } => {
-                if select.is_limited() {
-                    select = push_down(select);
+                if select.is_reduced() {
+                    select = self.push_down(select);
                 }
                 select.orderings.clear();
-                let value = self.aggregate(*aggregate, selector, &select.alias)?;
-                self.append_select(&mut parts, &select, &Projection::Expression(value), 0)?;
+                let source_type = selector.db_type(&select.row.infos);
+                let value = self.value(selector, &select.row)?;
+                let value = self.aggregate(*aggregate, source_type, value, false)?;
+                self.append_select(&mut parts, &select, &[(&value, None)], 0)?;
                 Arc::new([*db_type])
             }
             _ => return Err(not_supported()),
@@ -152,61 +239,268 @@ impl<'a> QueryTranslator<'a> {
         Ok(DbCommand { text: rendered.text.into(), masked_text, parameters: rendered.parameters, columns })
     }
 
+    /// The rows of a query, without looking at its result.
+    fn select(&self, query: &Query) -> Result<Select> {
+        let table = self.model.table(&query.entity_type);
+        let first = table.name().chars().next().filter(|c| c.is_alphabetic());
+        let alias = self.unique_alias(&first.map_or_else(|| "t".to_owned(), |c| c.to_lowercase().to_string()));
+        let delimited_alias = self.delimit(&alias);
+        let infos = QueryColumn::of_entity(&query.entity_type);
+        let columns = infos.iter().zip(&table.columns).map(|(info, name)| {
+            let property = info.property();
+            Column {
+                sql: SqlExpression::raw(format!("{delimited_alias}.{name}")),
+                name: property.map(|p| self.provider.column_name(&query.entity_type, p).to_owned()),
+                can_be_undefined: false,
+                column_type: property.and_then(|p| p.column_type()).map(str::to_owned),
+            }
+        });
+        let row = Row { columns: columns.collect(), infos };
+        let from = TableReference { source: Source::Table(table.delimited_name.clone()), alias };
+        let mut select = Select::new(from, row);
+        for operator in &query.operators {
+            select = self.apply(select, operator)?;
+            if select.depth > MAX_DEPTH {
+                return Err(Exception::invalid_operation(
+                    "The query needs too many nested subqueries. Read a part of the data before the query.",
+                ));
+            }
+        }
+        Ok(select)
+    }
+
+    fn apply(&self, mut select: Select, operator: &QueryOperator) -> Result<Select> {
+        let needs_subquery = match operator {
+            // A condition on the columns can as well be checked before equal
+            // rows are left out.
+            QueryOperator::Where(_) => select.is_limited(),
+            QueryOperator::OrderBy(_) | QueryOperator::ThenBy(_) | QueryOperator::Reverse => {
+                select.is_limited() || select.is_distinct
+            }
+            QueryOperator::Limit { .. } | QueryOperator::Distinct => select.is_limited(),
+            QueryOperator::Select(_) => select.is_distinct,
+            _ => select.is_reduced(),
+        };
+        if needs_subquery {
+            select = self.push_down(select);
+        }
+        match operator {
+            QueryOperator::Where(predicate) => {
+                let predicate = self.predicate(predicate, false, &select.row)?;
+                let earlier = if select.group_by.is_empty() { &mut select.predicate } else { &mut select.having };
+                *earlier = Some(and(earlier.take(), predicate));
+            }
+            QueryOperator::OrderBy(orderings) => {
+                select.orderings = orderings.iter().map(|o| self.ordering(o, &select.row)).collect();
+            }
+            QueryOperator::ThenBy(orderings) => {
+                select.orderings.extend(orderings.iter().map(|o| self.ordering(o, &select.row)));
+            }
+            QueryOperator::Reverse => select.orderings.iter_mut().for_each(|o| o.is_descending = !o.is_descending),
+            QueryOperator::Limit { offset, limit } => (select.offset, select.limit) = (*offset, *limit),
+            QueryOperator::Select(nodes) => {
+                let columns = nodes.iter().map(|n| self.computed_column(n, &select.row)).collect::<Result<_>>()?;
+                select.row = Row { infos: self.infos(operator, &select.row)?, columns };
+            }
+            QueryOperator::Distinct => {
+                select.is_distinct = true;
+                select.orderings.clear();
+            }
+            QueryOperator::GroupBy { keys, aggregations } => {
+                let keys = keys.iter().map(|k| self.computed_column(k, &select.row));
+                let mut columns = keys.collect::<Result<Vec<_>>>()?;
+                select.group_by = columns.iter().map(|c| c.sql.clone()).collect();
+                for aggregation in aggregations {
+                    columns.push(self.aggregation(aggregation, &select.row)?);
+                }
+                select.row = Row { infos: self.infos(operator, &select.row)?, columns };
+                select.orderings.clear();
+            }
+            QueryOperator::Join { kind, inner, keys } => {
+                let infos = self.infos(operator, &select.row)?;
+                let mut inner = self.select(inner)?;
+                if !inner.is_limited() {
+                    inner.orderings.clear();
+                }
+                // Something computed isn't null where a row is missing.
+                let is_direct = *kind != JoinKind::Left || inner.row.columns.iter().all(|c| c.name.is_some());
+                if !inner.is_table() || !is_direct {
+                    inner = self.push_down(inner);
+                }
+                let mut condition = None;
+                for (outer, key) in keys {
+                    let equal = self.value(outer, &select.row)?.binary(
+                        "=",
+                        self.value(key, &inner.row)?,
+                        Precedence::Comparison,
+                    );
+                    condition = Some(and(condition, equal));
+                }
+                let mut columns = std::mem::take(&mut select.row.columns);
+                columns.append(&mut inner.row.columns);
+                select.row = Row { infos, columns };
+                select.depth = select.depth.max(inner.depth);
+                select.joins.push(Join { kind: *kind, table: inner.from, condition });
+            }
+            _ => return Err(not_supported()),
+        }
+        Ok(select)
+    }
+
+    fn infos(&self, operator: &QueryOperator, row: &Row) -> Result<Vec<QueryColumn>> {
+        operator.columns(&row.infos).ok_or_else(not_supported)
+    }
+
+    /// `PushdownIntoSubquery()`: a query around this one, with the same rows.
+    /// The order stays, because the rows of a subquery have none.
+    fn push_down(&self, mut select: Select) -> Select {
+        let id = self.subqueries.replace(self.subqueries.get() + 1);
+        let depth = select.depth + 1;
+        let base: String = select.from.alias.trim_end_matches(|c: char| c.is_ascii_digit()).to_owned();
+        let alias = self.unique_alias(&base);
+        let delimited_alias = self.delimit(&alias);
+        let mut names = HashSet::new();
+        let mut columns: Vec<SubqueryColumn> = Vec::with_capacity(select.row.columns.len());
+        let mut add = |sql: &SqlExpression, name: Option<&str>| {
+            let unique = unique_name(name.unwrap_or("c"), &mut names);
+            let column = Column {
+                sql: SqlExpression::column(id, columns.len(), format!("{delimited_alias}.{}", self.delimit(&unique))),
+                name: Some(unique.clone()),
+                can_be_undefined: false,
+                column_type: None,
+            };
+            columns.push(SubqueryColumn { sql: sql.clone(), needs_alias: name != Some(&unique), name: unique });
+            column
+        };
+        let outer = select.row.columns.iter().map(|column| Column {
+            can_be_undefined: column.can_be_undefined,
+            column_type: column.column_type.clone(),
+            ..add(&column.sql, column.name.as_deref())
+        });
+        let outer: Vec<Column> = outer.collect();
+        // The query around it can only sort by a column.
+        let orderings = select.orderings.iter().map(|ordering| {
+            let sql = ordering.sql.clone().map(|sql| {
+                let position = select.row.columns.iter().position(|c| c.sql.is_same(&sql));
+                position.map_or_else(|| add(&sql, None).sql, |p| outer[p].sql.clone())
+            });
+            SqlOrdering { sql, ..ordering.clone() }
+        });
+        let orderings = orderings.collect();
+        if !select.is_limited() {
+            select.orderings.clear();
+        }
+        let row = Row { infos: std::mem::take(&mut select.row.infos), columns: outer };
+        let source = Source::Subquery(Box::new(Subquery { id, select, columns }));
+        Select { orderings, depth, ..Select::new(TableReference { source, alias }, row) }
+    }
+
+    /// `GenerateUniqueAlias(name)`: `b`, `b0`, `b1`
+    fn unique_alias(&self, name: &str) -> String {
+        let mut aliases = self.aliases.borrow_mut();
+        let count = aliases.entry(name.to_owned()).or_default();
+        *count += 1;
+        if *count == 1 { name.to_owned() } else { format!("{name}{}", *count - 2) }
+    }
+
     fn delimit(&self, name: &str) -> String {
         self.provider.sql_generation_helper().delimit_identifier(name)
     }
 
-    fn column(&self, index: usize, alias: &str) -> String {
-        format!("{}.{}", self.delimit(alias), self.table.columns[index])
+    /// The value of a node, as a column.
+    fn computed_column(&self, node: &ExpressionNode, row: &Row) -> Result<Column> {
+        if let ExpressionNode::Property(index) = node {
+            return Ok(row.columns[*index].clone());
+        }
+        let sql = self.typed_value(node, row)?;
+        if sql.parts.len() > MAX_VALUE_PARTS {
+            return Err(Exception::invalid_operation(
+                "The query is too complex: a value that `select` returns is used too many times by what follows. Read \
+                 the values and calculate the rest in memory.",
+            ));
+        }
+        Ok(Column {
+            sql,
+            name: None,
+            can_be_undefined: self.is_undefined_null(node, row),
+            column_type: self.column_type(node, row).map(str::to_owned),
+        })
     }
 
+    /// The value of a node where nothing else tells its type.
+    fn typed_value(&self, node: &ExpressionNode, row: &Row) -> Result<SqlExpression> {
+        let value = self.value(node, row)?;
+        Ok(if value.as_parameter().is_some() {
+            value.cast(self.provider.type_name(node.db_type(&row.infos)))
+        } else {
+            value
+        })
+    }
+
+    fn ordering(&self, ordering: &Ordering, row: &Row) -> SqlOrdering {
+        let db_type = ordering.key.db_type(&row.infos);
+        let sql = if self.provider.is_ordered(db_type) {
+            self.value(&ordering.key, row)
+        } else {
+            Err(self.not_ordered("sort by", db_type))
+        };
+        SqlOrdering { sql, is_descending: ordering.is_descending, is_nullable: ordering.key.is_nullable(&row.infos) }
+    }
+
+    /// Writes a statement that returns `columns`, each with a name if it needs
+    /// one.
     fn append_select(
         &self,
         parts: &mut Vec<Part>,
         select: &Select,
-        projection: &Projection,
+        columns: &[(&SqlExpression, Option<&str>)],
         depth: usize,
     ) -> Result<()> {
         let new_line = format!("\n{}", "    ".repeat(depth));
-        let alias = &select.alias;
-        parts.push(text("SELECT "));
-        match projection {
-            Projection::Columns => {
-                let columns = (0..self.table.columns.len()).map(|i| self.column(i, alias));
-                parts.push(Part::Text(columns.collect::<Vec<_>>().join(", ").into()));
+        let mut used = UsedColumns::default();
+        parts.push(text(if select.is_distinct { "SELECT DISTINCT " } else { "SELECT " }));
+        for (position, (sql, name)) in columns.iter().enumerate() {
+            if position > 0 {
+                parts.push(text(", "));
             }
-            Projection::Expression(expression) => parts.extend_from_slice(&expression.parts),
-        }
-        let name = self.delimit(alias);
-        match &select.source {
-            Source::Table => {
-                parts.push(Part::Text(format!("{new_line}FROM {} AS {name}", self.table.delimited_name).into()));
-            }
-            Source::Subquery(inner) => {
-                parts.push(Part::Text(format!("{new_line}FROM ({new_line}    ").into()));
-                self.append_select(parts, inner, &Projection::Columns, depth + 1)?;
-                parts.push(Part::Text(format!("{new_line}) AS {name}").into()));
+            used.add(sql);
+            parts.extend_from_slice(&sql.parts);
+            if let Some(name) = name {
+                parts.push(Part::Text(format!(" AS {}", self.delimit(name)).into()));
             }
         }
+
+        // What follows the tables is first, because it says which columns of
+        // the subqueries are used.
+        let mut rest = Vec::new();
+        let mut append = |keyword: &str, sql: &SqlExpression| {
+            used.add(sql);
+            rest.push(Part::Text(format!("{new_line}{keyword} ").into()));
+            rest.extend_from_slice(&sql.parts);
+        };
         if let Some(predicate) = &select.predicate {
-            parts.push(Part::Text(format!("{new_line}WHERE ").into()));
-            parts.extend_from_slice(&predicate.parts);
+            append("WHERE", predicate);
         }
-        for (position, ordering) in select.orderings.iter().enumerate() {
-            parts.push(Part::Text(if position == 0 { format!("{new_line}ORDER BY ").into() } else { ", ".into() }));
-            let db_type = ordering.key.db_type(self.entity_type);
-            if !self.provider.is_ordered(db_type) {
-                return Err(self.not_ordered("sort by", db_type));
-            }
-            parts.extend(self.value(&ordering.key, alias)?.parts);
-            if ordering.is_descending {
-                parts.push(text(" DESC"));
-            }
-            if ordering.key.is_nullable(self.entity_type) {
-                if let Some(nulls) = self.provider.null_ordering(ordering.is_descending) {
-                    parts.push(Part::Text(format!(" {nulls}").into()));
+        if !select.group_by.is_empty() {
+            append("GROUP BY", &SqlExpression::list(&select.group_by));
+        }
+        if let Some(having) = &select.having {
+            append("HAVING", having);
+        }
+        if !select.orderings.is_empty() {
+            let orderings = select.orderings.iter().map(|ordering| {
+                let mut sql = ordering.sql.clone()?;
+                if ordering.is_descending {
+                    sql.parts.push(text(" DESC"));
                 }
-            }
+                if ordering.is_nullable {
+                    if let Some(nulls) = self.provider.null_ordering(ordering.is_descending) {
+                        sql.parts.push(Part::Text(format!(" {nulls}").into()));
+                    }
+                }
+                Ok(sql)
+            });
+            append("ORDER BY", &SqlExpression::list(&orderings.collect::<Result<Vec<_>>>()?));
         }
         if select.is_limited() {
             let integer = |n: u64| SqlExpression::parameter(DbValue::Int64(i64::try_from(n).unwrap_or(i64::MAX)));
@@ -214,15 +508,63 @@ impl<'a> QueryTranslator<'a> {
                 // A database that needs a limit before the offset.
                 self.provider.no_limit().map(SqlExpression::raw)
             });
-            let mut separator = new_line;
+            let mut separator = &*new_line;
             for (keyword, value) in
                 [("LIMIT ", limit), ("OFFSET ", (select.offset > 0).then(|| integer(select.offset)))]
             {
                 if let Some(value) = value {
-                    parts.push(Part::Text(format!("{separator}{keyword}").into()));
-                    parts.extend(value.parts);
-                    separator = " ".to_owned();
+                    rest.push(Part::Text(format!("{separator}{keyword}").into()));
+                    rest.extend(value.parts);
+                    separator = " ";
                 }
+            }
+        }
+        select.joins.iter().filter_map(|j| j.condition.as_ref()).for_each(|c| used.add(c));
+
+        parts.push(Part::Text(format!("{new_line}FROM ").into()));
+        self.append_table(parts, &select.from, &used, depth)?;
+        for join in &select.joins {
+            let keyword = match join.kind {
+                JoinKind::Inner => "INNER JOIN",
+                JoinKind::Left => "LEFT JOIN",
+                JoinKind::Cross => "CROSS JOIN",
+                _ => return Err(not_supported()),
+            };
+            parts.push(Part::Text(format!("{new_line}{keyword} ").into()));
+            self.append_table(parts, &join.table, &used, depth)?;
+            if let Some(condition) = &join.condition {
+                parts.push(text(" ON "));
+                parts.extend_from_slice(&condition.parts);
+            }
+        }
+        parts.append(&mut rest);
+        Ok(())
+    }
+
+    fn append_table(
+        &self,
+        parts: &mut Vec<Part>,
+        table: &TableReference,
+        used: &UsedColumns,
+        depth: usize,
+    ) -> Result<()> {
+        let alias = self.delimit(&table.alias);
+        match &table.source {
+            Source::Table(name) => parts.push(Part::Text(format!("{name} AS {alias}").into())),
+            Source::Subquery(subquery) => {
+                let new_line = format!("\n{}", "    ".repeat(depth));
+                parts.push(Part::Text(format!("({new_line}    ").into()));
+                // All columns say whether two rows are equal.
+                let is_used = |index: usize| subquery.select.is_distinct || used.0.contains(&(subquery.id, index));
+                let columns = subquery.columns.iter().enumerate().filter(|(index, _)| is_used(*index));
+                let mut columns: Vec<_> =
+                    columns.map(|(_, c)| (&c.sql, c.needs_alias.then_some(c.name.as_str()))).collect();
+                let one = SqlExpression::raw("1");
+                if columns.is_empty() {
+                    columns.push((&one, None));
+                }
+                self.append_select(parts, &subquery.select, &columns, depth + 1)?;
+                parts.push(Part::Text(format!("{new_line}) AS {alias}").into()));
             }
         }
         Ok(())
@@ -237,15 +579,25 @@ impl<'a> QueryTranslator<'a> {
         ))
     }
 
-    fn aggregate(&self, aggregate: Aggregate, selector: &ExpressionNode, alias: &str) -> Result<SqlExpression> {
-        let db_type = selector.db_type(self.entity_type);
+    /// An aggregate of values of type `db_type`.
+    fn aggregate(
+        &self,
+        aggregate: Aggregate,
+        db_type: DbType,
+        value: SqlExpression,
+        is_distinct: bool,
+    ) -> Result<SqlExpression> {
         if !self.provider.is_ordered(db_type) {
             return Err(self.not_ordered("aggregate", db_type));
         }
-        let value = self.value(selector, alias)?;
         if let Some(sql) = self.provider.translate_aggregate(aggregate, db_type, &value) {
             return Ok(sql);
         }
+        let value = match aggregate {
+            Aggregate::Average if db_type.is_integer() => value.cast(self.provider.type_name(DbType::Double)),
+            _ => value,
+        };
+        let value = if is_distinct { value.distinct() } else { value };
         Ok(match aggregate {
             Aggregate::Min => SqlExpression::function("MIN", [value]),
             Aggregate::Max => SqlExpression::function("MAX", [value]),
@@ -253,13 +605,56 @@ impl<'a> QueryTranslator<'a> {
                 let sum = SqlExpression::function("SUM", [value]);
                 SqlExpression::function("COALESCE", [sum, SqlExpression::raw("0")])
             }
-            Aggregate::Average if db_type.is_integer() => {
-                let value = value.cast(self.provider.type_name(DbType::Double));
-                SqlExpression::function("AVG", [value])
-            }
             Aggregate::Average => SqlExpression::function("AVG", [value]),
             _ => return Err(not_supported()),
         })
+    }
+
+    /// An aggregate of the rows of a group.
+    fn aggregation(&self, aggregation: &Aggregation, row: &Row) -> Result<Column> {
+        let function = aggregation.aggregate;
+        let filter = aggregation.filter.as_ref().map(|f| self.predicate(f, false, row)).transpose()?;
+        let filtered = |value: SqlExpression| match &filter {
+            Some(filter) => SqlExpression::when(filter.clone(), value, None),
+            None => value,
+        };
+        let one = || SqlExpression::raw("1");
+        let mut can_be_undefined = false;
+        let sql = match &aggregation.selector {
+            None if filter.is_some() => SqlExpression::function("COUNT", [filtered(one())]),
+            None => SqlExpression::raw("COUNT(*)"),
+            Some(selector) if function == Aggregate::Count => {
+                let value = self.typed_value(selector, row)?;
+                let count = SqlExpression::function("COUNT", [filtered(value.clone()).distinct()]);
+                if self.is_nullable(selector, row) {
+                    // `COUNT` ignores null, but in C#, it is a value.
+                    let is_null = value.suffix("IS NULL");
+                    let is_null = match &filter {
+                        Some(filter) => filter.clone().and(is_null),
+                        None => is_null,
+                    };
+                    let has_null = SqlExpression::when(is_null, one(), Some(SqlExpression::raw("0")));
+                    count.binary("+", SqlExpression::function("MAX", [has_null]), Precedence::Additive)
+                } else {
+                    count
+                }
+            }
+            Some(selector) => {
+                let source_type = selector.db_type(&row.infos);
+                let value = filtered(self.typed_value(selector, row)?);
+                can_be_undefined = function != Aggregate::Sum && self.is_undefined_null(selector, row);
+                // Makes no difference to the largest value.
+                let is_distinct = aggregation.is_distinct && matches!(function, Aggregate::Sum | Aggregate::Average);
+                self.aggregate(function, source_type, value, is_distinct)?
+            }
+        };
+        let source_type = aggregation.selector_type(&row.infos);
+        let sql = self.provider.cast_aggregate(sql, function, source_type, aggregation.db_type);
+        let column_type = match (&aggregation.selector, function) {
+            (Some(selector), Aggregate::Min | Aggregate::Max) => self.column_type(selector, row).map(str::to_owned),
+            _ => None,
+        };
+        Ok(Column { sql, name: None, can_be_undefined, column_type })
     }
 
     /// The condition `node`, or its opposite. In C#, a condition is true or
@@ -267,30 +662,30 @@ impl<'a> QueryTranslator<'a> {
     /// and `OR` treat that like false, but `NOT` doesn't. So there is no `NOT`
     /// around such a condition: the opposite of `a > b` is
     /// `a <= b OR a IS NULL OR b IS NULL`.
-    fn predicate(&self, node: &ExpressionNode, is_negated: bool, alias: &str) -> Result<SqlExpression> {
+    fn predicate(&self, node: &ExpressionNode, is_negated: bool, row: &Row) -> Result<SqlExpression> {
         let negate = |sql: SqlExpression| if is_negated { sql.not() } else { sql };
         Ok(match node {
-            ExpressionNode::Unary(UnaryOperator::Not, operand) => self.predicate(operand, !is_negated, alias)?,
-            ExpressionNode::Unary(UnaryOperator::IsNull, operand) => self.is_null(operand, !is_negated, alias)?,
+            ExpressionNode::Unary(UnaryOperator::Not, operand) => self.predicate(operand, !is_negated, row)?,
+            ExpressionNode::Unary(UnaryOperator::IsNull, operand) => self.is_null(operand, !is_negated, row)?,
             ExpressionNode::Binary(operator, left, right) if operator.is_logical() => {
                 let is_and = (*operator == BinaryOperator::AndAlso) != is_negated;
-                let left = self.predicate(left, is_negated, alias)?;
-                let right = self.predicate(right, is_negated, alias)?;
+                let left = self.predicate(left, is_negated, row)?;
+                let right = self.predicate(right, is_negated, row)?;
                 if is_and { left.and(right) } else { left.or(right) }
             }
             ExpressionNode::Binary(operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual), left, right) => {
                 let is_equal = (*operator == BinaryOperator::Equal) != is_negated;
-                self.equality(left, right, is_equal, alias)?
+                self.equality(left, right, is_equal, row)?
             }
             ExpressionNode::Binary(operator, left, right) if operator.is_relational() => {
-                self.comparison(*operator, left, right, is_negated, alias)?
+                self.comparison(*operator, left, right, is_negated, row)?
             }
-            ExpressionNode::In(operand, values) => self.is_in(operand, values, !is_negated, alias)?,
+            ExpressionNode::In(operand, values) => self.is_in(operand, values, !is_negated, row)?,
             ExpressionNode::Call(method, arguments) => {
-                let sql = negate(self.call(*method, arguments, alias)?);
-                if is_negated { self.or_any_null(sql, arguments.iter().map(|a| &**a), alias)? } else { sql }
+                let sql = negate(self.call(*method, arguments, row)?);
+                if is_negated { self.or_any_null(sql, arguments.iter().map(|a| &**a), row)? } else { sql }
             }
-            _ => negate(self.value(node, alias)?),
+            _ => negate(self.value(node, row)?),
         })
     }
 
@@ -299,20 +694,20 @@ impl<'a> QueryTranslator<'a> {
         &self,
         sql: SqlExpression,
         nodes: impl Iterator<Item = &'n ExpressionNode>,
-        alias: &str,
+        row: &Row,
     ) -> Result<SqlExpression> {
         let mut result = sql;
-        for node in nodes.filter(|n| self.is_nullable(n)) {
-            result = result.or(self.is_null(node, true, alias)?);
+        for node in nodes.filter(|n| self.is_nullable(n, row)) {
+            result = result.or(self.is_null(node, true, row)?);
         }
         Ok(result)
     }
 
-    fn is_null(&self, node: &ExpressionNode, is_null: bool, alias: &str) -> Result<SqlExpression> {
+    fn is_null(&self, node: &ExpressionNode, is_null: bool, row: &Row) -> Result<SqlExpression> {
         if let ExpressionNode::Constant(value, _) = node {
             return Ok(always(value.is_null() == is_null));
         }
-        Ok(self.value(node, alias)?.suffix(if is_null { "IS NULL" } else { "IS NOT NULL" }))
+        Ok(self.value(node, row)?.suffix(if is_null { "IS NULL" } else { "IS NOT NULL" }))
     }
 
     fn equality(
@@ -320,21 +715,21 @@ impl<'a> QueryTranslator<'a> {
         left: &ExpressionNode,
         right: &ExpressionNode,
         is_equal: bool,
-        alias: &str,
+        row: &Row,
     ) -> Result<SqlExpression> {
         for (a, b) in [(left, right), (right, left)] {
             if matches!(a, ExpressionNode::Constant(DbValue::Null, _)) {
-                return self.is_null(b, is_equal, alias);
+                return self.is_null(b, is_equal, row);
             }
         }
         // Not twice, so that a value stays one parameter.
-        let (a, b) = (self.value(left, alias)?, self.value(right, alias)?);
+        let (a, b) = (self.value(left, row)?, self.value(right, row)?);
         let is_null = |sql: &SqlExpression| sql.clone().suffix("IS NULL");
         let is_not_null = |sql: &SqlExpression| sql.clone().suffix("IS NOT NULL");
         let compared = a.clone().binary(if is_equal { "=" } else { "<>" }, b.clone(), Precedence::Comparison);
         // The null of a calculation without a result doesn't equal another one.
-        let can_both_be_null = left.is_nullable(self.entity_type) && right.is_nullable(self.entity_type);
-        Ok(match (self.is_nullable(left), self.is_nullable(right), is_equal) {
+        let can_both_be_null = left.is_nullable(&row.infos) && right.is_nullable(&row.infos);
+        Ok(match (self.is_nullable(left, row), self.is_nullable(right, row), is_equal) {
             (_, _, true) if can_both_be_null => compared.or(is_null(&a).and(is_null(&b))),
             (_, _, false) if can_both_be_null => {
                 compared.or(is_null(&a)).or(is_null(&b)).and(is_not_null(&a).or(is_not_null(&b)))
@@ -352,9 +747,9 @@ impl<'a> QueryTranslator<'a> {
         left: &ExpressionNode,
         right: &ExpressionNode,
         is_negated: bool,
-        alias: &str,
+        row: &Row,
     ) -> Result<SqlExpression> {
-        let db_type = left.db_type(self.entity_type);
+        let db_type = left.db_type(&row.infos);
         if !self.provider.is_ordered(db_type) {
             return Err(self.not_ordered("compare", db_type));
         }
@@ -369,12 +764,12 @@ impl<'a> QueryTranslator<'a> {
             (BinaryOperator::GreaterThan, false) | (BinaryOperator::LessThanOrEqual, true) => ">",
             _ => ">=",
         };
-        let mut sql = self.value(left, alias)?.binary(symbol, self.value(right, alias)?, Precedence::Comparison);
+        let mut sql = self.value(left, row)?.binary(symbol, self.value(right, row)?, Precedence::Comparison);
         if is_negated {
             if !is_flipped {
                 sql = sql.not();
             }
-            sql = self.or_any_null(sql, [left, right].into_iter(), alias)?;
+            sql = self.or_any_null(sql, [left, right].into_iter(), row)?;
         }
         Ok(sql)
     }
@@ -384,9 +779,9 @@ impl<'a> QueryTranslator<'a> {
         operand: &ExpressionNode,
         values: &Arc<[DbValue]>,
         is_in: bool,
-        alias: &str,
+        row: &Row,
     ) -> Result<SqlExpression> {
-        let is_nullable = self.is_nullable(operand);
+        let is_nullable = self.is_nullable(operand, row);
         let has_null = values.iter().any(DbValue::is_null);
         let values = match has_null {
             true => values.iter().filter(|v| !v.is_null()).cloned().collect(),
@@ -396,46 +791,46 @@ impl<'a> QueryTranslator<'a> {
         let includes_null = is_nullable && has_null == is_in;
         if values.is_empty() {
             return match (is_nullable && has_null, is_in) {
-                (true, _) => self.is_null(operand, is_in, alias),
+                (true, _) => self.is_null(operand, is_in, row),
                 (false, _) => Ok(always(!is_in)),
             };
         }
-        let sql = self.value(operand, alias)?;
-        let db_type = operand.db_type(self.entity_type);
+        let sql = self.value(operand, row)?;
+        let db_type = operand.db_type(&row.infos);
         let sql = match self.provider.translate_in(&sql, db_type, &values, is_in) {
             Some(sql) => sql,
             None => sql.in_list(if is_in { "IN" } else { "NOT IN" }, values),
         };
-        if includes_null { Ok(sql.or(self.is_null(operand, true, alias)?)) } else { Ok(sql) }
+        if includes_null { Ok(sql.or(self.is_null(operand, true, row)?)) } else { Ok(sql) }
     }
 
     /// The value of a node: null exactly if it is null in C#.
-    fn value(&self, node: &ExpressionNode, alias: &str) -> Result<SqlExpression> {
+    fn value(&self, node: &ExpressionNode, row: &Row) -> Result<SqlExpression> {
         Ok(match node {
-            ExpressionNode::Property(index) => SqlExpression::raw(self.column(*index, alias)),
+            ExpressionNode::Property(index) => row.columns[*index].sql.clone(),
             // The type tells apart operators such as `-`.
             ExpressionNode::Constant(DbValue::Null, db_type) => {
                 SqlExpression::raw("NULL").cast(self.provider.type_name(*db_type))
             }
             ExpressionNode::Constant(value, _) => SqlExpression::parameter(value.clone()),
             ExpressionNode::Unary(UnaryOperator::Negate, operand) => {
-                let from = operand.db_type(self.entity_type);
+                let from = operand.db_type(&row.infos);
                 let to = match from {
                     DbType::SByte | DbType::Byte | DbType::Int16 | DbType::UInt16 => DbType::Int32,
                     other => other,
                 };
                 self.check_calculation(from)?;
-                let value = self.value(operand, alias)?;
+                let value = self.value(operand, row)?;
                 // C# calculates with `int`, so the smallest `short` has an
                 // opposite.
                 let (from, to) = (self.provider.type_name(from), self.provider.type_name(to));
                 if from == to { value.negate() } else { value.cast(to).negate() }
             }
             ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => {
-                SqlExpression::function("COALESCE", [self.value(left, alias)?, self.value(right, alias)?])
+                SqlExpression::function("COALESCE", [self.value(left, row)?, self.value(right, row)?])
             }
             ExpressionNode::Binary(operator, left, right) if !operator.is_comparison() && !operator.is_logical() => {
-                let db_type = left.db_type(self.entity_type);
+                let db_type = left.db_type(&row.infos);
                 let (symbol, precedence) = match operator {
                     BinaryOperator::Add if db_type == DbType::String => ("||", Precedence::Concatenation),
                     BinaryOperator::Add => ("+", Precedence::Additive),
@@ -446,48 +841,59 @@ impl<'a> QueryTranslator<'a> {
                     _ => return Err(not_supported()),
                 };
                 self.check_calculation(db_type)?;
-                let (left, right) = (self.value(left, alias)?, self.value(right, alias)?);
+                let (left, right) = (self.value(left, row)?, self.value(right, row)?);
                 match self.provider.translate_binary(*operator, db_type, &left, &right) {
                     Some(sql) => sql,
                     None => left.binary(symbol, right, precedence),
                 }
             }
             ExpressionNode::Cast(operand, db_type) => {
-                let from = operand.db_type(self.entity_type);
+                let from = operand.db_type(&row.infos);
                 self.check_calculation(from)?;
                 self.check_calculation(*db_type)?;
-                let operand = self.value(operand, alias)?;
+                let operand = self.value(operand, row)?;
                 match self.provider.translate_cast(&operand, from, *db_type) {
                     Some(sql) => sql,
                     None => operand.cast(self.provider.type_name(*db_type)),
                 }
             }
-            ExpressionNode::Call(method, arguments) if method.db_type() != DbType::Boolean => {
-                self.call(*method, arguments, alias)?
+            ExpressionNode::Call(method, arguments) if !method.is_condition() => self.call(*method, arguments, row)?,
+            ExpressionNode::Conditional(test, if_true, if_false) => {
+                let (test, if_true, if_false) = (
+                    self.predicate(test, false, row)?,
+                    self.typed_value(if_true, row)?,
+                    self.typed_value(if_false, row)?,
+                );
+                SqlExpression::when(test, if_true, Some(if_false))
             }
-            _ if node.db_type(self.entity_type) == DbType::Boolean => {
-                let predicate = self.predicate(node, false, alias)?;
-                if self.has_nullable(node) { predicate.suffix("IS TRUE") } else { predicate }
+            _ if node.db_type(&row.infos) == DbType::Boolean => {
+                let predicate = self.predicate(node, false, row)?;
+                if self.has_nullable(node, row) { predicate.suffix("IS TRUE") } else { predicate }
             }
             _ => return Err(not_supported()),
         })
     }
 
     /// Whether the SQL of a node can be null.
-    fn is_nullable(&self, node: &ExpressionNode) -> bool {
-        node.is_nullable(self.entity_type)
-            || self.provider.is_undefined_null()
-                && node.db_type(self.entity_type) != DbType::Boolean
-                && self.can_be_undefined(node)
+    fn is_nullable(&self, node: &ExpressionNode, row: &Row) -> bool {
+        node.is_nullable(&row.infos) || self.is_undefined_null(node, row)
+    }
+
+    /// Whether a value is null in SQL although it isn't in C#.
+    fn is_undefined_null(&self, node: &ExpressionNode, row: &Row) -> bool {
+        self.provider.is_undefined_null()
+            && node.db_type(&row.infos) != DbType::Boolean
+            && self.can_be_undefined(node, row)
     }
 
     /// Whether a value has a calculation that can have no result: a division by
     /// zero, or one of floating-point numbers that is `NaN`. Values aren't
     /// `NaN`, but can be infinite.
-    fn can_be_undefined(&self, node: &ExpressionNode) -> bool {
+    fn can_be_undefined(&self, node: &ExpressionNode, row: &Row) -> bool {
         let is_possible = match node {
+            ExpressionNode::Property(index) => row.columns[*index].can_be_undefined,
             ExpressionNode::Binary(operator, left, right) => {
-                let is_float = matches!(left.db_type(self.entity_type), DbType::Single | DbType::Double);
+                let is_float = matches!(left.db_type(&row.infos), DbType::Single | DbType::Double);
                 let is_unusual = |node: &ExpressionNode| match node {
                     ExpressionNode::Constant(DbValue::Single(v), _) => *v == 0.0 || !v.is_finite(),
                     ExpressionNode::Constant(DbValue::Double(v), _) => *v == 0.0 || !v.is_finite(),
@@ -504,12 +910,22 @@ impl<'a> QueryTranslator<'a> {
             }
             _ => false,
         };
-        is_possible || node.operands().any(|operand| self.can_be_undefined(operand))
+        is_possible || node.operands().any(|operand| self.can_be_undefined(operand, row))
     }
 
-    /// Whether anything in a condition can be null.
-    fn has_nullable(&self, node: &ExpressionNode) -> bool {
-        self.is_nullable(node) || node.operands().any(|operand| self.has_nullable(operand))
+    /// Whether the SQL of a condition can be null, because something in it can.
+    fn has_nullable(&self, node: &ExpressionNode, row: &Row) -> bool {
+        // `IS NULL` itself never is.
+        match node {
+            ExpressionNode::Unary(UnaryOperator::IsNull, _) => return false,
+            ExpressionNode::Binary(BinaryOperator::Equal | BinaryOperator::NotEqual, left, right)
+                if [left, right].iter().any(|n| matches!(***n, ExpressionNode::Constant(DbValue::Null, _))) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        self.is_nullable(node, row) || node.operands().any(|operand| self.has_nullable(operand, row))
     }
 
     fn check_calculation(&self, db_type: DbType) -> Result<()> {
@@ -517,22 +933,22 @@ impl<'a> QueryTranslator<'a> {
     }
 
     /// The column type that the model gives to a value that comes from a column.
-    fn column_type(&self, node: &ExpressionNode) -> Option<&'a str> {
+    fn column_type<'r>(&self, node: &ExpressionNode, row: &'r Row) -> Option<&'r str> {
         match node {
-            ExpressionNode::Property(index) => self.entity_type.properties()[*index].column_type(),
+            ExpressionNode::Property(index) => row.columns[*index].column_type.as_deref(),
             ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => {
-                self.column_type(left).or_else(|| self.column_type(right))
+                self.column_type(left, row).or_else(|| self.column_type(right, row))
             }
             _ => None,
         }
     }
 
-    fn call(&self, method: Method, arguments: &[NodeRef], alias: &str) -> Result<SqlExpression> {
+    fn call(&self, method: Method, arguments: &[NodeRef], row: &Row) -> Result<SqlExpression> {
         let arguments: Vec<_> = arguments
             .iter()
             .map(|a| {
-                let (db_type, column_type) = (a.db_type(self.entity_type), self.column_type(a));
-                Ok(MethodArgument { db_type, column_type, sql: self.value(a, alias)? })
+                let (db_type, column_type) = (a.db_type(&row.infos), self.column_type(a, row));
+                Ok(MethodArgument { db_type, column_type, sql: self.value(a, row)? })
             })
             .collect::<Result<_>>()?;
         if let Some(sql) = self.provider.translate_method(method, &arguments) {
@@ -561,4 +977,15 @@ impl<'a> QueryTranslator<'a> {
             }
         })
     }
+}
+
+/// Databases can treat names that only differ in case as the same.
+fn unique_name(name: &str, names: &mut HashSet<String>) -> String {
+    let mut unique = name.to_owned();
+    let mut number = 0;
+    while !names.insert(unique.to_lowercase()) {
+        unique = format!("{name}{number}");
+        number += 1;
+    }
+    unique
 }

@@ -23,14 +23,14 @@ use crate::value::DbValue;
 /// [`include`](Queryable::include), which has [`then_include`](Self::then_include)
 /// and everything that a [`Queryable`] has.
 #[must_use = "a query does nothing until one of its `_async` methods is called"]
-pub struct IncludableQueryable<T, R, P> {
-    query: Queryable<T, R>,
+pub struct IncludableQueryable<T, M, P> {
+    query: Queryable<T, M>,
     /// The navigations from the entities of the query to `P`.
     path: Vec<usize>,
     _target: PhantomData<fn() -> P>,
 }
 
-impl<T: Entity, R> Queryable<T, R> {
+impl<T: Entity, M> Queryable<T, M> {
     /// `Include(b => b.Posts)`: also reads the entities of a navigation.
     ///
     /// ```
@@ -63,53 +63,54 @@ impl<T: Entity, R> Queryable<T, R> {
     pub fn include<N: NavigationField>(
         &self,
         navigation: impl FnOnce(T::Properties) -> NavigationExpression<T, N>,
-    ) -> IncludableQueryable<T, R, N::Target> {
+    ) -> IncludableQueryable<T, M, N::Target> {
         IncludableQueryable::new(self, vec![navigation(T::properties()).index()])
     }
 }
 
-impl<T: Entity, R, P> IncludableQueryable<T, R, P> {
-    fn new(query: &Queryable<T, R>, path: Vec<usize>) -> Self {
+impl<T: Entity, M, P> IncludableQueryable<T, M, P> {
+    fn new(query: &Queryable<T, M>, path: Vec<usize>) -> Self {
         let mut query = query.clone();
-        Include::add(&mut query.includes, &path);
+        let width = query.entity_type().properties().len();
+        Include::add(IncludeRoot::entity(&mut query.includes, width), &path);
         Self { query, path, _target: PhantomData }
     }
 }
 
-impl<T: Entity, R, P: Entity> IncludableQueryable<T, R, P> {
+impl<T: Entity, M, P: Entity> IncludableQueryable<T, M, P> {
     /// `ThenInclude(p => p.Author)`: also reads the entities of a navigation of
     /// the included ones.
     pub fn then_include<N: NavigationField>(
         &self,
         navigation: impl FnOnce(P::Properties) -> NavigationExpression<P, N>,
-    ) -> IncludableQueryable<T, R, N::Target> {
+    ) -> IncludableQueryable<T, M, N::Target> {
         let mut path = self.path.clone();
         path.push(navigation(P::properties()).index());
         IncludableQueryable::new(&self.query, path)
     }
 }
 
-impl<T, R, P> Deref for IncludableQueryable<T, R, P> {
-    type Target = Queryable<T, R>;
+impl<T, M, P> Deref for IncludableQueryable<T, M, P> {
+    type Target = Queryable<T, M>;
 
-    fn deref(&self) -> &Queryable<T, R> {
+    fn deref(&self) -> &Queryable<T, M> {
         &self.query
     }
 }
 
-impl<T, R, P> From<IncludableQueryable<T, R, P>> for Queryable<T, R> {
-    fn from(query: IncludableQueryable<T, R, P>) -> Self {
+impl<T, M, P> From<IncludableQueryable<T, M, P>> for Queryable<T, M> {
+    fn from(query: IncludableQueryable<T, M, P>) -> Self {
         query.query
     }
 }
 
-impl<T, R, P> Clone for IncludableQueryable<T, R, P> {
+impl<T, M, P> Clone for IncludableQueryable<T, M, P> {
     fn clone(&self) -> Self {
         Self { query: self.query.clone(), path: self.path.clone(), _target: PhantomData }
     }
 }
 
-impl<T, R, P> fmt::Debug for IncludableQueryable<T, R, P> {
+impl<T, M, P> fmt::Debug for IncludableQueryable<T, M, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.query.fmt(f)
     }
@@ -134,12 +135,83 @@ impl Include {
     }
 }
 
+/// The navigations to read of an entity, which can be a part of the element.
+#[derive(Debug, Clone)]
+pub(crate) struct IncludeRoot {
+    /// The first column of the entity.
+    pub(crate) offset: usize,
+    /// The number of its columns.
+    width: usize,
+    pub(crate) includes: Vec<Include>,
+}
+
+impl IncludeRoot {
+    /// The navigations of a query for entities.
+    fn entity(roots: &mut Vec<Self>, width: usize) -> &mut Vec<Include> {
+        if roots.is_empty() {
+            roots.push(Self { offset: 0, width, includes: Vec::new() });
+        }
+        &mut roots[0].includes
+    }
+
+    pub(super) fn moved_by(self, columns: usize) -> Self {
+        Self { offset: self.offset + columns, ..self }
+    }
+
+    /// What is left of `roots` after a `select`: the entities that are still
+    /// there.
+    pub(super) fn project(roots: &[Self], nodes: &[ExpressionNode]) -> Vec<Self> {
+        let mut projected = Vec::new();
+        for root in roots {
+            for (offset, columns) in nodes.windows(root.width).enumerate() {
+                let is_column = |(index, node): (usize, &ExpressionNode)| matches!(node, ExpressionNode::Property(p) if *p == root.offset + index);
+                if columns.iter().enumerate().all(is_column) {
+                    projected.push(Self { offset, ..root.clone() });
+                }
+            }
+        }
+        projected
+    }
+}
+
 /// The rows of a query, or those that belong to a navigation of them.
 pub(crate) struct RowSet {
-    pub(super) entity_type: Arc<EntityType>,
+    entity_type: Arc<EntityType>,
     rows: Vec<Vec<DbValue>>,
     /// The position of the rows that these belong to, and how.
     parent: Option<(usize, Navigation)>,
+}
+
+impl RowSet {
+    /// The rows of entities, as the database returned them.
+    pub(super) fn new(entity_type: &Arc<EntityType>, mut rows: Vec<Vec<DbValue>>) -> Result<Self> {
+        for (index, value) in rows.iter_mut().flat_map(|row| row.iter_mut().enumerate()) {
+            entity_type.normalize(index, value)?;
+        }
+        Ok(Self { entity_type: entity_type.clone(), rows, parent: None })
+    }
+
+    pub(super) fn empty(entity_type: &Arc<EntityType>, capacity: usize) -> Self {
+        Self { entity_type: entity_type.clone(), rows: Vec::with_capacity(capacity), parent: None }
+    }
+
+    /// Adds a row with the next values.
+    pub(super) fn push(&mut self, values: &mut std::vec::IntoIter<DbValue>) -> Result<()> {
+        let mut row: Vec<_> = values.by_ref().take(self.width()).collect();
+        for (index, value) in row.iter_mut().enumerate() {
+            self.entity_type.normalize(index, value)?;
+        }
+        self.rows.push(row);
+        Ok(())
+    }
+
+    pub(super) fn width(&self) -> usize {
+        self.entity_type.properties().len()
+    }
+
+    pub(super) fn is_keyless(&self) -> bool {
+        self.entity_type.is_keyless()
+    }
 }
 
 /// How many keys one query asks for. More of them make the text of the SQL and
@@ -147,18 +219,17 @@ pub(crate) struct RowSet {
 const KEYS_PER_QUERY: usize = 1000;
 const COMPOSITE_KEYS_PER_QUERY: usize = 100;
 
-/// Reads the entities of navigations. The result starts with the rows that are
-/// passed; rows come after those that they belong to.
+/// Reads the entities of navigations. `sets` has the rows that they belong to,
+/// and gets a set for each navigation; rows come after those that they belong
+/// to.
 ///
 /// The caller has begun the operation.
 pub(crate) async fn load(
     context: &ContextInner,
     token: &CancellationToken,
-    entity_type: &Arc<EntityType>,
-    rows: Vec<Vec<DbValue>>,
+    sets: &mut Vec<RowSet>,
     includes: &[Include],
-) -> Result<Vec<RowSet>> {
-    let mut sets = vec![RowSet { entity_type: entity_type.clone(), rows, parent: None }];
+) -> Result<()> {
     let mut waiting = vec![(0, includes)];
     while let Some((parent, includes)) = waiting.pop() {
         for include in includes {
@@ -176,11 +247,11 @@ pub(crate) async fn load(
                 query.operators.push(QueryOperator::Where(has_key(&target, remote, keys)));
                 related.extend(context.execute_query(&query, token).await?);
             }
-            sets.push(RowSet { entity_type: target, rows: related, parent: Some((parent, navigation)) });
+            sets.push(RowSet { parent: Some((parent, navigation)), ..RowSet::new(&target, related)? });
             waiting.push((sets.len() - 1, &include.children));
         }
     }
-    Ok(sets)
+    Ok(())
 }
 
 /// The properties that a navigation compares: those of its own type, and those

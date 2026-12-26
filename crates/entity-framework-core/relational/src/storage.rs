@@ -360,6 +360,20 @@ pub trait IRelationalProvider: Send + Sync {
         None
     }
 
+    /// Gives an aggregate of a group the type that expressions with it expect,
+    /// if the function of the database returns another one. `source` is the
+    /// type of the values that are aggregated, if there are any.
+    fn cast_aggregate(
+        &self,
+        sql: SqlExpression,
+        aggregate: Aggregate,
+        source: Option<DbType>,
+        result: DbType,
+    ) -> SqlExpression {
+        let _ = (aggregate, source, result);
+        sql
+    }
+
     /// Whether a calculation without a result is null, and not an error or
     /// `NaN`: a division by zero, or infinity minus infinity.
     fn is_undefined_null(&self) -> bool {

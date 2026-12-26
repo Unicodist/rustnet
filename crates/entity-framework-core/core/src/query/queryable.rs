@@ -8,17 +8,21 @@ use rustnet_collections::List;
 use rustnet_system::{Exception, Result};
 use rustnet_threading::CancellationToken;
 
+use super::element::{NoTracking, Projection, QueryElement, QueryResult, QueryTrackingBehavior, TrackAll};
 use super::expression::Expression;
-use super::include::{self, Include, RowSet};
+use super::grouping::Grouping;
+use super::include::IncludeRoot;
 use super::node::{BinaryOperator, ExpressionNode, UnaryOperator};
 use super::values::{OrderedValue, SummableValue};
 use crate::context::ContextInner;
-use crate::entity::{Entity, Tracked};
+use crate::entity::Entity;
 use crate::metadata::EntityType;
 use crate::storage::{Aggregate, Ordering, Query, QueryOperator, QueryResultKind};
 use crate::value::{DbType, DbValue, PropertyValue};
 
-/// `IQueryable<T>`: a query for entities, which the database runs when one of
+/// `IQueryable<T>`: a query for entities, or for what
+/// [`select`](Self::select), [`join`](Self::join) and
+/// [`group_by`](Self::group_by) make of them. The database runs it when one of
 /// the `_async` methods is called.
 ///
 /// A [`DbSet`](crate::DbSet) is the query for all entities of its type, so all
@@ -67,61 +71,43 @@ use crate::value::{DbType, DbValue, PropertyValue};
 /// ## Tracking
 ///
 /// The context tracks the entities it returns, so that changes to them are
-/// saved. That is why they are [`Tracked<T>`](Tracked), the default of `R`.
-/// After [`as_no_tracking`](Self::as_no_tracking), a query returns plain `T`s,
-/// which is faster.
+/// saved. That is why they are [`Tracked<T>`](crate::Tracked). After
+/// [`as_no_tracking`](Self::as_no_tracking), a query returns plain `T`s, which
+/// is faster; `M` is [`NoTracking`] then.
 #[must_use = "a query does nothing until one of its `_async` methods is called"]
-pub struct Queryable<T, R = Tracked<T>> {
+pub struct Queryable<T, M = TrackAll> {
     pub(crate) context: Arc<ContextInner>,
-    query: Query,
-    pub(super) includes: Vec<Include>,
-    token: CancellationToken,
-    _types: PhantomData<fn() -> (T, R)>,
-}
-
-/// What a query returns for an entity: a [`Tracked`] one, or the entity itself.
-pub trait QueryResult<T: Entity>: Sized + Send + 'static {
-    #[doc(hidden)]
-    fn from_rows(rows: Rows<'_>) -> Result<List<Self>>;
-}
-
-/// The rows that a query has read.
-#[doc(hidden)]
-pub struct Rows<'a> {
-    pub(crate) context: &'a ContextInner,
-    pub(crate) sets: Vec<RowSet>,
-}
-
-impl<T: Entity> QueryResult<T> for Tracked<T> {
-    fn from_rows(rows: Rows<'_>) -> Result<List<Self>> {
-        if rows.sets[0].entity_type.is_keyless() {
-            return Ok(include::create(rows.sets)?.into_iter().map(Tracked::new).collect());
-        }
-        Ok(include::track(rows.context, rows.sets)?.into_iter().collect())
-    }
-}
-
-impl<T: Entity> QueryResult<T> for T {
-    fn from_rows(rows: Rows<'_>) -> Result<List<Self>> {
-        Ok(include::create(rows.sets)?.into_iter().collect())
-    }
+    pub(super) query: Query,
+    pub(super) includes: Vec<IncludeRoot>,
+    pub(super) token: CancellationToken,
+    /// Whether a part of the query belongs to another context, which is an
+    /// error when it runs.
+    pub(super) has_other_context: bool,
+    _types: PhantomData<fn() -> (T, M)>,
 }
 
 fn no_elements() -> Exception {
     Exception::invalid_operation("Sequence contains no elements")
 }
 
-impl<T: Entity, R> Queryable<T, R> {
+impl<T: Entity, M> Queryable<T, M> {
     pub(crate) fn all(context: Arc<ContextInner>, entity_type: Arc<EntityType>) -> Self {
         Self {
             context,
             query: Query::all(entity_type),
             includes: Vec::new(),
             token: CancellationToken::default(),
+            has_other_context: false,
             _types: PhantomData,
         }
     }
 
+    pub(crate) fn entity_type(&self) -> Arc<EntityType> {
+        self.context.model().find_entity_type::<T>().expect("the query has elements of this type").clone()
+    }
+}
+
+impl<T: QueryElement, M> Queryable<T, M> {
     /// `AsQueryable()`: the query itself. Turns a `DbSet` into a variable that
     /// can be extended.
     pub fn as_queryable(&self) -> Self {
@@ -132,29 +118,124 @@ impl<T: Entity, R> Queryable<T, R> {
         Self { query, ..self.clone() }
     }
 
-    pub(crate) fn entity_type(&self) -> &Arc<EntityType> {
-        &self.query.entity_type
-    }
-
-    fn with_result<S>(&self) -> Queryable<T, S> {
+    /// The same query, seen as one for other elements.
+    pub(super) fn with_types<U, N>(&self) -> Queryable<U, N> {
         Queryable {
             context: self.context.clone(),
             query: self.query.clone(),
             includes: self.includes.clone(),
             token: self.token.clone(),
+            has_other_context: self.has_other_context,
             _types: PhantomData,
         }
     }
 
+    /// `Select(b => new { b.Url, b.Rating })`: something else for every
+    /// element, which the database computes. Only the columns that are needed
+    /// are read.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # use rustnet_system::Result;
+    /// # #[derive(Entity)]
+    /// # struct Blog { blog_id: i32, url: String, rating: Option<i32> }
+    /// async fn urls(blogs: &DbSet<Blog>) -> Result<()> {
+    ///     // One value.
+    ///     let urls: Vec<String> = blogs.select(|b| b.url).to_array_async().await?;
+    ///
+    ///     // Several, as a tuple. What follows is about the tuple.
+    ///     let best = blogs
+    ///         .select(|b| (b.url, b.rating.get_value_or_default(0) * 2))
+    ///         .where_(|(_, score)| score.gt(6))
+    ///         .order_by(|(url, _)| url);
+    ///     for (url, score) in &best.to_list_async().await? {
+    ///         println!("{url}: {score}");
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// For a struct of your own, use `#[derive(Projection)]`. It adds a struct
+    /// `...Projection` with the same fields, to say how each one is computed:
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # #[derive(Entity)]
+    /// # struct Blog { blog_id: i32, url: String, rating: Option<i32> }
+    /// #[derive(Projection)]
+    /// struct BlogSummary {
+    ///     url: String,
+    ///     is_good: bool,
+    /// }
+    ///
+    /// fn summaries(blogs: &DbSet<Blog>) -> Queryable<BlogSummary> {
+    ///     blogs.select(|b| BlogSummaryProjection { url: b.url, is_good: b.rating.gt(3) })
+    /// }
+    /// ```
+    ///
+    /// Entities that are part of the result are tracked, and nothing else is.
+    pub fn select<P: Projection<T>>(&self, selector: impl FnOnce(T::Expressions<T>) -> P) -> Queryable<P::Element, M> {
+        self.clone().project(selector(T::expressions(&mut 0)))
+    }
+
+    /// Goes on with the result of a lambda. `S` is `T`, or a pair in a join.
+    pub(super) fn project<S, P: Projection<S>>(mut self, projection: P) -> Queryable<P::Element, M> {
+        let mut nodes = Vec::new();
+        projection.append_nodes(&mut nodes);
+        let nodes: Vec<_> = nodes.into_iter().map(|n| self.query.hoist_aggregates(n)).collect();
+        self.includes = IncludeRoot::project(&self.includes, &nodes);
+        self.query.operators.push(QueryOperator::Select(nodes));
+        self.with_types()
+    }
+
+    /// `GroupBy(p => p.BlogId)`: a [`Grouping`] for every key. Go on with
+    /// [`select`](Self::select) for the key and aggregates of the elements:
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # use rustnet_system::Result;
+    /// # #[derive(Entity)]
+    /// # struct Post { post_id: i32, title: String, blog_id: i32, likes: i32, is_draft: bool }
+    /// async fn print(posts: &DbSet<Post>) -> Result<()> {
+    ///     let blogs = posts
+    ///         .group_by(|p| p.blog_id)
+    ///         .where_(|g| g.count().gt(10)) // HAVING
+    ///         .order_by_descending(|g| g.sum(|p| p.likes))
+    ///         .select(|g| (g.key, g.count_where(|p| p.is_draft), g.max(|p| p.likes)));
+    ///     for (blog_id, drafts, most_likes) in &blogs.to_list_async().await? {
+    ///         println!("{blog_id}: {drafts} drafts, at most {most_likes} likes");
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// The key can also be a tuple, or a value that is computed, such as
+    /// `(p.blog_id, p.created.year())`. Null is a key like others. The groups
+    /// have no order until you sort them.
+    pub fn group_by<K: Projection<T>>(
+        &self,
+        key: impl FnOnce(T::Expressions<T>) -> K,
+    ) -> Queryable<Grouping<K::Element, T>, M>
+    where
+        T: QueryResult,
+    {
+        let mut keys = Vec::new();
+        key(T::expressions(&mut 0)).append_nodes(&mut keys);
+        let mut grouped = self.with_types();
+        grouped.query.operators.push(QueryOperator::GroupBy { keys, aggregations: Vec::new() });
+        grouped.includes.clear();
+        grouped
+    }
+
     /// `AsNoTracking()`: returns the entities without tracking them. Use it
     /// when they are only read.
-    pub fn as_no_tracking(&self) -> Queryable<T, T> {
-        self.with_result()
+    pub fn as_no_tracking(&self) -> Queryable<T, NoTracking> {
+        self.with_types()
     }
 
     /// `AsTracking()`: takes back [`as_no_tracking`](Self::as_no_tracking).
     pub fn as_tracking(&self) -> Queryable<T> {
-        self.with_result()
+        self.with_types()
     }
 
     /// `WithCancellation(cancellationToken)`: the token that all methods of the
@@ -166,13 +247,14 @@ impl<T: Entity, R> Queryable<T, R> {
     /// `Where(b => ...)`: only the entities for which the condition is true.
     pub fn where_<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
     ) -> Self {
-        self.filter(predicate(T::properties()).into_node())
+        self.filter(predicate(T::expressions(&mut 0)).into_node())
     }
 
     pub(crate) fn filter(&self, predicate: ExpressionNode) -> Self {
         let mut query = self.query.clone();
+        let predicate = query.hoist_aggregates(predicate);
         // One condition, however many calls it comes from.
         if let Some(QueryOperator::Where(earlier)) = query.operators.last_mut() {
             *earlier = ExpressionNode::binary(BinaryOperator::AndAlso, earlier.clone(), predicate);
@@ -184,45 +266,75 @@ impl<T: Entity, R> Queryable<T, R> {
 
     /// `OrderBy(b => b.Key)`: sorts by a value, nulls first (the database
     /// decides that). It replaces an earlier order.
-    pub fn order_by<K, N: Into<ExpressionNode>>(&self, key: impl FnOnce(T::Properties) -> Expression<T, K, N>) -> Self {
-        self.sort(key(T::properties()).into_node(), false, false)
+    pub fn order_by<K, N: Into<ExpressionNode>>(
+        &self,
+        key: impl FnOnce(T::Expressions<T>) -> Expression<T, K, N>,
+    ) -> Self {
+        self.sort(key(T::expressions(&mut 0)).into_node(), false, false)
     }
 
     /// `OrderByDescending(b => b.Key)`
     pub fn order_by_descending<K, N: Into<ExpressionNode>>(
         &self,
-        key: impl FnOnce(T::Properties) -> Expression<T, K, N>,
+        key: impl FnOnce(T::Expressions<T>) -> Expression<T, K, N>,
     ) -> Self {
-        self.sort(key(T::properties()).into_node(), true, false)
+        self.sort(key(T::expressions(&mut 0)).into_node(), true, false)
     }
 
     /// `ThenBy(b => b.Key)`: the order of entities that are equal in the order
     /// so far. If there is none, it is the same as
     /// [`order_by`](Self::order_by).
-    pub fn then_by<K, N: Into<ExpressionNode>>(&self, key: impl FnOnce(T::Properties) -> Expression<T, K, N>) -> Self {
-        self.sort(key(T::properties()).into_node(), false, true)
+    pub fn then_by<K, N: Into<ExpressionNode>>(
+        &self,
+        key: impl FnOnce(T::Expressions<T>) -> Expression<T, K, N>,
+    ) -> Self {
+        self.sort(key(T::expressions(&mut 0)).into_node(), false, true)
     }
 
     /// `ThenByDescending(b => b.Key)`
     pub fn then_by_descending<K, N: Into<ExpressionNode>>(
         &self,
-        key: impl FnOnce(T::Properties) -> Expression<T, K, N>,
+        key: impl FnOnce(T::Expressions<T>) -> Expression<T, K, N>,
     ) -> Self {
-        self.sort(key(T::properties()).into_node(), true, true)
+        self.sort(key(T::expressions(&mut 0)).into_node(), true, true)
     }
 
     fn sort(&self, key: ExpressionNode, is_descending: bool, is_additional: bool) -> Self {
-        let mut orderings = if is_additional { self.query.orderings().to_vec() } else { Vec::new() };
-        orderings.push(Ordering { key, is_descending });
-        self.with_orderings(orderings)
+        let mut query = self.query.clone();
+        let ordering = Ordering { key: query.hoist_aggregates(key), is_descending };
+        match query.operators.last_mut() {
+            Some(QueryOperator::OrderBy(orderings) | QueryOperator::ThenBy(orderings)) if is_additional => {
+                orderings.push(ordering);
+            }
+            _ if is_additional => query.operators.push(QueryOperator::ThenBy(vec![ordering])),
+            last => {
+                // The new order replaces it.
+                if let Some(QueryOperator::OrderBy(_) | QueryOperator::ThenBy(_)) = last {
+                    query.operators.pop();
+                }
+                query.operators.push(QueryOperator::OrderBy(vec![ordering]));
+            }
+        }
+        self.with(query)
     }
 
-    fn with_orderings(&self, orderings: Vec<Ordering>) -> Self {
+    /// `Distinct()`: each element only once. The order is lost, so sort
+    /// afterwards.
+    ///
+    /// ```
+    /// # use rustnet_entity_framework_core::*;
+    /// # #[derive(Entity)]
+    /// # struct Post { post_id: i32, author: String }
+    /// # fn example(posts: &DbSet<Post>) {
+    /// let authors: Queryable<String> = posts.select(|p| p.author).distinct().order_by(|author| author);
+    /// # }
+    /// ```
+    pub fn distinct(&self) -> Self
+    where
+        T: QueryResult,
+    {
         let mut query = self.query.clone();
-        if let Some(QueryOperator::OrderBy(_)) = query.operators.last() {
-            query.operators.pop();
-        }
-        query.operators.push(QueryOperator::OrderBy(orderings));
+        query.operators.push(QueryOperator::Distinct);
         self.with(query)
     }
 
@@ -246,10 +358,23 @@ impl<T: Entity, R> Queryable<T, R> {
     /// debugging. The parameters are only shown when sensitive data logging is
     /// on.
     pub fn to_query_string(&self) -> Result<String> {
+        self.check_context()?;
         self.context.database.query_string(&*self.query.balanced()?)
     }
 
+    pub(super) fn check_context(&self) -> Result<()> {
+        if self.has_other_context {
+            // CoreStrings.ErrorInvalidQueryable
+            return Err(Exception::invalid_operation(
+                "Cannot use multiple context instances within a single query execution. Ensure the query uses a single \
+                 context instance.",
+            ));
+        }
+        Ok(())
+    }
+
     async fn value(&self, result: QueryResultKind) -> Result<DbValue> {
+        self.check_context()?;
         let query = Query { result, ..self.query.clone() };
         let rows = self.context.query(&query, &self.token).await?;
         rows.into_iter().next().and_then(|row| row.into_iter().next()).ok_or_else(no_elements)
@@ -263,7 +388,7 @@ impl<T: Entity, R> Queryable<T, R> {
     /// `AnyAsync(b => ...)`: whether the condition is true for any entity.
     pub async fn any_async<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
     ) -> Result<bool> {
         let query = self.where_(predicate);
         query.has_any_async().await
@@ -272,9 +397,9 @@ impl<T: Entity, R> Queryable<T, R> {
     /// `AllAsync(b => ...)`: whether the condition is true for all entities.
     pub async fn all_async<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
     ) -> Result<bool> {
-        let predicate = predicate(T::properties()).into_node();
+        let predicate = predicate(T::expressions(&mut 0)).into_node();
         let exceptions = self.filter(ExpressionNode::unary(UnaryOperator::Not, predicate));
         Ok(!exceptions.has_any_async().await?)
     }
@@ -290,15 +415,17 @@ impl<T: Entity, R> Queryable<T, R> {
     /// is true.
     pub async fn count_where_async<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
     ) -> Result<usize> {
         let query = self.where_(predicate);
         query.count_async().await
     }
 
     async fn aggregate<A: PropertyValue>(&self, aggregate: Aggregate, selector: ExpressionNode) -> Result<A> {
+        let mut query = self.query.clone();
+        let selector = query.hoist_aggregates(selector);
         let result = QueryResultKind::Aggregate { aggregate, selector, db_type: A::DB_TYPE };
-        let value = self.value(result).await?;
+        let value = self.with(query).value(result).await?;
         if value.is_null() && !A::IS_NULLABLE { Err(no_elements()) } else { A::from_db_value(&value) }
     }
 
@@ -307,9 +434,9 @@ impl<T: Entity, R> Queryable<T, R> {
     /// [`to_nullable`](Expression::to_nullable).
     pub async fn min_async<V: OrderedValue, N: Into<ExpressionNode>>(
         &self,
-        selector: impl FnOnce(T::Properties) -> Expression<T, V, N>,
+        selector: impl FnOnce(T::Expressions<T>) -> Expression<T, V, N>,
     ) -> Result<V> {
-        let selector = selector(T::properties()).into_node();
+        let selector = selector(T::expressions(&mut 0)).into_node();
         self.aggregate(Aggregate::Min, selector).await
     }
 
@@ -318,9 +445,9 @@ impl<T: Entity, R> Queryable<T, R> {
     /// [`to_nullable`](Expression::to_nullable).
     pub async fn max_async<V: OrderedValue, N: Into<ExpressionNode>>(
         &self,
-        selector: impl FnOnce(T::Properties) -> Expression<T, V, N>,
+        selector: impl FnOnce(T::Expressions<T>) -> Expression<T, V, N>,
     ) -> Result<V> {
-        let selector = selector(T::properties()).into_node();
+        let selector = selector(T::expressions(&mut 0)).into_node();
         self.aggregate(Aggregate::Max, selector).await
     }
 
@@ -328,9 +455,9 @@ impl<T: Entity, R> Queryable<T, R> {
     /// entities.
     pub async fn sum_async<V: SummableValue, N: Into<ExpressionNode>>(
         &self,
-        selector: impl FnOnce(T::Properties) -> Expression<T, V, N>,
+        selector: impl FnOnce(T::Expressions<T>) -> Expression<T, V, N>,
     ) -> Result<V::Sum> {
-        let selector = selector(T::properties()).into_node();
+        let selector = selector(T::expressions(&mut 0)).into_node();
         self.aggregate(Aggregate::Sum, selector).await
     }
 
@@ -338,39 +465,40 @@ impl<T: Entity, R> Queryable<T, R> {
     /// there are no entities, or `None` if the value is an `Option`.
     pub async fn average_async<V: SummableValue, N: Into<ExpressionNode>>(
         &self,
-        selector: impl FnOnce(T::Properties) -> Expression<T, V, N>,
+        selector: impl FnOnce(T::Expressions<T>) -> Expression<T, V, N>,
     ) -> Result<V::Average> {
-        let selector = selector(T::properties()).into_node();
+        let selector = selector(T::expressions(&mut 0)).into_node();
         self.aggregate(Aggregate::Average, selector).await
     }
 }
 
-impl<T: Entity, R: QueryResult<T>> Queryable<T, R> {
-    async fn read(&self, token: &CancellationToken) -> Result<List<R>> {
-        let sets = self.context.query_entities(&self.query, &self.includes, token).await?;
-        R::from_rows(Rows { context: &self.context, sets })
+impl<T: QueryResult, M: QueryTrackingBehavior> Queryable<T, M> {
+    async fn read(&self, token: &CancellationToken) -> Result<List<M::Result<T>>> {
+        self.check_context()?;
+        let elements = self.context.read::<T, M>(&self.query, &self.includes, token).await?;
+        Ok(elements.into_iter().collect())
     }
 
     /// `ToListAsync()`: reads the entities. The ones that the context tracks
     /// already are returned as they are, with their changes.
-    pub async fn to_list_async(&self) -> Result<List<R>> {
+    pub async fn to_list_async(&self) -> Result<List<M::Result<T>>> {
         self.read(&self.token).await
     }
 
     /// `ToListAsync(cancellationToken)`; see also
     /// [`with_cancellation`](Self::with_cancellation).
-    pub async fn to_list_async_with_token(&self, token: &CancellationToken) -> Result<List<R>> {
+    pub async fn to_list_async_with_token(&self, token: &CancellationToken) -> Result<List<M::Result<T>>> {
         self.read(token).await
     }
 
     /// `ToArrayAsync()`: like [`to_list_async`](Self::to_list_async), as a
     /// `Vec`.
-    pub async fn to_array_async(&self) -> Result<Vec<R>> {
+    pub async fn to_array_async(&self) -> Result<Vec<M::Result<T>>> {
         Ok(self.to_list_async().await?.into_iter().collect())
     }
 
     /// `FirstAsync()`: the first entity. An error if there is none.
-    pub async fn first_async(&self) -> Result<R> {
+    pub async fn first_async(&self) -> Result<M::Result<T>> {
         self.first_or_default_async().await?.ok_or_else(no_elements)
     }
 
@@ -378,14 +506,14 @@ impl<T: Entity, R: QueryResult<T>> Queryable<T, R> {
     /// true. An error if there is none.
     pub async fn first_where_async<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
-    ) -> Result<R> {
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
+    ) -> Result<M::Result<T>> {
         let query = self.where_(predicate);
         query.first_async().await
     }
 
     /// `FirstOrDefaultAsync()`: the first entity, or `None`.
-    pub async fn first_or_default_async(&self) -> Result<Option<R>> {
+    pub async fn first_or_default_async(&self) -> Result<Option<M::Result<T>>> {
         let query = self.take(1);
         Ok(query.to_list_async().await?.into_iter().next())
     }
@@ -394,15 +522,15 @@ impl<T: Entity, R: QueryResult<T>> Queryable<T, R> {
     /// condition is true, or `None`.
     pub async fn first_or_default_where_async<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
-    ) -> Result<Option<R>> {
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
+    ) -> Result<Option<M::Result<T>>> {
         let query = self.where_(predicate);
         query.first_or_default_async().await
     }
 
     /// `LastAsync()`: the last entity of a query that is sorted. An error if
     /// there is none.
-    pub async fn last_async(&self) -> Result<R> {
+    pub async fn last_async(&self) -> Result<M::Result<T>> {
         self.reverse("last_async")?.first_async().await
     }
 
@@ -410,15 +538,15 @@ impl<T: Entity, R: QueryResult<T>> Queryable<T, R> {
     /// An error if there is none.
     pub async fn last_where_async<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
-    ) -> Result<R> {
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
+    ) -> Result<M::Result<T>> {
         let query = self.where_(predicate).reverse("last_where_async")?;
         query.first_async().await
     }
 
     /// `LastOrDefaultAsync()`: the last entity of a query that is sorted, or
     /// `None`.
-    pub async fn last_or_default_async(&self) -> Result<Option<R>> {
+    pub async fn last_or_default_async(&self) -> Result<Option<M::Result<T>>> {
         self.reverse("last_or_default_async")?.first_or_default_async().await
     }
 
@@ -426,28 +554,28 @@ impl<T: Entity, R: QueryResult<T>> Queryable<T, R> {
     /// is true, or `None`.
     pub async fn last_or_default_where_async<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
-    ) -> Result<Option<R>> {
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
+    ) -> Result<Option<M::Result<T>>> {
         let query = self.where_(predicate).reverse("last_or_default_where_async")?;
         query.first_or_default_async().await
     }
 
     fn reverse(&self, method: &str) -> Result<Self> {
-        let mut orderings = self.query.orderings().to_vec();
-        if orderings.is_empty() {
+        if !self.query.is_ordered() {
             // CoreStrings.LastUsedWithoutOrderBy
             return Err(Exception::invalid_operation(format!(
                 "Queries performing '{method}' operation must have a deterministic sort order. Rewrite the query to \
                  apply an 'order_by' operation on the sequence before calling '{method}'."
             )));
         }
-        orderings.iter_mut().for_each(|o| o.is_descending = !o.is_descending);
-        Ok(self.with_orderings(orderings))
+        let mut query = self.query.clone();
+        query.operators.push(QueryOperator::Reverse);
+        Ok(self.with(query))
     }
 
     /// `SingleAsync()`: the only entity. An error if there is none, or more
     /// than one.
-    pub async fn single_async(&self) -> Result<R> {
+    pub async fn single_async(&self) -> Result<M::Result<T>> {
         self.single_or_default_async().await?.ok_or_else(no_elements)
     }
 
@@ -455,15 +583,15 @@ impl<T: Entity, R: QueryResult<T>> Queryable<T, R> {
     /// true. An error if there is none, or more than one.
     pub async fn single_where_async<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
-    ) -> Result<R> {
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
+    ) -> Result<M::Result<T>> {
         let query = self.where_(predicate);
         query.single_async().await
     }
 
     /// `SingleOrDefaultAsync()`: the only entity, or `None`. An error if there
     /// is more than one.
-    pub async fn single_or_default_async(&self) -> Result<Option<R>> {
+    pub async fn single_or_default_async(&self) -> Result<Option<M::Result<T>>> {
         let query = self.take(2);
         let mut entities = query.to_list_async().await?.into_iter();
         match (entities.next(), entities.next()) {
@@ -476,8 +604,8 @@ impl<T: Entity, R: QueryResult<T>> Queryable<T, R> {
     /// condition is true, or `None`. An error if there is more than one.
     pub async fn single_or_default_where_async<N: Into<ExpressionNode>>(
         &self,
-        predicate: impl FnOnce(T::Properties) -> Expression<T, bool, N>,
-    ) -> Result<Option<R>> {
+        predicate: impl FnOnce(T::Expressions<T>) -> Expression<T, bool, N>,
+    ) -> Result<Option<M::Result<T>>> {
         let query = self.where_(predicate);
         query.single_or_default_async().await
     }
@@ -491,30 +619,31 @@ impl<T: Entity> Queryable<T> {
     }
 }
 
-impl<T, R> Clone for Queryable<T, R> {
+impl<T, M> Clone for Queryable<T, M> {
     fn clone(&self) -> Self {
         Self {
             context: self.context.clone(),
             query: self.query.clone(),
             includes: self.includes.clone(),
             token: self.token.clone(),
+            has_other_context: self.has_other_context,
             _types: PhantomData,
         }
     }
 }
 
-impl<T, R> fmt::Debug for Queryable<T, R> {
+impl<T, M> fmt::Debug for Queryable<T, M> {
     /// Without the values, which can be confidential.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Queryable<{}>", self.query.entity_type.name())
+        write!(f, "Queryable<{}>", crate::errors::short_name(std::any::type_name::<T>()))
     }
 }
 
 impl QueryResultKind {
-    /// The type of the one value that is returned, or `None` for entities.
+    /// The type of the one value that is returned, or `None` for the rows.
     pub fn db_type(&self) -> Option<DbType> {
         match self {
-            Self::Entities => None,
+            Self::Rows => None,
             Self::Any => Some(DbType::Boolean),
             Self::Count => Some(DbType::Int64),
             Self::Aggregate { db_type, .. } => Some(*db_type),

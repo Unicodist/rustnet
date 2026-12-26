@@ -4,7 +4,7 @@ use std::mem;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use crate::metadata::EntityType;
+use crate::storage::{Aggregate, QueryColumn};
 use crate::value::{DbType, DbValue};
 
 /// The tree of an [`Expression`](super::Expression), for database providers.
@@ -13,10 +13,12 @@ use crate::value::{DbType, DbValue};
 /// Expressions follow C#: a comparison with null is `false`, except
 /// that null equals null, and arithmetic with null is null. So a boolean
 /// expression is never null, unless it is a nullable property.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ExpressionNode {
-    /// The property with this index.
+    /// The column with this index. The columns of an entity are its
+    /// properties, and [`QueryOperator`](crate::storage::QueryOperator) says
+    /// which ones the rows have after each step of a query.
     Property(usize),
     /// A value of the application, and its type in case it is null.
     Constant(DbValue, DbType),
@@ -30,6 +32,29 @@ pub enum ExpressionNode {
     Cast(NodeRef, DbType),
     /// A method or property of the first argument.
     Call(Method, Arc<[NodeRef]>),
+    /// `test ? if_true : if_false`
+    Conditional(NodeRef, NodeRef, NodeRef),
+    /// An aggregate of a group. Providers never get this one: it is a column
+    /// of [`QueryOperator::GroupBy`](crate::storage::QueryOperator::GroupBy).
+    Aggregate(Aggregation),
+}
+
+/// `g.Sum(p => p.Value)`: a value that is computed from the rows of a group.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Aggregation {
+    /// How to compute it.
+    pub aggregate: Aggregate,
+    /// The value of each row. Null is ignored, but
+    /// [`Count`](Aggregate::Count) counts it. That is also the only one that
+    /// can have no selector.
+    pub selector: Option<NodeRef>,
+    /// Which rows to use, or `None` for all.
+    pub filter: Option<NodeRef>,
+    /// Whether to use each value only once.
+    pub is_distinct: bool,
+    /// The type of the result.
+    pub db_type: DbType,
 }
 
 /// An operand in an [`ExpressionNode`]. Clones share it.
@@ -43,6 +68,12 @@ impl NodeRef {
     /// Shares `node`.
     pub fn new(node: ExpressionNode) -> Self {
         Self(Arc::new(node))
+    }
+}
+
+impl PartialEq for NodeRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
     }
 }
 
@@ -80,6 +111,16 @@ impl Drop for NodeRef {
                 ExpressionNode::Call(_, arguments) => {
                     if let Some(arguments) = Arc::get_mut(arguments) {
                         arguments.iter_mut().for_each(|a| take(a, &mut nodes));
+                    }
+                }
+                ExpressionNode::Conditional(test, if_true, if_false) => {
+                    for node in [test, if_true, if_false] {
+                        take(node, &mut nodes);
+                    }
+                }
+                ExpressionNode::Aggregate(aggregation) => {
+                    for node in [&mut aggregation.selector, &mut aggregation.filter].into_iter().flatten() {
+                        take(node, &mut nodes);
                     }
                 }
             }
@@ -185,9 +226,20 @@ impl BinaryOperator {
     pub fn is_logical(self) -> bool {
         matches!(self, Self::AndAlso | Self::OrElse)
     }
+
+    /// Whether the operator calculates: the result is null if an operand is.
+    pub fn is_arithmetic(self) -> bool {
+        matches!(self, Self::Add | Self::Subtract | Self::Multiply | Self::Divide | Self::Modulo)
+    }
 }
 
 impl Method {
+    /// Whether the method returns a `bool`: `false` if an argument is null.
+    /// The others return null then.
+    pub fn is_condition(self) -> bool {
+        self.db_type() == DbType::Boolean
+    }
+
     /// The type that the method returns.
     pub fn db_type(self) -> DbType {
         match self {
@@ -199,36 +251,37 @@ impl Method {
 }
 
 impl ExpressionNode {
-    /// `Expression.Type`: the type of the values, for entities of
-    /// `entity_type`.
-    pub fn db_type(&self, entity_type: &EntityType) -> DbType {
+    /// `Expression.Type`: the type of the values, for rows with these columns.
+    pub fn db_type(&self, columns: &[QueryColumn]) -> DbType {
         match self {
-            Self::Property(index) => entity_type.properties()[*index].db_type(),
+            Self::Property(index) => columns[*index].db_type,
             Self::Constant(_, db_type) | Self::Cast(_, db_type) => *db_type,
-            Self::Unary(UnaryOperator::Negate, operand) => operand.db_type(entity_type),
+            Self::Unary(UnaryOperator::Negate, operand) => operand.db_type(columns),
             Self::Binary(operator, left, _) if !operator.is_comparison() && !operator.is_logical() => {
-                left.db_type(entity_type)
+                left.db_type(columns)
             }
             Self::Call(method, _) => method.db_type(),
+            Self::Conditional(_, if_true, _) => if_true.db_type(columns),
+            Self::Aggregate(aggregation) => aggregation.db_type,
             Self::Unary(..) | Self::Binary(..) | Self::In(..) => DbType::Boolean,
         }
     }
 
-    /// Whether a value can be null.
-    pub fn is_nullable(&self, entity_type: &EntityType) -> bool {
+    /// Whether a value can be null, for rows with these columns.
+    pub fn is_nullable(&self, columns: &[QueryColumn]) -> bool {
         match self {
-            Self::Property(index) => entity_type.properties()[*index].is_nullable(),
+            Self::Property(index) => columns[*index].is_nullable,
             Self::Constant(value, _) => value.is_null(),
-            Self::Unary(UnaryOperator::Negate, operand) | Self::Cast(operand, _) => operand.is_nullable(entity_type),
+            Self::Unary(UnaryOperator::Negate, operand) | Self::Cast(operand, _) => operand.is_nullable(columns),
             Self::Binary(BinaryOperator::Coalesce, left, right) => {
-                left.is_nullable(entity_type) && right.is_nullable(entity_type)
+                left.is_nullable(columns) && right.is_nullable(columns)
             }
-            Self::Binary(operator, left, right) if !operator.is_comparison() && !operator.is_logical() => {
-                left.is_nullable(entity_type) || right.is_nullable(entity_type)
+            Self::Binary(operator, left, right) if operator.is_arithmetic() => {
+                left.is_nullable(columns) || right.is_nullable(columns)
             }
-            Self::Call(method, arguments) if method.db_type() != DbType::Boolean => {
-                arguments.iter().any(|a| a.is_nullable(entity_type))
-            }
+            Self::Call(method, arguments) if !method.is_condition() => arguments.iter().any(|a| a.is_nullable(columns)),
+            Self::Conditional(_, if_true, if_false) => if_true.is_nullable(columns) || if_false.is_nullable(columns),
+            Self::Aggregate(aggregation) => aggregation.is_nullable(columns),
             Self::Unary(..) | Self::Binary(..) | Self::In(..) | Self::Call(..) => false,
         }
     }
@@ -241,15 +294,63 @@ impl ExpressionNode {
         Self::Binary(operator, NodeRef::new(left), NodeRef::new(right))
     }
 
+    pub(crate) fn conditional(test: Self, if_true: Self, if_false: Self) -> Self {
+        Self::Conditional(NodeRef::new(test), NodeRef::new(if_true), NodeRef::new(if_false))
+    }
+
     /// The operands, in order.
     pub fn operands(&self) -> impl Iterator<Item = &ExpressionNode> {
-        let (first, second, arguments): (Option<&Self>, Option<&Self>, &[NodeRef]) = match self {
-            Self::Property(_) | Self::Constant(..) => (None, None, &[]),
-            Self::Unary(_, operand) | Self::In(operand, _) | Self::Cast(operand, _) => (Some(operand), None, &[]),
-            Self::Binary(_, left, right) => (Some(left), Some(right), &[]),
-            Self::Call(_, arguments) => (None, None, arguments),
+        let (operands, arguments): ([Option<&NodeRef>; 3], &[NodeRef]) = match self {
+            Self::Property(_) | Self::Constant(..) => ([None; 3], &[]),
+            Self::Unary(_, operand) | Self::In(operand, _) | Self::Cast(operand, _) => {
+                ([Some(operand), None, None], &[])
+            }
+            Self::Binary(_, left, right) => ([Some(left), Some(right), None], &[]),
+            Self::Call(_, arguments) => ([None; 3], arguments),
+            Self::Conditional(test, if_true, if_false) => ([Some(test), Some(if_true), Some(if_false)], &[]),
+            Self::Aggregate(aggregation) => ([aggregation.selector.as_ref(), aggregation.filter.as_ref(), None], &[]),
         };
-        first.into_iter().chain(second).chain(arguments.iter().map(|a| &**a))
+        operands.into_iter().flatten().chain(arguments).map(|node| &**node)
+    }
+
+    /// The same expression with a column for each aggregate: those from
+    /// `first_column` on have the values of `aggregations`, to which new ones
+    /// are added.
+    pub(crate) fn hoist_aggregates(self, aggregations: &mut Vec<Aggregation>, first_column: usize) -> Self {
+        if self.is_shallow() {
+            return self.hoist(aggregations, first_column);
+        }
+        match self.balance() {
+            Some(balanced) => balanced.hoist(aggregations, first_column),
+            // Running the query is an error.
+            None => self,
+        }
+    }
+
+    fn hoist(&self, aggregations: &mut Vec<Aggregation>, first_column: usize) -> Self {
+        let mut hoist = |node: &NodeRef| NodeRef::new(node.hoist(aggregations, first_column));
+        match self {
+            Self::Property(_) | Self::Constant(..) => self.clone(),
+            Self::Unary(operator, operand) => Self::Unary(*operator, hoist(operand)),
+            Self::In(operand, values) => Self::In(hoist(operand), values.clone()),
+            Self::Cast(operand, db_type) => Self::Cast(hoist(operand), *db_type),
+            Self::Call(method, arguments) => Self::Call(*method, arguments.iter().map(hoist).collect()),
+            Self::Binary(operator, left, right) => {
+                let left = hoist(left);
+                Self::Binary(*operator, left, hoist(right))
+            }
+            Self::Conditional(test, if_true, if_false) => {
+                let (test, if_true) = (hoist(test), hoist(if_true));
+                Self::Conditional(test, if_true, hoist(if_false))
+            }
+            Self::Aggregate(aggregation) => {
+                let index = aggregations.iter().position(|a| a == aggregation).unwrap_or_else(|| {
+                    aggregations.push(aggregation.clone());
+                    aggregations.len() - 1
+                });
+                Self::Property(first_column + index)
+            }
+        }
     }
 
     /// The number of nodes from this one to the furthest one below it.
@@ -311,6 +412,17 @@ impl ExpressionNode {
                 conditions.pop()?
             }
             Self::Binary(operator, left, right) => Self::Binary(*operator, rebuild(left)?, rebuild(right)?),
+            Self::Conditional(test, if_true, if_false) => {
+                Self::Conditional(rebuild(test)?, rebuild(if_true)?, rebuild(if_false)?)
+            }
+            Self::Aggregate(aggregation) => {
+                let rebuild = |node: &Option<NodeRef>| match node {
+                    Some(node) => rebuild(node).map(Some),
+                    None => Some(None),
+                };
+                let (selector, filter) = (rebuild(&aggregation.selector)?, rebuild(&aggregation.filter)?);
+                Self::Aggregate(Aggregation { selector, filter, ..aggregation.clone() })
+            }
         })
     }
 }

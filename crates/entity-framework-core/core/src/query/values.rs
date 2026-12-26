@@ -12,17 +12,21 @@ pub trait NonNullable: PropertyValue {}
 pub trait Nullability: PropertyValue {
     /// The type without `Option`.
     type NonNull: NonNullable;
+    /// The type as an `Option`.
+    type Nullable: PropertyValue;
     /// `U`, or `Option<U>` if this type is an `Option`.
     type With<U: NonNullable>: PropertyValue;
 }
 
 impl<T: NonNullable> Nullability for T {
     type NonNull = T;
+    type Nullable = Option<T>;
     type With<U: NonNullable> = U;
 }
 
 impl<T: NonNullable> Nullability for Option<T> {
     type NonNull = T;
+    type Nullable = Option<T>;
     type With<U: NonNullable> = Option<U>;
 }
 

@@ -418,6 +418,12 @@ pub trait PropertyValue: Sized + Send + Sync + 'static {
     /// Reads a stored value. Integers convert between sizes when the value fits.
     fn from_db_value(value: &DbValue) -> Result<Self>;
 
+    /// The same as [`from_db_value`](Self::from_db_value), for a value that
+    /// isn't needed afterwards. Override it when that avoids a copy.
+    fn from_owned_db_value(value: DbValue) -> Result<Self> {
+        Self::from_db_value(&value)
+    }
+
     /// Whether this is the given stored value. Change detection calls this
     /// for every property, so override it when it can avoid a copy.
     fn equals_db_value(&self, value: &DbValue) -> bool {
@@ -535,6 +541,13 @@ macro_rules! clone_property {
                 }
             }
 
+            fn from_owned_db_value(value: DbValue) -> Result<Self> {
+                match value {
+                    DbValue::$variant(v) => Ok(v),
+                    _ => Err(cast_error(&value, Self::DB_TYPE)),
+                }
+            }
+
             fn equals_db_value(&self, value: &DbValue) -> bool {
                 matches!(value, DbValue::$variant(v) if v == self)
             }
@@ -553,6 +566,10 @@ impl<T: PropertyValue> PropertyValue for Option<T> {
 
     fn from_db_value(value: &DbValue) -> Result<Self> {
         if value.is_null() { Ok(None) } else { T::from_db_value(value).map(Some) }
+    }
+
+    fn from_owned_db_value(value: DbValue) -> Result<Self> {
+        if value.is_null() { Ok(None) } else { T::from_owned_db_value(value).map(Some) }
     }
 
     fn equals_db_value(&self, value: &DbValue) -> bool {

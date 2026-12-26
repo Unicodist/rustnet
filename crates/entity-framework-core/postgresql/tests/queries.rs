@@ -386,7 +386,7 @@ async fn random_conditions_agree_with_the_in_memory_provider() -> Result<()> {
 
 #[tokio::test]
 async fn operators_are_applied_in_order() -> Result<()> {
-    type Operator = fn(&Queryable<Item, Item>) -> Queryable<Item, Item>;
+    type Operator = fn(&Queryable<Item, NoTracking>) -> Queryable<Item, NoTracking>;
     let Some(f) = Fixture::new().await? else { return Ok(()) };
     let queries: [Operator; 16] = [
         |q| q.as_queryable(),
