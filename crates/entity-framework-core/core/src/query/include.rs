@@ -9,6 +9,7 @@ use hashbrown::{HashMap, HashSet};
 use rustnet_system::Result;
 use rustnet_threading::CancellationToken;
 
+use super::join::width;
 use super::node::{BinaryOperator, ExpressionNode, NodeRef};
 use super::queryable::Queryable;
 use crate::change_tracking::state_manager::Key;
@@ -71,8 +72,7 @@ impl<T: Entity, M> Queryable<T, M> {
 impl<T: Entity, M, P> IncludableQueryable<T, M, P> {
     fn new(query: &Queryable<T, M>, path: Vec<usize>) -> Self {
         let mut query = query.clone();
-        let width = query.entity_type().properties().len();
-        Include::add(IncludeRoot::entity(&mut query.includes, width), &path);
+        Include::add(IncludeRoot::entity(&mut query.includes, width::<T>()), &path);
         Self { query, path, _target: PhantomData }
     }
 }

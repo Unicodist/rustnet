@@ -21,7 +21,7 @@ pub use expression::{Expression, Member, MemberExpression};
 pub use grouping::{GroupElements, GroupValues, Grouping, GroupingExpressions};
 pub use include::IncludableQueryable;
 pub(crate) use include::{IncludeRoot, has_key, load, sides};
-pub use join::{CollectionSelector, JoinKey, Joined};
+pub use join::{CollectionSelector, JoinKey, Joined, Outer};
 pub use node::{Aggregation, BinaryOperator, ExpressionNode, Method, NodeRef, UnaryOperator};
 pub use operand::{Comparand, Operand};
 pub use queryable::Queryable;

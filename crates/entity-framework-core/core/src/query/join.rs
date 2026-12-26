@@ -13,12 +13,28 @@ use crate::context::ContextInner;
 use crate::entity::Entity;
 use crate::navigation::{Collection, NavigationExpression};
 use crate::set::DbSet;
-use crate::storage::{JoinKind, Query, QueryOperator};
+use crate::storage::{JoinKind, Query, QueryColumn, QueryOperator};
 use crate::value::{DbType, DbValue};
 
 /// The element that the result lambda of a join is about: a pair that has no
 /// name yet.
 pub struct Joined<T, I>(PhantomData<fn() -> (T, I)>);
+
+/// The element that the first lambda of
+/// [`select_many`](Queryable::select_many) is about. It is another type than
+/// `T`, so that a query in the lambda can't use the element by mistake: the
+/// query is the same for every element.
+///
+/// ```compile_fail
+/// # use rustnet_entity_framework_core::*;
+/// # #[derive(Entity)]
+/// # struct Node { id: i32, parent_id: Option<i32> }
+/// # fn example(nodes: &DbSet<Node>) {
+/// // error: use `join`, or a navigation
+/// nodes.select_many(|parent| nodes.where_(|child| child.parent_id.eq(parent.id)));
+/// # }
+/// ```
+pub struct Outer<T>(PhantomData<fn() -> T>);
 
 /// The key that a join compares, for elements of type `S`: an expression, or a
 /// tuple of up to 6.
@@ -68,9 +84,9 @@ fn key_nodes<S, K: JoinKey<S>>(key: K) -> Vec<ExpressionNode> {
 }
 
 /// What the lambda of [`select_many`](Queryable::select_many) returns for the
-/// elements `S`: a collection navigation such as `b.posts`, or a query.
+/// elements of the scope `S`: a collection navigation such as `b.posts`, or a query.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is neither a collection navigation of `{S}` nor a query",
+    message = "`{Self}` is neither a collection navigation of the element nor a query",
     note = "for a navigation of an entity that is a part of the element, `select` the entity first"
 )]
 pub trait CollectionSelector<S> {
@@ -81,9 +97,9 @@ pub trait CollectionSelector<S> {
     fn into_join(self, context: JoinContext<'_>) -> JoinSource;
 }
 
-/// The context of the query that is joined.
+/// The context of the query that is joined, and what the query is.
 #[doc(hidden)]
-pub struct JoinContext<'a>(&'a ContextInner);
+pub struct JoinContext<'a>(&'a ContextInner, &'a Query);
 
 /// The other side of a join.
 #[doc(hidden)]
@@ -96,12 +112,22 @@ pub struct JoinSource {
     is_mixed: bool,
 }
 
-impl<S: Entity, T: Entity> CollectionSelector<S> for NavigationExpression<S, Collection<T>> {
+impl<S: Entity, T: Entity> CollectionSelector<Outer<S>> for NavigationExpression<Outer<S>, Collection<T>> {
     type Element = T;
 
-    fn into_join(self, JoinContext(context): JoinContext<'_>) -> JoinSource {
+    fn into_join(self, JoinContext(context, outer): JoinContext<'_>) -> JoinSource {
         let entity_types = context.model().entity_types();
-        let entity_type = context.model().find_entity_type::<S>().expect("the query has elements of this type");
+        let Some(entity_type) = context.model().find_entity_type::<S>() else {
+            // The entity is from a query of another context, which is an error
+            // when the query runs. Until then, the other query doesn't matter.
+            return JoinSource {
+                query: Query::all(outer.entity_type.clone()),
+                keys: Vec::new(),
+                includes: Vec::new(),
+                context: None,
+                is_mixed: true,
+            };
+        };
         let navigation = &entity_type.navigations[self.index()];
         let (local, remote) = sides(navigation);
         let keys = local.iter().zip(remote);
@@ -146,7 +172,7 @@ impl<S, T: Entity> CollectionSelector<S> for &DbSet<T> {
 }
 
 /// The number of columns of an element.
-fn width<T: QueryElement>() -> usize {
+pub(super) fn width<T: QueryElement>() -> usize {
     let mut width = 0;
     T::expressions::<T>(&mut width);
     width
@@ -268,7 +294,7 @@ impl<T: QueryResult, M> Queryable<T, M> {
         P: Projection<Joined<T, I>>,
     {
         let mut source = inner.inner_source(key_nodes(outer_key(T::expressions(&mut 0))), inner_key);
-        let marker = add_marker(&mut source.query, width::<I>());
+        let marker = source.add_marker(width::<I>());
         let mut offset = 0;
         let outer = T::expressions(&mut offset);
         let result = result(outer, OptionalExpressions::new(Marker::NotNull(offset + marker), &mut offset));
@@ -293,7 +319,7 @@ impl<T: QueryResult, M> Queryable<T, M> {
         P: Projection<Joined<I, T>>,
     {
         let mut source = self.inner_source(key_nodes(inner_key(I::expressions(&mut 0))), outer_key);
-        let marker = add_marker(&mut source.query, width::<T>());
+        let marker = source.add_marker(width::<T>());
         let mut offset = 0;
         let outer = I::expressions(&mut offset);
         let result = result(OptionalExpressions::new(Marker::NotNull(offset + marker), &mut offset), outer);
@@ -305,7 +331,8 @@ impl<T: QueryResult, M> Queryable<T, M> {
 
     /// `SelectMany(b => b.Posts)`: the elements of the collections of all
     /// elements. The lambda returns a [`Collection`] navigation, or a query,
-    /// which is then repeated for every element.
+    /// which is then repeated for every element. The query can't use the
+    /// element; that is what [`join`](Self::join) is for.
     ///
     /// ```
     /// # use rustnet_entity_framework_core::*;
@@ -317,9 +344,9 @@ impl<T: QueryResult, M> Queryable<T, M> {
     /// let posts: Queryable<Post> = blogs.where_(|b| b.url.contains("dotnet")).select_many(|b| b.posts);
     /// # }
     /// ```
-    pub fn select_many<C: CollectionSelector<T>>(
+    pub fn select_many<C: CollectionSelector<Outer<T>>>(
         &self,
-        collection: impl FnOnce(T::Expressions<T>) -> C,
+        collection: impl FnOnce(T::Expressions<Outer<T>>) -> C,
     ) -> Queryable<C::Element, M>
     where
         <C::Element as QueryElement>::Expressions<Joined<T, C::Element>>:
@@ -333,17 +360,17 @@ impl<T: QueryResult, M> Queryable<T, M> {
     /// return for a pair.
     pub fn select_many_with<C, P>(
         &self,
-        collection: impl FnOnce(T::Expressions<T>) -> C,
+        collection: impl FnOnce(T::Expressions<Outer<T>>) -> C,
         result: impl FnOnce(
             T::Expressions<Joined<T, C::Element>>,
             <C::Element as QueryElement>::Expressions<Joined<T, C::Element>>,
         ) -> P,
     ) -> Queryable<P::Element, M>
     where
-        C: CollectionSelector<T>,
+        C: CollectionSelector<Outer<T>>,
         P: Projection<Joined<T, C::Element>>,
     {
-        let source = collection(T::expressions(&mut 0)).into_join(JoinContext(&self.context));
+        let source = collection(T::expressions(&mut 0)).into_join(JoinContext(&self.context, &self.query));
         let kind = if source.keys.is_empty() { JoinKind::Cross } else { JoinKind::Inner };
         let mut offset = 0;
         let result = result(T::expressions(&mut offset), C::Element::expressions(&mut offset));
@@ -351,19 +378,22 @@ impl<T: QueryResult, M> Queryable<T, M> {
     }
 }
 
-/// A column that is only null for a row that a left join didn't find. Adds one
-/// after the `width` columns if there is none.
-fn add_marker(query: &mut Query, width: usize) -> usize {
-    let columns = query.columns();
-    let is_marker = |column: &crate::storage::QueryColumn| {
-        // A view can have nulls that the model doesn't know of.
-        let is_stored = column.property.as_ref().is_some_and(|(entity_type, _)| !entity_type.is_view());
-        is_stored && !column.is_nullable
-    };
-    columns.iter().position(is_marker).unwrap_or_else(|| {
-        let mut nodes: Vec<_> = (0..width).map(ExpressionNode::Property).collect();
-        nodes.push(ExpressionNode::Constant(DbValue::Boolean(true), DbType::Boolean));
-        query.operators.push(QueryOperator::Select(nodes));
-        width
-    })
+impl JoinSource {
+    /// A column that is only null for a row that a left join didn't find. Adds
+    /// one after the `width` columns if there is none.
+    fn add_marker(&mut self, width: usize) -> usize {
+        // Looking at the columns is only safe for a query that can run.
+        let columns = if self.is_mixed || !self.query.is_simple() { Vec::new() } else { self.query.columns() };
+        let is_marker = |column: &QueryColumn| {
+            // A view can have nulls that the model doesn't know of.
+            let is_stored = column.property.as_ref().is_some_and(|(entity_type, _)| !entity_type.is_view());
+            is_stored && !column.is_nullable
+        };
+        columns.iter().position(is_marker).unwrap_or_else(|| {
+            let mut nodes: Vec<_> = (0..width).map(ExpressionNode::Property).collect();
+            nodes.push(ExpressionNode::Constant(DbValue::Boolean(true), DbType::Boolean));
+            self.query.operators.push(QueryOperator::Select(nodes));
+            width
+        })
+    }
 }

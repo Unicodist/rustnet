@@ -448,6 +448,12 @@ impl Query {
         })
     }
 
+    /// Whether nothing in it is so deep that recursing into it could overflow
+    /// the stack.
+    pub(crate) fn is_simple(&self) -> bool {
+        self.has_nesting_of_at_most(MAX_NESTED_QUERIES) && self.is_shallow()
+    }
+
     fn is_shallow(&self) -> bool {
         let is_result_shallow = match &self.result {
             QueryResultKind::Aggregate { selector, .. } => selector.is_shallow(),

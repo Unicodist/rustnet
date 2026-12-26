@@ -1,6 +1,6 @@
 //! `#[derive(Projection)]`
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::DeriveInput;
 use syn::ext::IdentExt;
@@ -32,10 +32,11 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let selection_doc = format!("What `select` returns for a [`{name_text}`]: how each field is computed.");
     let members_doc = format!("The fields of [`{name_text}`].");
     // Spanned to the type, so that one that isn't a `PropertyValue` is reported
-    // at the field.
+    // at the field. The variable isn't, because the type can come from a macro.
+    let parts = Ident::new("parts", Span::call_site());
     let read_fields = ty.iter().zip(&field_name).map(|(ty, field)| {
         quote_spanned! {ty.span()=>
-            parts.next().expect("there is a part for each field").field_values::<#ty>(#name_text, #field)?
+            #parts.next().expect("there is a part for each field").field_values::<#ty>(#name_text, #field)?
         }
     });
 
@@ -111,7 +112,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 fn read_untracked(
                     rows: #krate::__private::Rows<'_>,
                 ) -> #krate::__private::Result<::std::vec::Vec<Self>> {
-                    let mut parts = rows.into_parts();
+                    let mut #parts = rows.into_parts();
                     #(let mut #values = #read_fields;)*
                     ::core::result::Result::Ok(
                         ::core::iter::from_fn(|| {

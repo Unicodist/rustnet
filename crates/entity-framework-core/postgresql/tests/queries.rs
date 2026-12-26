@@ -849,3 +849,70 @@ async fn limits() -> Result<()> {
     }
     Ok(())
 }
+
+const WITHOUT_TIME_ZONE: &str = "timestamp without time zone";
+
+#[derive(Entity, Default)]
+struct Event {
+    id: i32,
+    #[column(type_name = "timestamp without time zone")]
+    starts: DateTime,
+    #[column(type_name = "timestamp without time zone")]
+    ends: Option<DateTime>,
+    #[column("a_name_that_has_as_many_bytes_as_a_name_can_have_in_postgresql_")]
+    name: String,
+    #[timestamp]
+    version: u32,
+}
+
+#[derive(DbContext)]
+struct Events {
+    context: DbContext,
+    events: DbSet<Event>,
+}
+
+/// Values that a query computes keep the type of the columns that they are
+/// from.
+#[tokio::test]
+async fn column_types_in_projections() -> Result<()> {
+    let Some(database) = TempDatabase::create().await else { return Ok(()) };
+    let connection_string = format!("{};Timezone=America/New_York", database.connection_string());
+    let db = Events::new(DbContextOptionsBuilder::new().use_npgsql(connection_string).options())?;
+    db.database().ensure_created_async().await?;
+    assert!(db.database().generate_create_script()?.contains(WITHOUT_TIME_ZONE));
+    let starts = DateTime::new_hms(2024, 1, 2, 5, 0, 0)?;
+    let noon = DateTime::new_hms(2024, 1, 2, 12, 0, 0)?;
+    db.events.add(Event { starts, name: "a".into(), ..Default::default() })?;
+    db.events.add(Event { starts, ends: Some(noon), name: "b".into(), ..Default::default() })?;
+    db.save_changes_async().await?;
+    let events = db.events.order_by(|e| e.id);
+
+    let ends = events.select(|e| Expression::<_, DateTime>::condition(e.id.eq(1), noon, e.starts));
+    assert_eq!(ends.to_array_async().await?, [noon, starts]);
+    assert_eq!(ends.select(|e| e.hour()).to_array_async().await?, [12, 5]);
+    let ends = events.select(|e| (e.ends.get_value_or_default(e.starts), e.ends.get_value_or_default(noon)));
+    assert_eq!(ends.select(|(a, b)| (a.hour(), b.hour())).to_array_async().await?, [(5, 12), (12, 12)]);
+    let hours = events.left_join(
+        &db.events.where_(|e| e.id.gt(1)),
+        |e| e.id,
+        |e| e.id,
+        |_, e| (e.map(|e| e.ends.get_value_or_default(e.starts)), e.map(|e| e.starts)),
+    );
+    let hours = hours.select(|(ends, starts)| (ends.hour(), starts.hour()));
+    assert_eq!(hours.to_array_async().await?, [(None, None), (Some(12), Some(5))]);
+    let latest = db.events.group_by(|_| Expression::constant(1)).select(|g| (g.max(|e| e.starts), g.max(|e| e.ends)));
+    let latest = latest.select(|(starts, ends)| (starts.hour(), ends.hour()));
+    assert_eq!(latest.single_async().await?, (5, Some(12)));
+
+    let versions = events.select(|e| e.version).to_array_async().await?;
+    let some = events.select(|e| Expression::<_, u32>::condition(e.id.gt(1), e.version, 0));
+    assert_eq!(some.to_array_async().await?, [0, versions[1]]);
+    let known = events.select(|e| (e.version, e.version.to_nullable().get_value_or_default(7)));
+    assert_eq!(known.to_array_async().await?, [(versions[0], versions[0]), (versions[1], versions[1])]);
+
+    // A number doesn't fit after the name.
+    let names = db.events.join(&db.events, |a| a.id, |b| b.id, |a, b| (a.name, b.name)).distinct();
+    let names = names.order_by_descending(|(_, name)| name).to_array_async().await?;
+    assert_eq!(names, [("b", "b"), ("a", "a")].map(|(a, b)| (a.to_owned(), b.to_owned())));
+    Ok(())
+}

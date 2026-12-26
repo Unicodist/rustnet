@@ -14,7 +14,7 @@ use rustnet_entity_framework_core::storage::{
 use rustnet_entity_framework_core::{DbType, DbValue};
 use rustnet_system::{Exception, Result};
 
-use crate::metadata::RelationalModel;
+use crate::metadata::{RelationalModel, truncate};
 use crate::sql::{Part, Precedence, SqlExpression, render};
 use crate::storage::{DbCommand, IRelationalProvider, MethodArgument};
 
@@ -362,7 +362,7 @@ impl<'a> QueryTranslator<'a> {
         let mut names = HashSet::new();
         let mut columns: Vec<SubqueryColumn> = Vec::with_capacity(select.row.columns.len());
         let mut add = |sql: &SqlExpression, name: Option<&str>| {
-            let unique = unique_name(name.unwrap_or("c"), &mut names);
+            let unique = unique_name(name.unwrap_or("c"), self.provider.max_identifier_length(), &mut names);
             let column = Column {
                 sql: SqlExpression::column(id, columns.len(), format!("{delimited_alias}.{}", self.delimit(&unique))),
                 name: Some(unique.clone()),
@@ -435,6 +435,21 @@ impl<'a> QueryTranslator<'a> {
         } else {
             value
         })
+    }
+
+    /// Two values of which SQL returns one. A parameter gets its type from the
+    /// other one, which can be a column with a type of its own.
+    fn alternatives(
+        &self,
+        left: &ExpressionNode,
+        right: &ExpressionNode,
+        row: &Row,
+    ) -> Result<(SqlExpression, SqlExpression)> {
+        let (a, b) = (self.value(left, row)?, self.value(right, row)?);
+        if a.as_parameter().is_some() && b.as_parameter().is_some() {
+            return Ok((self.typed_value(left, row)?, self.typed_value(right, row)?));
+        }
+        Ok((a, b))
     }
 
     fn ordering(&self, ordering: &Ordering, row: &Row) -> SqlOrdering {
@@ -827,7 +842,8 @@ impl<'a> QueryTranslator<'a> {
                 if from == to { value.negate() } else { value.cast(to).negate() }
             }
             ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => {
-                SqlExpression::function("COALESCE", [self.value(left, row)?, self.value(right, row)?])
+                let (left, right) = self.alternatives(left, right, row)?;
+                SqlExpression::function("COALESCE", [left, right])
             }
             ExpressionNode::Binary(operator, left, right) if !operator.is_comparison() && !operator.is_logical() => {
                 let db_type = left.db_type(&row.infos);
@@ -859,11 +875,8 @@ impl<'a> QueryTranslator<'a> {
             }
             ExpressionNode::Call(method, arguments) if !method.is_condition() => self.call(*method, arguments, row)?,
             ExpressionNode::Conditional(test, if_true, if_false) => {
-                let (test, if_true, if_false) = (
-                    self.predicate(test, false, row)?,
-                    self.typed_value(if_true, row)?,
-                    self.typed_value(if_false, row)?,
-                );
+                let test = self.predicate(test, false, row)?;
+                let (if_true, if_false) = self.alternatives(if_true, if_false, row)?;
                 SqlExpression::when(test, if_true, Some(if_false))
             }
             _ if node.db_type(&row.infos) == DbType::Boolean => {
@@ -936,7 +949,8 @@ impl<'a> QueryTranslator<'a> {
     fn column_type<'r>(&self, node: &ExpressionNode, row: &'r Row) -> Option<&'r str> {
         match node {
             ExpressionNode::Property(index) => row.columns[*index].column_type.as_deref(),
-            ExpressionNode::Binary(BinaryOperator::Coalesce, left, right) => {
+            ExpressionNode::Binary(BinaryOperator::Coalesce, left, right)
+            | ExpressionNode::Conditional(_, left, right) => {
                 self.column_type(left, row).or_else(|| self.column_type(right, row))
             }
             _ => None,
@@ -980,11 +994,11 @@ impl<'a> QueryTranslator<'a> {
 }
 
 /// Databases can treat names that only differ in case as the same.
-fn unique_name(name: &str, names: &mut HashSet<String>) -> String {
+fn unique_name(name: &str, max_length: Option<usize>, names: &mut HashSet<String>) -> String {
     let mut unique = name.to_owned();
     let mut number = 0;
     while !names.insert(unique.to_lowercase()) {
-        unique = format!("{name}{number}");
+        unique = truncate(name, max_length, Some(number));
         number += 1;
     }
     unique

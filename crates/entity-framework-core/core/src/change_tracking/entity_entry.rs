@@ -116,8 +116,11 @@ impl<T: Entity> EntityEntry<T> {
         check_has_key(&self.entity_type)?;
         let key = self.entity_type.key_values(&self.original_values()?.values);
         let query = Query::by_key(self.entity_type.clone(), key);
-        let row = self.context.query(&query, token).await?.pop();
-        Ok(row.map(|values| PropertyValues::new(self.entity_type.clone(), values)))
+        let Some(mut values) = self.context.query(&query, token).await?.pop() else { return Ok(None) };
+        for (index, value) in values.iter_mut().enumerate() {
+            self.entity_type.normalize(index, value)?;
+        }
+        Ok(Some(PropertyValues::new(self.entity_type.clone(), values)))
     }
 
     /// `ReloadAsync()`: reads the entity again, which discards its changes.

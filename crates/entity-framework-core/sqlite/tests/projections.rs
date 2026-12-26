@@ -10,6 +10,7 @@ use std::fmt::Debug;
 use common::{Database, Kind};
 use rustnet_entity_framework_core::query::QueryResult;
 use rustnet_entity_framework_core::*;
+use rustnet_entity_framework_core_in_memory::*;
 use rustnet_system::{
     DateOnly, DateTime, DateTimeKind, DateTimeOffset, Decimal, ExceptionKind, Guid, Random, Result, TimeOnly, TimeSpan,
 };
@@ -1156,6 +1157,61 @@ async fn queries_of_different_contexts_are_an_error() -> Result<()> {
     Ok(())
 }
 
+/// The model of the first context doesn't know the entities of the second.
+#[tokio::test]
+async fn entities_of_another_context_are_an_error() -> Result<()> {
+    #[derive(DbContext)]
+    struct People {
+        context: DbContext,
+        people: DbSet<Person>,
+    }
+
+    let database = common::sqlite::<Db>().await?;
+    let db = database.context();
+    let options = DbContextOptionsBuilder::new().use_in_memory_database("another").options();
+    let other = People::new(options)?;
+    let blogs = other.people.join(&db.blogs, |p| p.person_id, |b| b.owner_id, |_, b| b);
+    let posts = blogs.select_many(|b| b.posts);
+    let counts = posts.left_join(&posts, |a| a.post_id, |b| b.post_id, |_, b| b.map(|b| b.score));
+    for error in [
+        blogs.to_list_async().await.unwrap_err(),
+        blogs.include(|b| b.posts).then_include(|p| p.blog).to_list_async().await.unwrap_err(),
+        posts.to_list_async().await.unwrap_err(),
+        counts.to_list_async().await.unwrap_err(),
+        db.blogs.right_join(&posts, |b| b.blog_id, |p| p.blog_id, |_, p| p.title).count_async().await.unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("Cannot use multiple context instances"), "{error}");
+    }
+    Ok(())
+}
+
+/// A struct whose name, attributes and types come from different places.
+#[tokio::test]
+async fn projections_declared_by_a_macro() -> Result<()> {
+    macro_rules! projection {
+        ($(#[$attribute:meta])* $name:ident { $($field:ident: $ty:ty),* }) => {
+            $(#[$attribute])*
+            struct $name { $($field: $ty),* }
+        };
+        ($name:ident, $field:ident, $ty:ident) => {
+            #[derive(Projection)]
+            struct $name { $field: $ty }
+        };
+    }
+    projection!(#[derive(Projection)] First { r#type: String, id: Option<i64> });
+    projection!(Second, name, String);
+
+    let f = Fixture::new().await?;
+    for (_, db) in &f.databases {
+        let first = db.people.order_by(|p| p.person_id);
+        let first = first.select(|p| FirstProjection { r#type: p.name, id: p.person_id }).first_async().await?;
+        assert_eq!((first.r#type.as_str(), first.id), ("Ann", Some(1)));
+        let second = db.people.where_(|p| p.person_id.eq(2)).select(|p| SecondProjection { name: p.name });
+        assert_eq!(second.single_async().await?.name, "Bob");
+    }
+    Ok(())
+}
+
 /// Each step uses the value before three times, so SQL triples each time.
 #[tokio::test]
 async fn repeated_steps() -> Result<()> {
@@ -1208,6 +1264,16 @@ async fn too_many_operations_are_errors() -> Result<()> {
             assert!(error.is(&ExceptionKind::InvalidOperationException), "{error}");
             assert!(error.message().contains("too many nested operations"), "{error}");
         }
+
+        // This looks at the columns before the query runs.
+        let deep = posts.select(|p| sum(100_000, p.post_id));
+        let error = posts.left_join(&deep, |p| p.post_id, |d| d, |p, _| p.likes).count_async().await.unwrap_err();
+        assert!(error.message().contains("too many nested operations"), "{error}");
+        // Not too deep, but also not looked at.
+        let long = posts.select(|p| sum(100, p.post_id));
+        let pairs = posts.left_join(&long, |p| p.post_id, |d| d, |p, d| (p.post_id, d)).order_by(|(id, _)| id);
+        let pairs = pairs.to_array_async().await?;
+        assert_eq!((pairs[0], pairs[39]), ((1, None), ((40, None))));
 
         // Each join is the inner query of the next one.
         let nested = |depth| {
