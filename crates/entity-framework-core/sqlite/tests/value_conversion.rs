@@ -661,6 +661,50 @@ async fn generated_keys_and_concurrency_tokens() -> Result<()> {
     Ok(())
 }
 
+/// The database in memory doesn't know SQL, so it keeps what the entity has.
+#[tokio::test]
+async fn generated_values() -> Result<()> {
+    #[derive(Debug, Entity, Default)]
+    struct Row {
+        id: i32,
+        status: Status,
+        stamp: Option<TimeSpan>,
+        small: i32,
+    }
+    #[derive(DbContext)]
+    struct Rows {
+        context: DbContext,
+        rows: DbSet<Row>,
+    }
+    impl Rows {
+        fn on_model_creating(model: &mut ModelBuilder) -> Result<()> {
+            model.entity_with::<Row>(|row| {
+                row.property(|r| r.status).has_conversion::<String>().has_default_value_sql("'Published'");
+                row.property(|r| r.stamp).has_conversion::<i64>().value_generated_on_add_or_update();
+                row.property(|r| r.small).has_conversion::<u8>();
+            });
+            Ok(())
+        }
+    }
+    for database in databases::<Rows>().await? {
+        let db = database.context();
+        let stamp = Some(TimeSpan::from_ticks(5));
+        let row = db.rows.add(Row { stamp, small: 3, ..Default::default() })?.entity();
+        db.save_changes_async().await?;
+        let expected = if database.is_in_memory() { (Status::Draft, stamp) } else { (Status::Published, None) };
+        assert_eq!((row.read().status, row.read().stamp), expected);
+        assert_eq!(database.context().rows.select(|r| (r.status, r.stamp)).single_async().await?, expected);
+
+        // Values that a `u8` can't hold.
+        let rows = &db.rows;
+        assert!(!rows.any_async(|r| r.small.eq(1000)).await?);
+        assert!(rows.any_async(|r| r.small.ne(-1) & r.small.is_in([3, 1000])).await?);
+        assert!(!rows.any_async(|r| r.small.is_in([1000])).await?);
+        assert!(rows.any_async(|r| r.small.lt(1000)).await.unwrap_err().message().contains("'Row.small'"));
+    }
+    Ok(())
+}
+
 /// Converters only get values that the application or the database has.
 #[tokio::test]
 async fn converters_that_do_not_know_every_value() -> Result<()> {

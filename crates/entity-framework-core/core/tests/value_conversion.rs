@@ -231,6 +231,28 @@ fn the_model_knows_the_stored_type() -> Result<()> {
 }
 
 #[test]
+fn a_property_wins_over_its_type() -> Result<()> {
+    let model = build(|m| {
+        m.properties::<Status>().have_conversion::<String>().have_column_type("varchar(20)");
+        m.properties::<Decimal>().have_column_type("numeric(18,2)");
+        m.properties::<String>().have_column_type("citext");
+        m.entity_with::<Item>(|item| {
+            item.property(|i| i.previous).has_conversion::<i32>();
+            item.property(|i| i.price).has_precision_and_scale(18, 6);
+            item.property(|i| i.name).has_max_length(5);
+        });
+        m.entity::<Parent<Status>>().property(|p| p.id).has_conversion::<i32>();
+    })?;
+    let item = model.find_entity_type::<Item>().unwrap();
+    let column_type = |name| item.find_property(name).unwrap().column_type();
+    assert_eq!((column_type("status"), column_type("previous")), (Some("varchar(20)"), None));
+    assert_eq!((column_type("price"), column_type("name"), column_type("note")), (None, None, Some("citext")));
+    let foreign_key = model.find_entity_type::<Child<Status>>().unwrap().find_property("parent_id").unwrap();
+    assert_eq!((foreign_key.db_type(), foreign_key.column_type()), (DbType::Int32, None));
+    Ok(())
+}
+
+#[test]
 fn a_default_value_that_cannot_be_stored() {
     let result = build(|m| {
         m.entity::<Item>().property(|i| i.previous).has_conversion::<u8>().has_default_value(Status::r#final);

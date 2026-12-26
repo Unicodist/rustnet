@@ -805,7 +805,12 @@ impl UpdateEntry {
             let converted = properties.map(|(property, value)| match &property.converter {
                 // Nobody looks at it. It can be a placeholder, or missing in an
                 // attached entity, so the converter may not know it.
-                Some(_) if !is_needed(property) => Ok(DbValue::Null),
+                Some(_) if !is_needed(property) => {
+                    // A database without the generated value keeps this one.
+                    let is_kept = is_insert && self.is_store_generated(property) && !self.has_temporary_value(property);
+                    let value = is_kept.then(|| property.convert_to_provider(self.entity_type.name, value.clone()));
+                    Ok(value.and_then(Result::ok).unwrap_or(DbValue::Null))
+                }
                 _ => property.convert_to_provider(self.entity_type.name, value.clone()),
             });
             converted.collect::<Result<Vec<_>>>()

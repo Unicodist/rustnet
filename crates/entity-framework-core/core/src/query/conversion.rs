@@ -337,6 +337,17 @@ impl Columns {
         Ok(or_null(&translated, node.is_nullable(&self.columns), stored, target.converter.provider_type()))
     }
 
+    /// Whether `constant` is a value that can't be stored in the column which it
+    /// is compared with, such as 1000 for an `u8`. So no row has it.
+    fn is_never_stored(&self, constant: &ExpressionNode, other: &ExpressionNode) -> bool {
+        match (constant, other) {
+            (ExpressionNode::Constant(value, _), ExpressionNode::Property(index)) => {
+                self.converted[*index].as_ref().is_some_and(|c| c.store(value.clone()).is_err())
+            }
+            _ => false,
+        }
+    }
+
     /// An operator or a method, whose result isn't stored in any way.
     fn convert_operands(&self, node: &ExpressionNode) -> Result<ExpressionNode> {
         Ok(match node {
@@ -344,6 +355,13 @@ impl Columns {
                 ExpressionNode::Unary(UnaryOperator::IsNull, self.operand(operand, self.storage(operand).converted())?)
             }
             ExpressionNode::Unary(operator, operand) => ExpressionNode::Unary(*operator, self.operand(operand, None)?),
+            ExpressionNode::Binary(operator, left, right)
+                if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
+                    && (self.is_never_stored(left, right) || self.is_never_stored(right, left)) =>
+            {
+                let is_different = *operator == BinaryOperator::NotEqual;
+                ExpressionNode::Constant(DbValue::Boolean(is_different), DbType::Boolean)
+            }
             ExpressionNode::Binary(operator, left, right) if operator.is_comparison() => {
                 let (left, right) = compare((self, left), (self, right))?;
                 ExpressionNode::binary(*operator, left, right)
@@ -353,7 +371,8 @@ impl Columns {
             }
             ExpressionNode::In(operand, values) => match self.storage(operand).converted() {
                 Some(converted) => {
-                    let values = values.iter().map(|value| converted.store(value.clone())).collect::<Result<_>>()?;
+                    // No row has one that can't be stored.
+                    let values = values.iter().filter_map(|value| converted.store(value.clone()).ok()).collect();
                     ExpressionNode::In(self.operand(operand, Some(converted))?, values)
                 }
                 None => ExpressionNode::In(self.operand(operand, None)?, values.clone()),

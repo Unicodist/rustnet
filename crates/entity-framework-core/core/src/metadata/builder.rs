@@ -91,16 +91,25 @@ struct PropertyDraft {
     /// Whether the converter is the one of the type, so that a foreign key can
     /// still take that of its key.
     is_converter_of_type: bool,
+    is_column_type_of_type: bool,
 }
 
 impl PropertyDraft {
     /// Takes what isn't set from the configuration of the type.
     fn inherit(&mut self, other: &Self) {
+        // The column type would win over what the property says itself.
+        let has_own_type = self.column_type.is_some()
+            || self.converter.is_some()
+            || self.precision.is_some()
+            || self.max_length.is_some();
+        if !has_own_type {
+            self.column_type.clone_from(&other.column_type);
+            self.is_column_type_of_type = true;
+        }
         if self.precision.is_none() {
             (self.precision, self.scale) = (other.precision, other.scale);
         }
         self.max_length = self.max_length.or(other.max_length);
-        self.column_type = self.column_type.take().or_else(|| other.column_type.clone());
         if self.converter.is_none() {
             self.converter.clone_from(&other.converter);
             self.is_converter_of_type = true;
@@ -131,7 +140,8 @@ impl ModelBuilder {
     /// configures all properties of a type, also those that are an `Option` of
     /// it, in all entities. What is said about a single property with
     /// [`property`](EntityTypeBuilder::property) wins over it, and it wins over
-    /// attributes.
+    /// attributes. A property with its own conversion, length or precision
+    /// doesn't take the column type.
     ///
     /// ```
     /// use rustnet_entity_framework_core::{DbType, Entity, ModelBuilder, PropertyValue};
@@ -320,6 +330,10 @@ fn inherit_converters(entities: &mut [EntityDraft], keys: &[Vec<usize>], relatio
             draft.converter = converter;
             // Not again, so that this ends if it refers to several keys.
             draft.is_converter_of_type = false;
+            // It is for the values of the other converter.
+            if std::mem::take(&mut draft.is_column_type_of_type) {
+                draft.column_type = None;
+            }
             is_changed = true;
         }
     }
@@ -849,7 +863,9 @@ impl<P: Nullability> PropertyBuilder<'_, P> {
     /// The database compares and sorts what is stored: `lt`, `gt`, `order_by`
     /// and `max_async` use the order of the texts then, as in .NET. Calculating
     /// with the property in a query, or calling methods such as `contains`,
-    /// isn't possible. SQL of your own works with the stored values.
+    /// isn't possible. SQL of your own works with the stored values. No row
+    /// equals a value that can't be stored, such as 1000 as an `u8`; `lt` and
+    /// `gt` with it are errors.
     ///
     /// A foreign key is stored like the key that it refers to, without a call
     /// of its own.
