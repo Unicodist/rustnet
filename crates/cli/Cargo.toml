@@ -3,7 +3,7 @@ name = "rustnet-cli"
 description = "The rustnet command-line tool: create, build, run, test and publish rustnet apps, like the dotnet CLI."
 # The CLI is released to npm on its own, so it has its own version. A prerelease
 # (0.1.0-beta.1) becomes a GitHub prerelease and the npm dist-tag `beta`.
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
